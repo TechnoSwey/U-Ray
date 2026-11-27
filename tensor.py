@@ -7,11 +7,22 @@ from errors import RuntimeErrorUray
 _backend = "python"
 _numpy = None
 _native = None
+_backend_fallback_reason = None
 
 
 def get_numpy():
-    """Return the configured NumPy module, or None for the Python backend."""
+    """Return the configured NumPy/CuPy-compatible array module, if any."""
     return _numpy
+
+
+def get_backend():
+    """Return the active tensor backend."""
+    return _backend
+
+
+def get_backend_fallback_reason():
+    """Return why an optional backend fell back to CPU, if applicable."""
+    return _backend_fallback_reason
 
 
 def get_native():
@@ -19,20 +30,59 @@ def get_native():
     return _native
 
 
+def _fallback_to_cpu(reason):
+    global _backend, _numpy, _native, _backend_fallback_reason
+    _numpy = None
+    try:
+        from native_backend import load_native
+        _native = load_native()
+        _backend = "native"
+    except Exception:
+        _native = None
+        _backend = "python"
+    _backend_fallback_reason = reason
+    return _backend
+
+
 def set_backend(name):
     """Select the implementation used for tensor math operations."""
-    global _backend, _numpy, _native
+    global _backend, _numpy, _native, _backend_fallback_reason
+    _backend_fallback_reason = None
     if name == "python":
         _backend = "python"
         _numpy = None
         _native = None
-        return
+        return _backend
     if name == "native":
         from native_backend import load_native
         _native = load_native()
         _numpy = None
         _backend = "native"
-        return
+        return _backend
+    if name == "gpu":
+        try:
+            array_module = importlib.import_module("cupy")
+        except Exception:
+            return _fallback_to_cpu(
+                "CuPy не установлен; GPU остаётся необязательным"
+            )
+        try:
+            device_count = int(array_module.cuda.runtime.getDeviceCount())
+            if device_count < 1:
+                raise RuntimeError("CUDA-устройство не найдено")
+            array_module.zeros(
+                (1,), dtype=array_module.float32
+            ).sum().item()
+        except Exception as error:
+            detail = str(error).strip().splitlines()[0][:180]
+            reason = "CUDA недоступна"
+            if detail:
+                reason += f" ({detail})"
+            return _fallback_to_cpu(reason)
+        _backend = "gpu"
+        _numpy = array_module
+        _native = None
+        return _backend
     if name != "numpy":
         raise RuntimeErrorUray(f"Неизвестный backend тензоров {name!r}")
     try:
@@ -44,6 +94,7 @@ def set_backend(name):
         ) from e
     _native = None
     _backend = "numpy"
+    return _backend
 
 class Tensor:
     """Тензор без зависимостей. Внутри — вложенные списки float.
@@ -94,14 +145,14 @@ class Tensor:
     @staticmethod
     def zeros(shape):
         Tensor._validate_shape(shape)
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(_numpy.zeros(shape, dtype=float).tolist())
         return Tensor(Tensor._fill(shape, 0.0))
 
     @staticmethod
     def ones(shape):
         Tensor._validate_shape(shape)
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(_numpy.ones(shape, dtype=float).tolist())
         return Tensor(Tensor._fill(shape, 1.0))
 
@@ -169,7 +220,7 @@ class Tensor:
         if not isinstance(other, Tensor):
             other = Tensor(other)
         self._require_same_shape(other, "сложения")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return self._numpy_binary(other, _numpy.add, "сложения")
         return Tensor(Tensor._add(self._data, other._data))
 
@@ -202,7 +253,7 @@ class Tensor:
         if not isinstance(other, Tensor):
             other = Tensor(other)
         self._require_same_shape(other, "вычитания")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return self._numpy_binary(other, _numpy.subtract, "вычитания")
         return Tensor(Tensor._sub(self._data, other._data))
 
@@ -216,7 +267,7 @@ class Tensor:
         if not isinstance(other, Tensor):
             other = Tensor(other)
         self._require_same_shape(other, "умножения")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return self._numpy_binary(other, _numpy.multiply, "умножения")
         return Tensor(Tensor._mul(self._data, other._data))
 
@@ -238,7 +289,7 @@ class Tensor:
                 f"Несовместимые размерности для matmul: "
                 f"{left_shape} и {right_shape}"
             )
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             try:
                 result = _numpy.matmul(
                     _numpy.asarray(self._data, dtype=float),
@@ -272,14 +323,14 @@ class Tensor:
     def T(self):
         if len(self.shape()) != 2:
             raise RuntimeErrorUray("Транспонирование ожидает матрицу")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(
                 _numpy.transpose(_numpy.asarray(self._data, dtype=float)).tolist()
             )
         return Tensor(list(map(list, zip(*self._data))))
 
     def scalar_mul(self, s):
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(
                 (_numpy.asarray(self._data, dtype=float) * s).tolist()
             )
@@ -292,7 +343,7 @@ class Tensor:
         return a * s
 
     def scalar_add(self, s):
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(
                 (_numpy.asarray(self._data, dtype=float) + s).tolist()
             )
@@ -318,7 +369,7 @@ class Tensor:
             other = Tensor(other)
         if len(self.shape()) != 1 or len(other.shape()) != 1:
             raise RuntimeErrorUray("outer ожидает два вектора")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return Tensor(
                 _numpy.outer(
                     _numpy.asarray(self._data, dtype=float),
@@ -328,7 +379,7 @@ class Tensor:
         return Tensor([[x * y for y in other._data] for x in self._data])
 
     def sum(self):
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             return float(_numpy.sum(_numpy.asarray(self._data, dtype=float)))
         return Tensor._sum(self._data)
 
@@ -341,7 +392,7 @@ class Tensor:
     def max(self):
         if any(dim == 0 for dim in self.shape()):
             raise RuntimeErrorUray("max от пустого тензора")
-        if _backend == "numpy":
+        if _backend in ("numpy", "gpu"):
             try:
                 return float(_numpy.max(_numpy.asarray(self._data, dtype=float)))
             except ValueError as e:

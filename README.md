@@ -59,8 +59,11 @@ python3 main.py examples/save_load.ur
 ./uray --help
 ./uray --version
 ./uray --repl
+./uray gpu active examples/mnist.ur
+./uray gpu off examples/mnist.ur
 ./uray examples/numpy_backend.ur --backend=numpy
 ./uray examples/mnist.ur --backend=native
+./uray examples/mnist.ur --backend=gpu
 ./uray examples/mnist_cnn.ur --backend=native
 ./uray examples/tabular_classification.ur
 ./uray check examples/mlp_xor.ur
@@ -83,6 +86,12 @@ max-pooling в CNN/autodiff-моделях. Он не импортирует Num
 по запросу нормализует их и кодирует категориальные метки one-hot. Примеры
 `mnist.ur`, `mnist_cnn.ur` и `tabular_classification.ur` показывают загрузку,
 обучение и оценку моделей.
+`--backend=gpu` использует необязательный CUDA-бэкенд через CuPy, если
+установлены совместимые CUDA-драйверы и доступна видеокарта; иначе U-Ray
+сообщит о недоступности GPU и продолжит на CPU. GPU выключен по умолчанию.
+`uray gpu active FILE` включает попытку запуска на GPU только для этого
+запуска, а `uray gpu off FILE` явно выбирает CPU. Без файла обе команды
+открывают REPL в выбранном режиме. Обычные запуски остаются CPU-запусками.
 В интерактивном режиме Tab дополняет имена переменных, встроенные функции,
 модули и поля структур на платформах с Python `readline`.
 

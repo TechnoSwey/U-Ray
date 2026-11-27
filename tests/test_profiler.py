@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from main import main
 from profiler import MLProfiler
@@ -60,6 +61,25 @@ class ProfilerTests(unittest.TestCase):
         names = {operation["name"] for operation in report["operations"]}
         self.assertIn("nn.matmul", names)
         self.assertIn("nn.backward", names)
+
+    def test_gpu_profile_uses_cpu_backend_when_cupy_is_missing(self):
+        source = 'print("CPU fallback works")\n'
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "fallback.ur"
+            script.write_text(source, encoding="utf-8")
+            output = io.StringIO()
+            error_output = io.StringIO()
+            with patch("tensor.importlib.import_module", side_effect=ImportError):
+                with contextlib.redirect_stdout(output):
+                    with contextlib.redirect_stderr(error_output):
+                        status = main([
+                            "profile", str(script), "--backend=gpu",
+                        ])
+
+        self.assertEqual(status, 0)
+        self.assertIn("CPU fallback works", output.getvalue())
+        self.assertIn("CPU backend", error_output.getvalue())
+        self.assertRegex(output.getvalue(), r"backend: (native|python)")
 
     def test_profile_cli_handles_program_without_nn_calls(self):
         with tempfile.TemporaryDirectory() as directory:

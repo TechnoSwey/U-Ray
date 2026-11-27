@@ -1,11 +1,18 @@
+import contextlib
+import io
 import subprocess
 import sys
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from errors import RuntimeErrorUray
 from autograd import GradTensor
-from tensor import Tensor, set_backend
+from main import main
+from tensor import (
+    Tensor, get_backend, get_backend_fallback_reason, get_numpy, set_backend,
+)
 
 
 class TensorBackendTests(unittest.TestCase):
@@ -168,6 +175,63 @@ class TensorBackendTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gpu_backend_falls_back_to_cpu_when_cupy_is_missing(self):
+        with patch("tensor.importlib.import_module", side_effect=ImportError):
+            active = set_backend("gpu")
+
+        self.assertIn(active, ("native", "python"))
+        self.assertEqual(get_backend(), active)
+        self.assertIn("CuPy не установлен", get_backend_fallback_reason())
+        self.assertIsNone(get_numpy())
+        self.assertEqual(Tensor([[2.0]]).matmul(Tensor([[3.0]])).to_list(), [[6.0]])
+
+    def test_gpu_cli_keeps_running_on_cpu_when_cupy_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "cpu.ur"
+            script.write_text('print("CPU still runs")\n', encoding="utf-8")
+            output = io.StringIO()
+            errors = io.StringIO()
+            with patch("tensor.importlib.import_module", side_effect=ImportError):
+                with contextlib.redirect_stdout(output):
+                    with contextlib.redirect_stderr(errors):
+                        status = main([str(script), "--backend=gpu"])
+
+        self.assertEqual(status, 0)
+        self.assertEqual(output.getvalue(), "CPU still runs\n")
+        self.assertIn("CPU backend", errors.getvalue())
+
+    def test_gpu_active_command_warns_and_runs_on_cpu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "active.ur"
+            script.write_text('print("active fallback")\n', encoding="utf-8")
+            output = io.StringIO()
+            errors = io.StringIO()
+            with patch("tensor.importlib.import_module", side_effect=ImportError):
+                with contextlib.redirect_stdout(output):
+                    with contextlib.redirect_stderr(errors):
+                        status = main(["gpu", "active", str(script)])
+
+        self.assertEqual(status, 0)
+        self.assertEqual(output.getvalue(), "active fallback\n")
+        self.assertIn("GPU-режим недоступен", errors.getvalue())
+        self.assertIn("Продолжаю работу через CPU backend", errors.getvalue())
+
+    def test_gpu_off_command_uses_cpu_without_probing_cupy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "off.ur"
+            script.write_text('print("CPU only")\n', encoding="utf-8")
+            output = io.StringIO()
+            with patch(
+                "tensor.importlib.import_module",
+                side_effect=AssertionError("gpu off must not probe CuPy"),
+            ):
+                with contextlib.redirect_stdout(output):
+                    status = main(["gpu", "off", str(script)])
+
+        self.assertEqual(status, 0)
+        self.assertEqual(output.getvalue(), "CPU only\n")
+        self.assertEqual(get_backend(), "python")
 
     def test_native_cnn_cli_runs_without_numpy(self):
         project_root = Path(__file__).resolve().parents[1]

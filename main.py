@@ -12,7 +12,9 @@ import values
 from errors import URayError
 from parser import parse
 from interpreter import Interpreter
-from tensor import set_backend
+from tensor import (
+    get_backend, get_backend_fallback_reason, set_backend,
+)
 from ast_nodes import ExprStmt
 from values import format_value
 from formatter import format_source
@@ -138,7 +140,7 @@ def _build_argument_parser():
             "нативное ядро ускоряет MLP без NumPy при --backend=native; "
             "--backend=numpy доступен как дополнительный backend. "
             "Команды: uray fmt FILE, uray check FILE, uray profile FILE, "
-            ""
+            "uray gpu active FILE, uray gpu off FILE."
         ),
     )
     parser.add_argument(
@@ -158,11 +160,12 @@ def _build_argument_parser():
     )
     parser.add_argument(
         "--backend",
-        choices=("python", "native", "numpy"),
+        choices=("python", "native", "numpy", "gpu"),
         default="python",
         help=(
             "backend тензорных и пакетных ML-операций: python, "
-            "native (встроенное C-ядро) или numpy"
+            "native (встроенное C-ядро), numpy или gpu "
+            "(необязательный CUDA/CuPy)"
         ),
     )
     return parser
@@ -229,6 +232,43 @@ def _check_command(argv):
     return 0
 
 
+def _configure_backend(name):
+    active_backend = set_backend(name)
+    if name == "gpu" and active_backend != "gpu":
+        reason = get_backend_fallback_reason()
+        print(
+            f"GPU-режим недоступен: {reason or 'CUDA-устройство не найдено'}. "
+            f"Продолжаю работу через CPU backend ({active_backend}).",
+            file=sys.stderr,
+        )
+    return active_backend
+
+
+def _gpu_command(argv):
+    parser = argparse.ArgumentParser(
+        prog="uray gpu",
+        description=(
+            "Выбирает GPU или CPU для одного запуска U-Ray. "
+            "Без файла открывает REPL."
+        ),
+    )
+    parser.add_argument("action", choices=("active", "off"))
+    parser.add_argument("file", nargs="?", help="путь к .ur файлу")
+    parser.add_argument(
+        "--repl",
+        action="store_true",
+        help="запустить интерактивный режим",
+    )
+    args = parser.parse_args(argv)
+    backend = "gpu" if args.action == "active" else "python"
+    forwarded = [f"--backend={backend}"]
+    if args.file is not None:
+        forwarded.append(args.file)
+    if args.repl:
+        forwarded.append("--repl")
+    return main(forwarded)
+
+
 def _profile_command(argv):
     from profiler import MLProfiler
 
@@ -239,7 +279,7 @@ def _profile_command(argv):
     parser.add_argument("file", help="путь к .ur файлу")
     parser.add_argument(
         "--backend",
-        choices=("python", "native", "numpy"),
+        choices=("python", "native", "numpy", "gpu"),
         default="python",
         help="backend тензорных и пакетных ML-операций",
     )
@@ -252,8 +292,7 @@ def _profile_command(argv):
     args = parser.parse_args(argv)
     path = Path(args.file)
     try:
-        set_backend(args.backend)
-        active_backend = args.backend
+        active_backend = _configure_backend(args.backend)
         source = path.read_text(encoding="utf-8")
         program = parse(source)
         StaticChecker().check(program)
@@ -298,13 +337,15 @@ def main(argv=None):
         return _check_command(argv[1:])
     if argv and argv[0] == "profile":
         return _profile_command(argv[1:])
+    if argv and argv[0] == "gpu":
+        return _gpu_command(argv[1:])
     parser = _build_argument_parser()
     args = parser.parse_args(argv)
     if args.repl and args.file:
         parser.error("нельзя одновременно указать файл и --repl")
 
     try:
-        set_backend(args.backend)
+        _configure_backend(args.backend)
     except URayError as e:
         print(f"ошибка U-Ray: {e}", file=sys.stderr)
         return 1

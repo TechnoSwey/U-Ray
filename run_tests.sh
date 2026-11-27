@@ -89,7 +89,8 @@ if [[ "$help_output" == *"--backend"* \
     && "$help_output" == *"--repl"* \
     && "$help_output" == *"uray fmt"* \
     && "$help_output" == *"uray check"* \
-    && "$help_output" == *"uray profile"* ]]; then
+    && "$help_output" == *"uray profile"* \
+    && "$help_output" == *"uray gpu active"* ]]; then
     echo "PASS cli_help"
     PASS=$((PASS + 1))
 else
