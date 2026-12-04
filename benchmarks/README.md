@@ -98,3 +98,30 @@ Runner откажется сравнивать разные fingerprints и ра
 короткие correctness smoke-прогоны native и NumPy CPU: скорость на
 общедоступном runner не используется как порог регрессии. Реальный GPU
 benchmark нужно запускать на CUDA-хосте.
+
+## GPT-style сравнение с PyTorch
+
+`benchmark_gpt_torch.py` сравнивает один CPU train step для pre-LayerNorm
+decoder block с causal self-attention, FFN и LM head. Шаг включает forward,
+cross-entropy, backward и Adam. Перед замером harness сверяет logits и градиенты
+входа и всех параметров с PyTorch; при несовпадении прогон останавливается.
+U-Ray запускает native backend по умолчанию, PyTorch — CPU float32 с одним
+потоком. U-Ray использует Python float/native double. Это benchmark численного
+ядра, а не полного запуска `.ur`: токенизация, embedding lookup, загрузка
+данных и GPU не входят в замер.
+
+PyTorch нужен только для этого сравнения и не становится обязательной
+зависимостью U-Ray. Установи его в benchmark-среду отдельно, затем запускай:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --iterations 7 --warmups 2 \
+  --json-out .benchmarks/gpt-cpu.json
+```
+
+По умолчанию используется форма batch=4, sequence=64, embed=64, 4 heads,
+FFN=256, vocab=256. В отчёте есть медиана и MAD для paired-прогонов,
+tokens/second и отношение `U-Ray/PyTorch`: значение меньше 1 означает, что
+U-Ray быстрее только на этом workload и этой конфигурации. Сначала проверь
+корректность и разброс; один замер не доказывает преимущество на всех GPT-
+моделях или устройствах.

@@ -195,6 +195,7 @@ python3 examples/download_mnist.py
 python3 benchmarks/benchmark_mnist.py --data-dir examples/data/mnist --epochs 1
 python3 benchmarks/benchmark_cnn.py --data-dir examples/data/mnist
 python3 benchmarks/regression.py --backend native --iterations 9
+python3 benchmarks/benchmark_gpt_torch.py --backend native
 ```
 
 NumPy нужен только для контрольных замеров; запуск моделей через
@@ -203,6 +204,9 @@ NumPy нужен только для контрольных замеров; за
 ограничен одним потоком; результаты зависят от процессора, компилятора и
 размера задачи, поэтому сравнивай запуски на одной машине. Описание сценариев,
 настроек и ограничений — в [`benchmarks/README.md`](benchmarks/README.md).
+GPT-style benchmark требует отдельно установленный PyTorch и сравнивает
+одиночный CPU train step decoder block; PyTorch не добавляется в обязательные
+зависимости U-Ray.
 Для performance-regression gate сохрани и сравни baseline на одной машине:
 `python3 benchmarks/regression.py --backend native --save .benchmarks/native.json`,
 затем повтори команду с `--compare .benchmarks/native.json`. Для CUDA используй
