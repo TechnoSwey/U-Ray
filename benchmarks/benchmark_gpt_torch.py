@@ -433,6 +433,7 @@ def main(argv=None):
 
     samples = {"uray": [], "pytorch": []}
     losses = {"uray": [], "pytorch": []}
+    paired_ratios = []
     total_runs = args.warmups + args.iterations
     for index in range(total_runs):
         _reset_uray(uray_parameters, initial_uray)
@@ -463,9 +464,12 @@ def main(argv=None):
             if index >= args.warmups:
                 samples[backend].append(elapsed)
                 losses[backend].append(loss_value)
+        if index >= args.warmups:
+            paired_ratios.append(samples["uray"][-1] / samples["pytorch"][-1])
 
     uray_median, uray_mad = _median_mad(samples["uray"])
     torch_median, torch_mad = _median_mad(samples["pytorch"])
+    paired_ratio_median, paired_ratio_mad = _median_mad(paired_ratios)
     uray_rate = args.batch_size * args.sequence_length / uray_median
     torch_rate = args.batch_size * args.sequence_length / torch_median
     report = {
@@ -495,15 +499,22 @@ def main(argv=None):
                 "mad_seconds": uray_mad,
                 "tokens_per_second": uray_rate,
                 "median_step_loss": statistics.median(losses["uray"]),
+                "samples_seconds": samples["uray"],
             },
             "pytorch": {
                 "median_seconds": torch_median,
                 "mad_seconds": torch_mad,
                 "tokens_per_second": torch_rate,
                 "median_step_loss": statistics.median(losses["pytorch"]),
+                "samples_seconds": samples["pytorch"],
             },
-            "uray_over_pytorch_time_ratio": uray_median / torch_median,
-            "uray_speedup_over_pytorch": torch_median / uray_median,
+            "paired_uray_over_pytorch_ratio": {
+                "median": paired_ratio_median,
+                "mad": paired_ratio_mad,
+                "samples": paired_ratios,
+            },
+            "ratio_of_backend_medians": uray_median / torch_median,
+            "uray_speedup_over_pytorch": 1.0 / paired_ratio_median,
         },
         "scope_note": (
             "One decoder block plus LM head on fixed input embeddings; "
@@ -516,7 +527,8 @@ def main(argv=None):
         "GPT-style CPU training step: "
         f"U-Ray={uray_median:.6f}s (MAD {uray_mad:.6f}s), "
         f"PyTorch={torch_median:.6f}s (MAD {torch_mad:.6f}s), "
-        f"U-Ray/PyTorch={uray_median / torch_median:.3f}x"
+        f"paired U-Ray/PyTorch={paired_ratio_median:.3f}x "
+        f"(MAD {paired_ratio_mad:.3f}x)"
     )
     print(
         "  Correctness: "

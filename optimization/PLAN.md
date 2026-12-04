@@ -17,13 +17,16 @@ The agreed first-cycle experiment cap is **10**.
 - CPU only; PyTorch 2.15.0+cpu, one thread, float32. U-Ray `native` backend,
   Python float/native double.
 - Harness: `python3 benchmarks/benchmark_gpt_torch.py --backend native
-  --iterations 7 --warmups 2 --json-out .benchmarks/gpt-pytorch-cpu-baseline.json`
-  (run from the repository root).
-- Frozen harness revision: `8078a00` (`benchmarks/benchmark_gpt_torch.py`).
+  --iterations 7 --warmups 2 --json-out
+  .benchmarks/gpt-pytorch-cpu-baseline.json` (run from the repository root).
+- Primary metric: median of the seven within-process paired
+  U-Ray-step/PyTorch-step ratios; retain the individual samples and MAD.
+- Frozen harness revision: the paired-ratio benchmark commit is recorded in
+  the updated baseline row of `optimization/ledger.tsv`.
 
 ## Baseline
 
-Measured at harness revision `8078a00` with seven measured paired runs:
+An initial seven-run measurement with the pre-pairing harness reported:
 
 - U-Ray: median 0.236672 s, MAD 0.015579 s.
 - PyTorch: median 0.004723 s, MAD 0.000166 s.
@@ -31,10 +34,12 @@ Measured at harness revision `8078a00` with seven measured paired runs:
 - Correctness: logits, loss, input gradients and parameter gradients passed
   the harness tolerance (`atol=2e-5`, `rtol=2e-4`).
 
-The combined relative MAD is about 7.5%; use **15% ratio improvement** as the
-minimum keep threshold for an experiment so changes inside estimated noise are
-discarded. Re-measure the baseline if the runner, hardware, runtime, thread
-count or workload changes.
+The pre-pairing report was superseded after paired process-level validation
+showed that separate backend medians could drift independently. Re-record the
+baseline with the frozen paired-ratio harness before further experiments. The
+minimum keep threshold is **max(15%, twice the relative MAD of the paired
+ratio)** so changes inside the measured noise are discarded. Re-measure the
+baseline if the runner, hardware, runtime, thread count or workload changes.
 
 ## Experiment rules and guardrails
 
