@@ -7,3 +7,10 @@ examples/data/mnist/
 .pytest_cache/
 .venv/
 .benchmarks/
+optimization/ledger.tsv
+optimization/results.jsonl
+optimization/runs/
+optimization/variants/
+optimization/pairwise/
+optimization/baseline*.json
+optimization/baselines/
