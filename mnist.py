@@ -20,30 +20,42 @@ class _MNISTStorage:
 class MNISTView:
     """Lazy image or one-hot-label view over compact byte storage."""
 
-    __slots__ = ("storage", "kind")
+    __slots__ = ("storage", "kind", "indices")
 
-    def __init__(self, storage, kind):
+    def __init__(self, storage, kind, indices=None):
         if kind not in ("images", "labels"):
             raise ValueError("MNIST view kind must be 'images' or 'labels'")
         self.storage = storage
         self.kind = kind
+        self.indices = indices
 
     def __len__(self):
-        return self.storage.count
+        return self.storage.count if self.indices is None else len(self.indices)
+
+    def subset(self, indices):
+        """Create a lazy view over a subset without copying image bytes."""
+        if self.indices is None:
+            mapped = list(indices)
+        else:
+            mapped = [self.indices[index] for index in indices]
+        return MNISTView(self.storage, self.kind, mapped)
 
     def sample(self, index):
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError("MNIST sample index must be an integer")
-        if index < 0 or index >= self.storage.count:
+        if index < 0 or index >= len(self):
             raise IndexError("MNIST sample index is out of range")
+        storage_index = (
+            index if self.indices is None else self.indices[index]
+        )
 
         if self.kind == "labels":
             target = [0.0] * 10
-            target[self.storage.labels[index]] = 1.0
+            target[self.storage.labels[storage_index]] = 1.0
             return target
 
         image_size = self.storage.rows * self.storage.columns
-        start = index * image_size
+        start = storage_index * image_size
         return [
             pixel / 255.0
             for pixel in self.storage.images[start:start + image_size]
@@ -56,9 +68,13 @@ class MNISTView:
             raise ValueError("MNIST batch indices must be one-dimensional")
         if index_array.size and (
             numpy.any(index_array < 0)
-            or numpy.any(index_array >= self.storage.count)
+            or numpy.any(index_array >= len(self))
         ):
             raise IndexError("MNIST batch index is out of range")
+        if self.indices is not None:
+            index_array = numpy.asarray(self.indices, dtype=numpy.intp)[
+                index_array
+            ]
 
         if self.kind == "labels":
             labels = numpy.frombuffer(

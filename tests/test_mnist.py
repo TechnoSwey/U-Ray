@@ -1,13 +1,18 @@
+import contextlib
 import gzip
+import io
 import math
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from errors import RuntimeErrorUray
+from main import main
 from modules import ModuleRegistry
-from tensor import set_backend
+from tensor import get_backend, set_backend
 
 
 def _write_split(directory, prefix, images, labels):
@@ -22,6 +27,19 @@ def _write_split(directory, prefix, images, labels):
         directory / f"{prefix}-labels-idx1-ubyte.gz", "wb"
     ) as output:
         output.write(label_header + bytes(labels))
+
+
+class _NumpyCudaTestAdapter:
+    """Exercise the CuPy-compatible training path without a physical GPU."""
+
+    def __init__(self, numpy):
+        self._numpy = numpy
+        self.cuda = SimpleNamespace(
+            runtime=SimpleNamespace(getDeviceCount=lambda: 1)
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._numpy, name)
 
 
 class MNISTTests(unittest.TestCase):
@@ -224,6 +242,58 @@ class MNISTTests(unittest.TestCase):
             for candidate in metrics[1:]:
                 self.assertAlmostEqual(metrics[0][0], candidate[0], places=6)
                 self.assertEqual(metrics[0][1], candidate[1])
+
+    def test_gpu_backend_trainer_uses_cupy_compatible_array_api(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        data = self._load()
+        set_backend("python")
+        python_model = self._model()
+        self.nn.members["train"].fn([
+            python_model, data["train"]["X"], data["train"]["Y"],
+            1, 0.01, 2, "cce", "adam",
+        ])
+        python_metrics = self.nn.members["evaluate"].fn([
+            python_model, data["test"]["X"], data["test"]["Y"], "cce",
+        ])
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        with patch("tensor.importlib.import_module", return_value=adapter):
+            self.assertEqual(set_backend("gpu"), "gpu")
+        self.assertEqual(get_backend(), "gpu")
+
+        gpu_model = self._model()
+        self.nn.members["train"].fn([
+            gpu_model, data["train"]["X"], data["train"]["Y"],
+            1, 0.01, 2, "cce", "adam",
+        ])
+        gpu_metrics = self.nn.members["evaluate"].fn([
+            gpu_model, data["test"]["X"], data["test"]["Y"], "cce",
+        ])
+
+        self.assertAlmostEqual(python_metrics[0], gpu_metrics[0], places=6)
+        self.assertEqual(python_metrics[1], gpu_metrics[1])
+
+    def test_gpu_backend_runs_autodiff_cnn_through_array_api(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        script_path = Path(__file__).resolve().parent / "autograd_cnn_trainer.ur"
+        output = io.StringIO()
+        adapter = _NumpyCudaTestAdapter(numpy)
+        with patch("tensor.importlib.import_module", return_value=adapter):
+            with contextlib.redirect_stdout(output):
+                status = main([str(script_path), "--backend=gpu"])
+
+        self.assertEqual(status, 0)
+        self.assertIn("CNN training history: true", output.getvalue())
+        self.assertIn("CNN evaluation: true", output.getvalue())
+        self.assertIn("CNN predictions: true", output.getvalue())
 
     def test_native_backend_trains_and_evaluates_lazy_mnist(self):
         try:

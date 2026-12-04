@@ -1,10 +1,14 @@
 {
   "name": "uray-language",
   "displayName": "U-Ray Language Support",
-  "description": "Syntax highlighting and bracket configuration for U-Ray",
+  "description": "Syntax highlighting, diagnostics, completion, hover and formatting for U-Ray",
   "version": "0.1.0",
   "publisher": "technoswey",
   "license": "MIT",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:uray"
+  ],
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -12,6 +16,27 @@
     "Programming Languages"
   ],
   "contributes": {
+    "commands": [
+      {
+        "command": "uray.restartLanguageServer",
+        "title": "U-Ray: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "U-Ray",
+      "properties": {
+        "uray.languageServer.python": {
+          "type": "string",
+          "default": "python3",
+          "description": "Python executable used to start the U-Ray language server."
+        },
+        "uray.languageServer.repositoryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the U-Ray repository. If empty, the extension searches workspace folders and their parents."
+        }
+      }
+    },
     "languages": [
       {
         "id": "uray",

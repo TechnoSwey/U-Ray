@@ -17,11 +17,18 @@ class VSCodeExtensionTests(unittest.TestCase):
         )
 
         self.assertEqual(package["contributes"]["languages"][0]["id"], "uray")
+        self.assertEqual(package["main"], "./extension.js")
+        self.assertIn("onLanguage:uray", package["activationEvents"])
         self.assertIn(".ur", package["contributes"]["languages"][0]["extensions"])
         self.assertEqual(grammar["scopeName"], "source.uray")
         self.assertTrue(grammar["patterns"])
         self.assertIn("comments", grammar["repository"])
         self.assertEqual(language["comments"]["lineComment"], "//")
+        self.assertTrue((root / "extension.js").is_file())
+        self.assertIn(
+            "uray.languageServer.repositoryPath",
+            package["contributes"]["configuration"]["properties"],
+        )
 
 
 if __name__ == "__main__":

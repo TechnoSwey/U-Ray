@@ -61,3 +61,40 @@ MNIST-запуски дольше. Для MLP можно ограничить в
 GitHub Actions запускает корректностные тесты, но не фиксирует время
 бенчмарков: общие CI-машины и частотное масштабирование CPU делают такие
 пороговые проверки шумными.
+
+## Локальные performance-regression gates
+
+`regression.py` запускает один и тот же небольшой набор workloads на backend
+`python`, `native`, `numpy` или `gpu`: матричное умножение 64×64, Conv2D
+forward/backward и MLP evaluation. Перед замером каждый backend сверяется с
+результатом Python с численным допуском; ошибка значений завершает прогон с
+кодом 1. Отчёт содержит медиану, MAD, параметры запуска и аппаратный/runtime
+fingerprint.
+
+Для сравнения времени создай отдельный baseline для конкретного backend на
+этой же машине:
+
+```bash
+python3 benchmarks/regression.py --backend native --save .benchmarks/native.json
+python3 benchmarks/regression.py --backend native --compare .benchmarks/native.json \
+  --max-regression 0.20 --iterations 9 --warmups 2
+
+python3 benchmarks/regression.py --backend numpy --save .benchmarks/numpy.json
+python3 benchmarks/regression.py --backend numpy --compare .benchmarks/numpy.json
+
+python3 benchmarks/regression.py --backend gpu --save .benchmarks/gpu.json
+```
+
+Baseline включает backend, ОС, модель CPU/GPU, версию Python и NumPy/CuPy.
+Runner откажется сравнивать разные fingerprints и разные наборы cases. Если
+любой workload замедлился более чем на 20% относительно baseline, команда
+вернёт код 1. Задай `--max-regression`, чтобы выбрать другой порог. Сохраняй и
+сравнивай baseline на одной машине и с теми же runtime-настройками; для
+устойчивой оценки используй несколько прогревов и не менее пяти итераций.
+
+При отсутствии CuPy/CUDA запрос `--backend gpu` печатает `SKIPPED`, указывает
+активный CPU fallback и завершает процесс специальным кодом 77. Он никогда не
+сохраняет CPU-результаты как GPU-baseline. В GitHub Actions выполняются только
+короткие correctness smoke-прогоны native и NumPy CPU: скорость на
+общедоступном runner не используется как порог регрессии. Реальный GPU
+benchmark нужно запускать на CUDA-хосте.

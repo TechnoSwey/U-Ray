@@ -59,11 +59,17 @@ python3 main.py examples/save_load.ur
 ./uray --help
 ./uray --version
 ./uray --repl
+./uray doctor
+./uray doctor --json
+./uray gpu active examples/mnist.ur
+./uray gpu off examples/mnist.ur
 ./uray examples/numpy_backend.ur --backend=numpy
 ./uray examples/mnist.ur --backend=native
+./uray examples/mnist.ur --backend=gpu
 ./uray examples/mnist_cnn.ur --backend=native
 ./uray examples/tabular_classification.ur
 ./uray check examples/mlp_xor.ur
+./uray profile examples/transformer_sequence.ur --backend=native
 ./uray fmt examples/mlp_xor.ur
 ./uray fmt --write examples/mlp_xor.ur
 ```
@@ -82,8 +88,17 @@ max-pooling в CNN/autodiff-моделях. Он не импортирует Num
 по запросу нормализует их и кодирует категориальные метки one-hot. Примеры
 `mnist.ur`, `mnist_cnn.ur` и `tabular_classification.ur` показывают загрузку,
 обучение и оценку моделей.
+`--backend=gpu` использует необязательный CUDA-бэкенд через CuPy, если
+установлены совместимые CUDA-драйверы и доступна видеокарта; иначе U-Ray
+сообщит о недоступности GPU и продолжит на CPU. GPU выключен по умолчанию.
+`uray gpu active FILE` включает попытку запуска на GPU только для этого
+запуска, а `uray gpu off FILE` явно выбирает CPU. Без файла обе команды
+открывают REPL в выбранном режиме. Обычные запуски остаются CPU-запусками.
 В интерактивном режиме Tab дополняет имена переменных, встроенные функции,
 модули и поля структур на платформах с Python `readline`.
+`nn.dataloader(X, Y, batch_size[, shuffle[, seed[, drop_last]]])` потоково
+выдаёт мини-батчи, не создавая копию всего набора; его можно передать напрямую
+в `nn.train` / `nn.evaluate` или обходить циклом `for`.
 
 ## Возможности
 
@@ -99,6 +114,8 @@ max-pooling в CNN/autodiff-моделях. Он не импортирует Num
 `uray fmt --write file.ur`, а `uray fmt --check file.ur` подходит для CI.
 Перед выполнением файла U-Ray проверяет известные размерности. Команда
 `uray check file.ur` запускает эту проверку без исполнения программы.
+`uray profile file.ur --backend=native` запускает программу и выводит время
+вызовов `nn.*`; `--format=json` выдаёт те же данные для автоматической обработки.
 
 Расширение VS Code доступно локально в
 [`vscode/uray-language`](vscode/uray-language/README.md); публикации в
@@ -177,6 +194,7 @@ python3 benchmarks/benchmark_transformer.py
 python3 examples/download_mnist.py
 python3 benchmarks/benchmark_mnist.py --data-dir examples/data/mnist --epochs 1
 python3 benchmarks/benchmark_cnn.py --data-dir examples/data/mnist
+python3 benchmarks/regression.py --backend native --iterations 9
 ```
 
 NumPy нужен только для контрольных замеров; запуск моделей через
@@ -185,6 +203,11 @@ NumPy нужен только для контрольных замеров; за
 ограничен одним потоком; результаты зависят от процессора, компилятора и
 размера задачи, поэтому сравнивай запуски на одной машине. Описание сценариев,
 настроек и ограничений — в [`benchmarks/README.md`](benchmarks/README.md).
+Для performance-regression gate сохрани и сравни baseline на одной машине:
+`python3 benchmarks/regression.py --backend native --save .benchmarks/native.json`,
+затем повтори команду с `--compare .benchmarks/native.json`. Для CUDA используй
+`--backend gpu`; без доступного устройства прогон будет явно помечен как
+skipped, а не как CPU-замер.
 
 Проверки классификации требуют не менее 90% точности на тестовой выборке.
 Transformer решает регрессионную задачу, поэтому для него измеряется снижение

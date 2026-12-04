@@ -6,3 +6,4 @@ __pycache__/
 examples/data/mnist/
 .pytest_cache/
 .venv/
+.benchmarks/

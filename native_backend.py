@@ -245,12 +245,26 @@ def _dataset_buffers(x_data, y_data, sample_count):
             not isinstance(y_data, MNISTView)
             or y_data.kind != "labels"
             or y_data.storage is not x_data.storage
+            or y_data.indices != x_data.indices
         ):
             raise RuntimeErrorUray(
                 "Нативный MLP backend ожидает соответствующие MNIST-метки"
             )
-        images = x_data.storage.images
-        labels = y_data.storage.labels if y_data is not None else None
+        if x_data.indices is None:
+            images = x_data.storage.images
+            labels = y_data.storage.labels if y_data is not None else None
+        else:
+            image_size = x_data.storage.rows * x_data.storage.columns
+            images = b"".join(
+                x_data.storage.images[
+                    index * image_size:(index + 1) * image_size
+                ]
+                for index in x_data.indices
+            )
+            labels = (
+                bytes(x_data.storage.labels[index] for index in x_data.indices)
+                if y_data is not None else None
+            )
         image_ref = ctypes.c_char_p(images)
         label_ref = ctypes.c_char_p(labels) if labels is not None else None
         image_pointer = ctypes.cast(image_ref, _VOID_P)

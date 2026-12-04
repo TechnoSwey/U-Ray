@@ -1,15 +1,20 @@
 # main.py
 
 import argparse
+import contextlib
+import io
 import os
 import sys
+import time
 from pathlib import Path
 
 import values
 from errors import URayError
 from parser import parse
 from interpreter import Interpreter
-from tensor import set_backend
+from tensor import (
+    get_backend, get_backend_fallback_reason, set_backend,
+)
 from ast_nodes import ExprStmt
 from values import format_value
 from formatter import format_source
@@ -134,7 +139,8 @@ def _build_argument_parser():
             "Без файла запускается интерактивный режим. Встроенное "
             "нативное ядро ускоряет MLP без NumPy при --backend=native; "
             "--backend=numpy доступен как дополнительный backend. "
-            "Команды: uray fmt FILE, uray check FILE."
+            "Команды: uray fmt FILE, uray check FILE, uray profile FILE, "
+            "uray gpu active FILE, uray gpu off FILE, uray doctor."
         ),
     )
     parser.add_argument(
@@ -154,11 +160,12 @@ def _build_argument_parser():
     )
     parser.add_argument(
         "--backend",
-        choices=("python", "native", "numpy"),
+        choices=("python", "native", "numpy", "gpu"),
         default="python",
         help=(
             "backend тензорных и пакетных ML-операций: python, "
-            "native (встроенное C-ядро) или numpy"
+            "native (встроенное C-ядро), numpy или gpu "
+            "(необязательный CUDA/CuPy)"
         ),
     )
     return parser
@@ -225,19 +232,140 @@ def _check_command(argv):
     return 0
 
 
+def _configure_backend(name):
+    active_backend = set_backend(name)
+    if name == "gpu" and active_backend != "gpu":
+        reason = get_backend_fallback_reason()
+        print(
+            f"GPU-режим недоступен: {reason or 'CUDA-устройство не найдено'}. "
+            f"Продолжаю работу через CPU backend ({active_backend}).",
+            file=sys.stderr,
+        )
+    return active_backend
+
+
+def _gpu_command(argv):
+    parser = argparse.ArgumentParser(
+        prog="uray gpu",
+        description=(
+            "Выбирает GPU или CPU для одного запуска U-Ray. "
+            "Без файла открывает REPL."
+        ),
+    )
+    parser.add_argument("action", choices=("active", "off"))
+    parser.add_argument("file", nargs="?", help="путь к .ur файлу")
+    parser.add_argument(
+        "--repl",
+        action="store_true",
+        help="запустить интерактивный режим",
+    )
+    args = parser.parse_args(argv)
+    backend = "gpu" if args.action == "active" else "python"
+    forwarded = [f"--backend={backend}"]
+    if args.file is not None:
+        forwarded.append(args.file)
+    if args.repl:
+        forwarded.append("--repl")
+    return main(forwarded)
+
+
+def _doctor_command(argv):
+    from diagnostics import collect_diagnostics, format_diagnostics
+
+    parser = argparse.ArgumentParser(
+        prog="uray doctor",
+        description="Проверяет доступность CPU, C-компилятора и GPU.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="вывести машинно-читаемый JSON",
+    )
+    args = parser.parse_args(argv)
+    report = collect_diagnostics()
+    print(format_diagnostics(report, as_json=args.json))
+    return 0
+
+
+def _profile_command(argv):
+    from profiler import MLProfiler
+
+    parser = argparse.ArgumentParser(
+        prog="uray profile",
+        description="Запускает файл U-Ray и измеряет вызовы nn.*.",
+    )
+    parser.add_argument("file", help="путь к .ur файлу")
+    parser.add_argument(
+        "--backend",
+        choices=("python", "native", "numpy", "gpu"),
+        default="python",
+        help="backend тензорных и пакетных ML-операций",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="формат отчёта (по умолчанию: text)",
+    )
+    args = parser.parse_args(argv)
+    path = Path(args.file)
+    try:
+        active_backend = _configure_backend(args.backend)
+        source = path.read_text(encoding="utf-8")
+        program = parse(source)
+        StaticChecker().check(program)
+    except (OSError, URayError) as error:
+        print(f"uray profile: {error}", file=sys.stderr)
+        return 1
+
+    values.URAY_BASE_DIR = str(path.resolve().parent)
+    profiler = MLProfiler()
+    interpreter = Interpreter()
+    interpreter.profiler = profiler
+    started = time.perf_counter_ns()
+    status = 0
+    program_output = None
+    output_capture = io.StringIO() if args.format == "json" else None
+    output_context = (
+        contextlib.redirect_stdout(output_capture)
+        if output_capture is not None else contextlib.nullcontext()
+    )
+    with output_context:
+        try:
+            interpreter.run(program)
+        except URayError as error:
+            print(f"{path}: ошибка U-Ray: {error}", file=sys.stderr)
+            status = 1
+    if output_capture is not None:
+        program_output = output_capture.getvalue()
+    runtime_ns = time.perf_counter_ns() - started
+    report = profiler.report(active_backend, runtime_ns, program_output)
+    if args.format == "json":
+        print(profiler.format_json(report))
+    else:
+        print(profiler.format_text(report))
+    return status
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "fmt":
         return _format_command(argv[1:])
     if argv and argv[0] == "check":
         return _check_command(argv[1:])
+    if argv and argv[0] == "profile":
+        return _profile_command(argv[1:])
+    if argv and argv[0] == "gpu":
+        return _gpu_command(argv[1:])
+    if argv and argv[0] == "doctor":
+        return _doctor_command(argv[1:])
     parser = _build_argument_parser()
     args = parser.parse_args(argv)
     if args.repl and args.file:
         parser.error("нельзя одновременно указать файл и --repl")
 
     try:
-        set_backend(args.backend)
+        _configure_backend(args.backend)
     except URayError as e:
         print(f"ошибка U-Ray: {e}", file=sys.stderr)
         return 1

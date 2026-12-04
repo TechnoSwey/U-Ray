@@ -4,10 +4,13 @@ import json
 import os
 import math as _pymath
 import random as _pyrandom
+import tempfile
+import copy
 
 import values
 from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
+from data_loader import DataLoader, TransformedView
 from tensor import Tensor, get_numpy, get_native
 from autograd import GradTensor, as_grad_tensor
 from mnist import MNISTView, load_mnist_directory
@@ -705,20 +708,34 @@ class ModuleRegistry:
             )
 
         def _autograd_batch(view, indices, name):
-            if isinstance(view, MNISTView):
+            if isinstance(view, (MNISTView, TransformedView)):
                 numpy = get_numpy()
+                if (
+                    isinstance(view, TransformedView)
+                    and view.uses_mnist_storage
+                    and numpy is None
+                    and len(view) >= 10000
+                ):
+                    raise R(
+                        f"nn.{name}: преобразованный MNIST требует "
+                        "--backend=numpy для крупного набора"
+                    )
                 if (
                     numpy is None
                     and get_native() is None
+                    and isinstance(view, MNISTView)
                     and len(view) >= 10000
                 ):
                     raise R(
                         f"nn.{name}: для полного MNIST набора выберите "
                         "--backend=native или --backend=numpy"
                     )
-                if numpy is not None:
+                if numpy is not None and hasattr(view, "batch"):
                     return view.batch(indices, numpy).tolist()
-                return [view.sample(index) for index in indices]
+                return [
+                    view.sample(index) if hasattr(view, "sample") else view[index]
+                    for index in indices
+                ]
             if isinstance(view, Tensor):
                 return [view.get(index) for index in indices]
             if isinstance(view, list):
@@ -754,16 +771,17 @@ class ModuleRegistry:
             return as_grad_tensor(batch)
 
         def train_layers(args):
-            if len(args) < 6 or len(args) > 10:
+            if len(args) < 6 or len(args) > 11:
                 raise R(
                     "nn.train_layers ожидает model, X, Y, epochs, lr, batch_size, "
-                    "loss?, optimizer?, show_progress?, input_shape?"
+                    "loss?, optimizer?, show_progress?, input_shape?, options?"
                 )
             model, X, Y, epochs, learning_rate, batch_size = args[:6]
             loss_name = args[6] if len(args) >= 7 else "cce"
             optimizer = args[7] if len(args) >= 8 else "adam"
             show_progress = args[8] if len(args) >= 9 else True
             input_shape = args[9] if len(args) >= 10 else None
+            training_options = args[10] if len(args) >= 11 else None
             if (
                 not isinstance(model, DictValue)
                 or "kind" not in model
@@ -792,6 +810,21 @@ class ModuleRegistry:
             params = _collect_parameters(model)
             if not params:
                 raise R("nn.train_layers: в модели нет обучаемых параметров")
+            monitor = None
+            if training_options is not None:
+                if not isinstance(training_options, DictValue):
+                    raise R("nn.train_layers: options должны быть словарём")
+                if len(training_options):
+                    monitor = _TrainingMonitor(
+                        training_options,
+                        model,
+                        X,
+                        Y,
+                        loss_name,
+                        learning_rate,
+                        epochs,
+                        input_shape=input_shape,
+                    )
             adam_states = {id(param): {} for param in params}
             history = []
             order = list(range(sample_count))
@@ -837,8 +870,14 @@ class ModuleRegistry:
                         )
                 mean_loss = epoch_loss / sample_count
                 history.append(mean_loss)
+                if monitor is not None:
+                    learning_rate, should_stop = monitor.on_epoch(epoch + 1)
+                    if should_stop:
+                        break
             if show_progress:
                 print()
+            if monitor is not None:
+                return monitor.finish(history)
             return history
 
         def evaluate_layers(args):
@@ -2042,13 +2081,116 @@ class ModuleRegistry:
                 raise R(f"nn.load_csv: {error}")
             return _to_dict_value(data)
 
+        def dataloader(args):
+            if len(args) < 3 or len(args) > 7:
+                raise R(
+                    "nn.dataloader ожидает X, Y, batch_size и необязательные "
+                    "shuffle, seed, drop_last, transforms"
+                )
+            X, Y, batch_size = args[:3]
+            shuffle = args[3] if len(args) > 3 else True
+            seed = args[4] if len(args) > 4 else 42
+            drop_last = args[5] if len(args) > 5 else False
+            transforms = args[6] if len(args) > 6 else None
+            if not isinstance(X, (list, MNISTView, TransformedView)) \
+                    or not isinstance(Y, (list, MNISTView, TransformedView)):
+                raise R("nn.dataloader: X и Y должны быть списками или dataset MNIST")
+            if not isinstance(batch_size, int) or isinstance(batch_size, bool) \
+                    or batch_size <= 0:
+                raise R("nn.dataloader: batch_size должен быть целым числом > 0")
+            if not isinstance(shuffle, bool) or not isinstance(drop_last, bool):
+                raise R("nn.dataloader: shuffle и drop_last должны быть bool")
+            if not isinstance(seed, int) or isinstance(seed, bool):
+                raise R("nn.dataloader: seed должен быть целым числом")
+            _validate_dataset_pair(X, Y, "nn.dataloader")
+            return DataLoader(
+                X, Y, batch_size, shuffle, seed, drop_last, transforms
+            )
+
+        def split_dataset(args):
+            if len(args) < 2 or len(args) > 6:
+                raise R(
+                    "nn.split ожидает X, Y и необязательные validation_ratio, "
+                    "test_ratio, seed, shuffle"
+                )
+            X, Y = args[:2]
+            validation_ratio = args[2] if len(args) > 2 else 0.1
+            test_ratio = args[3] if len(args) > 3 else 0.1
+            seed = args[4] if len(args) > 4 else 42
+            shuffle = args[5] if len(args) > 5 else True
+            if not isinstance(X, (list, MNISTView)) \
+                    or not isinstance(Y, (list, MNISTView)):
+                raise R("nn.split: X и Y должны быть списками или dataset MNIST")
+            count = _validate_dataset_pair(X, Y, "nn.split")
+            for name, ratio in (
+                ("validation_ratio", validation_ratio),
+                ("test_ratio", test_ratio),
+            ):
+                if (
+                    not isinstance(ratio, (int, float))
+                    or isinstance(ratio, bool)
+                    or not _pymath.isfinite(ratio)
+                    or ratio < 0
+                    or ratio >= 1
+                ):
+                    raise R(
+                        f"nn.split: {name} должен быть конечным числом "
+                        "из диапазона [0, 1)"
+                    )
+            if validation_ratio + test_ratio >= 1:
+                raise R(
+                    "nn.split: сумма validation_ratio и test_ratio должна быть < 1"
+                )
+            if not isinstance(seed, int) or isinstance(seed, bool):
+                raise R("nn.split: seed должен быть целым числом")
+            if not isinstance(shuffle, bool):
+                raise R("nn.split: shuffle должен быть bool")
+            if count < 2 and (validation_ratio or test_ratio):
+                raise R("nn.split: для разделения нужно минимум 2 примера")
+
+            indices = list(range(count))
+            if shuffle:
+                _pyrandom.Random(seed).shuffle(indices)
+            validation_count = (
+                max(1, int(count * validation_ratio))
+                if validation_ratio > 0 else 0
+            )
+            test_count = (
+                max(1, int(count * test_ratio)) if test_ratio > 0 else 0
+            )
+            if validation_count + test_count >= count:
+                raise R(
+                    "nn.split: выбранные доли оставляют пустую train-выборку"
+                )
+            test_indices = indices[:test_count]
+            validation_indices = indices[test_count:test_count + validation_count]
+            train_indices = indices[test_count + validation_count:]
+
+            result = DictValue()
+            for name, subset_indices in (
+                ("train", train_indices),
+                ("validation", validation_indices),
+                ("test", test_indices),
+            ):
+                split_value = DictValue()
+                if isinstance(X, MNISTView):
+                    split_value["X"] = X.subset(subset_indices)
+                    split_value["Y"] = Y.subset(subset_indices)
+                else:
+                    split_value["X"] = [X[index] for index in subset_indices]
+                    split_value["Y"] = [Y[index] for index in subset_indices]
+                split_value["indices"] = subset_indices
+                split_value["count"] = len(subset_indices)
+                result[name] = split_value
+            return result
+
         def _dataset_length(data, operation):
-            if isinstance(data, (list, MNISTView)):
+            if isinstance(data, (list, MNISTView, TransformedView)):
                 return len(data)
             raise R(f"{operation} ожидает список или набор MNIST")
 
         def _dataset_sample(data, index, operation):
-            if isinstance(data, MNISTView):
+            if isinstance(data, (MNISTView, TransformedView)):
                 try:
                     return data.sample(index)
                 except (IndexError, TypeError, ValueError) as error:
@@ -2056,13 +2198,17 @@ class ModuleRegistry:
             return data[index]
 
         def _validate_dataset_pair(X, Y, operation):
-            if isinstance(X, MNISTView) or isinstance(Y, MNISTView):
-                if not isinstance(X, MNISTView) or not isinstance(Y, MNISTView):
+            x_base = X.base if isinstance(X, TransformedView) else X
+            y_base = Y.base if isinstance(Y, TransformedView) else Y
+            if isinstance(x_base, MNISTView) or isinstance(y_base, MNISTView):
+                if not isinstance(x_base, MNISTView) or not isinstance(y_base, MNISTView):
                     raise R(f"{operation}: X и Y должны быть одним типом данных")
-                if X.kind != "images" or Y.kind != "labels":
+                if x_base.kind != "images" or y_base.kind != "labels":
                     raise R(f"{operation}: MNIST ожидает X=изображения, Y=метки")
-                if X.storage is not Y.storage:
+                if x_base.storage is not y_base.storage:
                     raise R(f"{operation}: X и Y должны относиться к одному split")
+                if x_base.indices != y_base.indices:
+                    raise R(f"{operation}: X и Y должны иметь одинаковые индексы")
             x_count = _dataset_length(X, operation)
             y_count = _dataset_length(Y, operation)
             if x_count != y_count:
@@ -2094,7 +2240,7 @@ class ModuleRegistry:
 
         def _numpy_batch(data, indices, numpy, operation):
             try:
-                if isinstance(data, MNISTView):
+                if isinstance(data, (MNISTView, TransformedView)):
                     batch = data.batch(indices, numpy)
                 else:
                     batch = numpy.asarray(
@@ -2116,6 +2262,11 @@ class ModuleRegistry:
                 weights.append(numpy.asarray(W, dtype=numpy.float64))
                 biases.append(numpy.asarray(b, dtype=numpy.float64))
             return weights, biases
+
+        def _sync_numpy_parameters(model, weights, biases):
+            for index, layer in enumerate(model["layers"]):
+                layer["W"] = Tensor(weights[index].tolist())
+                layer["b"] = Tensor(biases[index].tolist())
 
         def _numpy_forward(model, x, weights, biases, numpy):
             activations = [x]
@@ -2229,7 +2380,8 @@ class ModuleRegistry:
 
         def _numpy_train(
             model, X, Y, epochs, lr, batch_size, loss_name, opt_name,
-            show_progress, numpy, count
+            show_progress, numpy, count, shuffle=True, seed=None,
+            drop_last=False, monitor=None
         ):
             weights, biases = _numpy_parameters(model, numpy, "nn.train")
             if not weights:
@@ -2250,12 +2402,18 @@ class ModuleRegistry:
                 velocity_b = [numpy.zeros_like(value) for value in biases]
 
             indices = list(range(count))
+            rng = _pyrandom if seed is None else _pyrandom.Random(seed)
             history = []
             for epoch in range(epochs):
-                _pyrandom.shuffle(indices)
+                if shuffle:
+                    rng.shuffle(indices)
+                epoch_indices = indices
+                if drop_last:
+                    epoch_indices = indices[:len(indices) - len(indices) % batch_size]
+                processed_count = len(epoch_indices)
                 epoch_loss = 0.0
-                for start in range(0, count, batch_size):
-                    batch_indices = indices[start:start + batch_size]
+                for start in range(0, processed_count, batch_size):
+                    batch_indices = epoch_indices[start:start + batch_size]
                     xb = _numpy_batch(X, batch_indices, numpy, "nn.train")
                     yb = _numpy_batch(Y, batch_indices, numpy, "nn.train")
                     if xb.shape[1] != weights[0].shape[1]:
@@ -2381,7 +2539,7 @@ class ModuleRegistry:
                             weights[layer_index] -= lr * grad_weights[layer_index]
                             biases[layer_index] -= lr * grad_biases[layer_index]
 
-                mean_loss = epoch_loss / count
+                mean_loss = epoch_loss / processed_count
                 history.append(mean_loss)
                 if show_progress:
                     width = 20
@@ -2397,9 +2555,17 @@ class ModuleRegistry:
                     if current == epochs:
                         print()
 
-            for index, layer in enumerate(model["layers"]):
-                layer["W"] = Tensor(weights[index].tolist())
-                layer["b"] = Tensor(biases[index].tolist())
+                if monitor is not None:
+                    _sync_numpy_parameters(model, weights, biases)
+                    lr, should_stop = monitor.on_epoch(epoch + 1)
+                    if should_stop:
+                        break
+
+            _sync_numpy_parameters(model, weights, biases)
+            if monitor is not None:
+                if show_progress and monitor.stopped_early:
+                    print()
+                return monitor.finish(history)
             return history
 
         def predict(args):
@@ -2417,7 +2583,20 @@ class ModuleRegistry:
                 return []
             _validate_mnist_model(model, X, None, "nn.predict")
             numpy = get_numpy()
-            native = get_native()
+            if (
+                isinstance(X, TransformedView)
+                and X.uses_mnist_storage
+                and numpy is None
+                and count >= 10000
+            ):
+                raise R(
+                    "nn.predict: преобразованный MNIST требует "
+                    "--backend=numpy для крупного набора"
+                )
+            native = (
+                get_native()
+                if not isinstance(X, TransformedView) else None
+            )
             if native is not None:
                 return native.predict_mlp(model, X, count)
             if numpy is None and isinstance(X, MNISTView) and count >= 10000:
@@ -2448,14 +2627,36 @@ class ModuleRegistry:
             return res
 
         def evaluate(args):
-            if len(args) != 4: raise R("nn.evaluate ожидает model, X, Y, loss")
-            model, X, Y, loss_name = args
+            if len(args) == 3 and isinstance(args[1], DataLoader):
+                model, loader, loss_name = args
+                X, Y = loader.X, loader.Y
+            elif len(args) == 4:
+                model, X, Y, loss_name = args
+            else:
+                raise R(
+                    "nn.evaluate ожидает model, X, Y, loss или model, loader, loss"
+                )
             count = _validate_dataset_pair(X, Y, "nn.evaluate")
             if loss_name not in ("bce", "mse", "cce"):
                 raise R(f"nn.evaluate: неизвестная функция потерь {loss_name!r}")
             _validate_mnist_model(model, X, Y, "nn.evaluate")
             numpy = get_numpy()
-            native = get_native()
+            if (
+                isinstance(X, TransformedView)
+                and X.uses_mnist_storage
+                and numpy is None
+                and count >= 10000
+            ):
+                raise R(
+                    "nn.evaluate: преобразованный MNIST требует "
+                    "--backend=numpy для крупного набора"
+                )
+            native = (
+                get_native()
+                if not isinstance(X, TransformedView)
+                and not isinstance(Y, TransformedView)
+                else None
+            )
             if native is not None:
                 return native.evaluate_mlp(model, X, Y, loss_name)
             if numpy is None and isinstance(X, MNISTView) and count >= 10000:
@@ -2487,17 +2688,406 @@ class ModuleRegistry:
                     if pred == true_best: correct += 1
             return [total_loss / len(X), correct / len(X)]
 
+        def _snapshot_layer_training_state(model):
+            batch_norm_state = []
+            seen = set()
+
+            def visit(value):
+                if id(value) in seen:
+                    return
+                if isinstance(value, DictValue):
+                    seen.add(id(value))
+                    if "kind" in value and value["kind"] == "batch_norm":
+                        batch_norm_state.append((
+                            value,
+                            copy.deepcopy(value["running_mean"]),
+                            copy.deepcopy(value["running_var"]),
+                        ))
+                    for _, child in value.items():
+                        visit(child)
+                elif isinstance(value, (list, tuple)):
+                    seen.add(id(value))
+                    for child in value:
+                        visit(child)
+
+            visit(model)
+            return {
+                "parameters": [
+                    (parameter, copy.deepcopy(parameter.data))
+                    for parameter in _collect_parameters(model)
+                ],
+                "batch_norm": batch_norm_state,
+            }
+
+        def _restore_layer_training_state(model, snapshot):
+            for parameter, data in snapshot["parameters"]:
+                parameter._data = copy.deepcopy(data)
+                parameter.zero_grad()
+            for layer, running_mean, running_var in snapshot["batch_norm"]:
+                layer["running_mean"] = copy.deepcopy(running_mean)
+                layer["running_var"] = copy.deepcopy(running_var)
+
+        class _TrainingMonitor:
+            _OPTIONS = {
+                "validation_X", "validation_Y", "patience", "min_delta",
+                "lr_patience", "lr_factor", "min_lr", "checkpoint",
+                "restore_best",
+            }
+
+            def __init__(
+                self, options, model, X, Y, loss_name, learning_rate, epochs,
+                evaluation_fn=None, input_shape=None,
+            ):
+                if not isinstance(options, DictValue):
+                    raise R("nn.train: training options должны быть словарём")
+                unknown = [key for key in options.keys() if key not in self._OPTIONS]
+                if unknown:
+                    raise R(
+                        "nn.train: неизвестные training options: "
+                        + ", ".join(repr(key) for key in unknown)
+                    )
+                has_validation_x = "validation_X" in options
+                has_validation_y = "validation_Y" in options
+                if has_validation_x != has_validation_y:
+                    raise R(
+                        "nn.train: validation_X и validation_Y нужно задавать вместе"
+                    )
+                if not has_validation_x:
+                    raise R(
+                        "nn.train: early stopping, scheduler и checkpoint "
+                        "требуют validation_X и validation_Y"
+                    )
+
+                self.validation_X = options["validation_X"]
+                self.validation_Y = options["validation_Y"]
+                self.is_sequential = (
+                    isinstance(model, DictValue)
+                    and "kind" in model
+                    and model["kind"] == "sequential"
+                )
+                self.input_shape = input_shape
+                if self.is_sequential:
+                    if not isinstance(
+                    self.validation_X,
+                    (list, Tensor, MNISTView, TransformedView),
+                    ) or not isinstance(
+                    self.validation_Y,
+                    (list, Tensor, MNISTView, TransformedView),
+                    ):
+                        raise R(
+                            "nn.train_layers: validation_X/Y должны быть "
+                            "списками, тензорами или MNIST"
+                        )
+                    try:
+                        validation_count = len(self.validation_X)
+                        if len(self.validation_Y) != validation_count \
+                                or validation_count == 0:
+                            raise R(
+                                "nn.train_layers: validation X/Y должны иметь "
+                                "одинаковую длину > 0"
+                            )
+                    except TypeError as error:
+                        raise R(
+                            "nn.train_layers: validation X/Y должны иметь длину"
+                        ) from error
+                else:
+                    if not isinstance(
+                        self.validation_X, (list, MNISTView, TransformedView)
+                    ) or not isinstance(
+                        self.validation_Y, (list, MNISTView, TransformedView)
+                    ):
+                        raise R(
+                            "nn.train: validation_X/Y должны быть списками или MNIST"
+                        )
+                    _validate_dataset_pair(
+                        self.validation_X, self.validation_Y,
+                        "nn.train validation",
+                    )
+                    _validate_mnist_model(
+                        model, self.validation_X, self.validation_Y,
+                        "nn.train validation",
+                    )
+                if not self.is_sequential \
+                        and not isinstance(
+                            self.validation_X, (MNISTView, TransformedView)
+                        ):
+                    first_weight, _ = layer_data(
+                        "nn.train validation", model["layers"][0]
+                    )
+                    last_weight, _ = layer_data(
+                        "nn.train validation", model["layers"][-1]
+                    )
+                    x_sample = _dataset_sample(
+                        self.validation_X, 0, "nn.train validation"
+                    )
+                    y_sample = _dataset_sample(
+                        self.validation_Y, 0, "nn.train validation"
+                    )
+                    if not isinstance(x_sample, list) \
+                            or len(x_sample) != len(first_weight[0]):
+                        raise R(
+                            "nn.train validation: ширина X не совпадает "
+                            "с входом модели"
+                        )
+                    if not isinstance(y_sample, list) \
+                            or len(y_sample) != len(last_weight):
+                        raise R(
+                            "nn.train validation: ширина Y не совпадает "
+                            "с выходом модели"
+                        )
+
+                self.patience = options["patience"] if "patience" in options else None
+                if self.patience is not None and (
+                    not isinstance(self.patience, int)
+                    or isinstance(self.patience, bool)
+                    or self.patience <= 0
+                ):
+                    raise R("nn.train: patience должен быть целым числом > 0")
+
+                self.min_delta = options["min_delta"] if "min_delta" in options else 0.0
+                if not isinstance(self.min_delta, (int, float)) \
+                        or isinstance(self.min_delta, bool) \
+                        or not _pymath.isfinite(self.min_delta) \
+                        or self.min_delta < 0:
+                    raise R("nn.train: min_delta должен быть конечным числом >= 0")
+
+                self.lr_patience = (
+                    options["lr_patience"] if "lr_patience" in options else None
+                )
+                if self.lr_patience is not None and (
+                    not isinstance(self.lr_patience, int)
+                    or isinstance(self.lr_patience, bool)
+                    or self.lr_patience <= 0
+                ):
+                    raise R("nn.train: lr_patience должен быть целым числом > 0")
+
+                self.lr_factor = (
+                    options["lr_factor"] if "lr_factor" in options else 0.5
+                )
+                if not isinstance(self.lr_factor, (int, float)) \
+                        or isinstance(self.lr_factor, bool) \
+                        or not _pymath.isfinite(self.lr_factor) \
+                        or not 0 < self.lr_factor < 1:
+                    raise R("nn.train: lr_factor должен находиться между 0 и 1")
+
+                self.min_lr = options["min_lr"] if "min_lr" in options else 0.0
+                if not isinstance(self.min_lr, (int, float)) \
+                        or isinstance(self.min_lr, bool) \
+                        or not _pymath.isfinite(self.min_lr) \
+                        or self.min_lr < 0:
+                    raise R("nn.train: min_lr должен быть конечным числом >= 0")
+                if self.lr_patience is not None and (
+                    learning_rate <= 0 or self.min_lr > learning_rate
+                ):
+                    raise R(
+                        "nn.train: scheduler требует lr > 0 и min_lr <= начального lr"
+                    )
+
+                self.checkpoint = (
+                    options["checkpoint"] if "checkpoint" in options else None
+                )
+                if self.checkpoint is not None and (
+                    not isinstance(self.checkpoint, str) or not self.checkpoint
+                ):
+                    raise R("nn.train: checkpoint должен быть непустым путём")
+                self.restore_best = (
+                    options["restore_best"] if "restore_best" in options else True
+                )
+                if not isinstance(self.restore_best, bool):
+                    raise R("nn.train: restore_best должен быть bool")
+
+                self.model = model
+                self.loss_name = loss_name
+                self.learning_rate = float(learning_rate)
+                self.max_epochs = epochs
+                if evaluation_fn is not None:
+                    self.evaluation_fn = evaluation_fn
+                elif self.is_sequential:
+                    self.evaluation_fn = lambda: evaluate_layers([
+                        self.model,
+                        self.validation_X,
+                        self.validation_Y,
+                        self.loss_name,
+                        self.input_shape,
+                    ])
+                else:
+                    self.evaluation_fn = lambda: evaluate([
+                        self.model,
+                        self.validation_X,
+                        self.validation_Y,
+                        self.loss_name,
+                    ])
+                if self.is_sequential:
+                    probe_x = _autograd_batch(
+                        self.validation_X, [0], "train_layers validation"
+                    )
+                    probe_y = _autograd_batch(
+                        self.validation_Y, [0], "train_layers validation"
+                    )
+                    logits = forward_layers([
+                        self.model,
+                        _prepare_graph_input(
+                            probe_x,
+                            self.input_shape,
+                            isinstance(self.validation_X, MNISTView),
+                        ),
+                        False,
+                    ])
+                    probe_loss = _autograd_loss(
+                        logits, _autograd_batch_tensor(self.validation_Y, probe_y),
+                        self.loss_name,
+                    )
+                    if not _pymath.isfinite(probe_loss.item()):
+                        raise R(
+                            "nn.train_layers validation: loss должен быть конечным"
+                        )
+                self.best_loss = float("inf")
+                self.best_epoch = 0
+                self.best_model = None
+                self.bad_epochs = 0
+                self.bad_lr_epochs = 0
+                self.validation_losses = []
+                self.validation_accuracies = []
+                self.learning_rates = []
+                self.stopped_early = False
+
+            def _write_checkpoint(self):
+                full_path = _resolve_path(self.checkpoint)
+                parent = os.path.dirname(full_path) or "."
+                temporary_path = None
+                try:
+                    file_descriptor, temporary_path = tempfile.mkstemp(
+                        prefix=".uray-checkpoint-",
+                        suffix=".tmp",
+                        dir=parent,
+                    )
+                    if self.is_sequential:
+                        os.close(file_descriptor)
+                        save_layers([self.model, temporary_path])
+                    else:
+                        with os.fdopen(
+                            file_descriptor, "w", encoding="utf-8"
+                        ) as checkpoint_file:
+                            json.dump(
+                                _model_to_plain(self.model),
+                                checkpoint_file,
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                            checkpoint_file.flush()
+                    os.replace(temporary_path, full_path)
+                except (OSError, TypeError, ValueError, R) as error:
+                    if temporary_path and os.path.exists(temporary_path):
+                        try:
+                            os.unlink(temporary_path)
+                        except OSError:
+                            pass
+                    if isinstance(error, R):
+                        raise
+                    raise R(f"nn.train: checkpoint не удалось записать: {error}")
+
+            def on_epoch(self, epoch):
+                metrics = self.evaluation_fn()
+                validation_loss, validation_accuracy = metrics
+                if not _pymath.isfinite(validation_loss):
+                    raise R("nn.train: validation loss стал NaN или бесконечностью")
+                self.validation_losses.append(validation_loss)
+                self.validation_accuracies.append(validation_accuracy)
+                self.learning_rates.append(self.learning_rate)
+
+                improved = validation_loss < self.best_loss - self.min_delta
+                if improved:
+                    self.best_loss = validation_loss
+                    self.best_epoch = epoch
+                    if self.restore_best:
+                        if self.is_sequential:
+                            self.best_model = _snapshot_layer_training_state(
+                                self.model
+                            )
+                        else:
+                            self.best_model = _plain_to_model(
+                                _model_to_plain(self.model)
+                            )
+                    self.bad_epochs = 0
+                    self.bad_lr_epochs = 0
+                    if self.checkpoint:
+                        self._write_checkpoint()
+                else:
+                    self.bad_epochs += 1
+                    self.bad_lr_epochs += 1
+                    if self.lr_patience is not None \
+                            and self.bad_lr_epochs >= self.lr_patience:
+                        self.learning_rate = max(
+                            self.min_lr,
+                            self.learning_rate * self.lr_factor,
+                        )
+                        self.bad_lr_epochs = 0
+
+                self.stopped_early = (
+                    self.patience is not None
+                    and self.bad_epochs >= self.patience
+                    and epoch < self.max_epochs
+                )
+                return self.learning_rate, self.stopped_early
+
+            def finish(self, training_losses):
+                if self.restore_best and self.best_model is not None:
+                    if self.is_sequential:
+                        _restore_layer_training_state(
+                            self.model, self.best_model
+                        )
+                    else:
+                        self.model["layers"] = self.best_model["layers"]
+                        self.model["act"] = self.best_model["act"]
+                        self.model["out_act"] = self.best_model["out_act"]
+
+                result = DictValue()
+                result["train_loss"] = training_losses
+                result["validation_loss"] = self.validation_losses
+                result["validation_accuracy"] = self.validation_accuracies
+                result["learning_rates"] = self.learning_rates
+                result["epochs_run"] = len(training_losses)
+                result["best_epoch"] = self.best_epoch
+                result["best_validation_loss"] = self.best_loss
+                result["stopped_early"] = self.stopped_early
+                return result
+
         def train(args):
-            if len(args) < 5 or len(args) > 9:
-                raise R("nn.train ожидает model, X, Y, epochs, lr (опционально batch_size, loss, optimizer, show_progress)")
-            model, X, Y, epochs, lr = args[0], args[1], args[2], args[3], args[4]
-            batch_size = args[5] if len(args) > 5 else 32
-            loss_name = args[6] if len(args) > 6 else "bce"
-            opt_name = args[7] if len(args) > 7 else "adam"
-            show_progress = args[8] if len(args) > 8 else False
-            if not isinstance(X, (list, MNISTView)) \
-                    or not isinstance(Y, (list, MNISTView)):
-                raise R("nn.train ожидает списки X и Y или набор MNIST")
+            loader = (
+                args[1] if len(args) > 1 and isinstance(args[1], DataLoader)
+                else None
+            )
+            if loader is not None:
+                if len(args) < 4 or len(args) > 8:
+                    raise R(
+                        "nn.train с DataLoader ожидает model, loader, epochs, lr "
+                        "и необязательные loss, optimizer, show_progress, options"
+                    )
+                model, loader, epochs, lr = args[:4]
+                X, Y = loader.X, loader.Y
+                batch_size = loader.batch_size
+                loss_name = args[4] if len(args) > 4 else "bce"
+                opt_name = args[5] if len(args) > 5 else "adam"
+                show_progress = args[6] if len(args) > 6 else False
+                shuffle, seed, drop_last = (
+                    loader.shuffle, loader.seed, loader.drop_last
+                )
+                training_options = args[7] if len(args) > 7 else None
+            else:
+                if len(args) < 5 or len(args) > 10:
+                    raise R("nn.train ожидает model, X, Y, epochs, lr (опционально batch_size, loss, optimizer, show_progress, options)")
+                model, X, Y, epochs, lr = (
+                    args[0], args[1], args[2], args[3], args[4]
+                )
+                batch_size = args[5] if len(args) > 5 else 32
+                loss_name = args[6] if len(args) > 6 else "bce"
+                opt_name = args[7] if len(args) > 7 else "adam"
+                show_progress = args[8] if len(args) > 8 else False
+                shuffle, seed, drop_last = True, None, False
+                training_options = args[9] if len(args) > 9 else None
+            if not isinstance(X, (list, MNISTView, TransformedView)) \
+                    or not isinstance(Y, (list, MNISTView, TransformedView)):
+                raise R("nn.train ожидает списки X/Y, набор MNIST или DataLoader")
             count = _validate_dataset_pair(X, Y, "nn.train")
             if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs <= 0: raise R("nn.train: epochs > 0")
             if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size <= 0: raise R("nn.train: batch_size > 0")
@@ -2515,8 +3105,36 @@ class ModuleRegistry:
             _validate_mnist_model(model, X, Y, "nn.train")
             if opt_name not in ("sgd", "momentum", "adam"):
                 raise R(f"nn.train: неизвестный оптимизатор {opt_name!r}")
+            if not isinstance(shuffle, bool) or not isinstance(drop_last, bool):
+                raise R("nn.train: shuffle и drop_last должны быть bool")
+            if drop_last and count < batch_size:
+                raise R("nn.train: drop_last удаляет все примеры")
+            train_count = count
+            monitor = None
+            if training_options is not None:
+                if not isinstance(training_options, DictValue):
+                    raise R("nn.train: options должны быть словарём")
+                if len(training_options):
+                    monitor = _TrainingMonitor(
+                        training_options, model, X, Y, loss_name, lr, epochs
+                    )
             numpy = get_numpy()
-            native = get_native()
+            if (
+                isinstance(X, TransformedView)
+                and X.uses_mnist_storage
+                and numpy is None
+                and count >= 10000
+            ):
+                raise R(
+                    "nn.train: преобразованный MNIST требует "
+                    "--backend=numpy для крупного набора"
+                )
+            native = (
+                get_native()
+                if not isinstance(X, TransformedView)
+                and not isinstance(Y, TransformedView)
+                else None
+            )
             if (
                 numpy is None and native is None
                 and isinstance(X, MNISTView) and count >= 10000
@@ -2528,18 +3146,27 @@ class ModuleRegistry:
             if numpy is not None:
                 return _numpy_train(
                     model, X, Y, epochs, lr, batch_size, loss_name,
-                    opt_name, show_progress, numpy, count
+                    opt_name, show_progress, numpy, train_count,
+                    shuffle=shuffle, seed=seed, drop_last=drop_last,
+                    monitor=monitor
                 )
             if native is not None:
                 trainer = native.create_mlp_trainer(
-                    model, X, Y, count, opt_name
+                    model, X, Y, train_count, opt_name
                 )
                 history = []
-                indices = list(range(count))
+                indices = list(range(train_count))
+                rng = _pyrandom if seed is None else _pyrandom.Random(seed)
                 for epoch in range(epochs):
-                    _pyrandom.shuffle(indices)
+                    if shuffle:
+                        rng.shuffle(indices)
+                    epoch_indices = indices
+                    if drop_last:
+                        epoch_indices = indices[
+                            :len(indices) - len(indices) % batch_size
+                        ]
                     mean_loss = trainer.train_epoch(
-                        indices, batch_size, lr, loss_name
+                        epoch_indices, batch_size, lr, loss_name
                     )
                     history.append(mean_loss)
                     if show_progress:
@@ -2555,19 +3182,33 @@ class ModuleRegistry:
                         )
                         if current == epochs:
                             print()
+                    if monitor is not None:
+                        lr, should_stop = monitor.on_epoch(epoch + 1)
+                        if should_stop:
+                            break
                 trainer.sync_model()
+                if monitor is not None:
+                    if show_progress and monitor.stopped_early:
+                        print()
+                    return monitor.finish(history)
                 return history
             state = None
             if opt_name == "adam": state = adam_init([model])
             elif opt_name == "momentum": state = momentum_init([model])
             history = []
-            n = count
+            n = train_count
             indices = list(range(n))
+            rng = _pyrandom if seed is None else _pyrandom.Random(seed)
             for epoch in range(epochs):
-                _pyrandom.shuffle(indices)
+                if shuffle:
+                    rng.shuffle(indices)
+                epoch_indices = indices
+                if drop_last:
+                    epoch_indices = indices[:len(indices) - len(indices) % batch_size]
+                processed_count = len(epoch_indices)
                 epoch_loss = 0.0
-                for i in range(0, n, batch_size):
-                    batch_indices = indices[i:i+batch_size]
+                for i in range(0, processed_count, batch_size):
+                    batch_indices = epoch_indices[i:i+batch_size]
                     count = len(batch_indices)
                     accum_grads = None
                     batch_loss = 0.0
@@ -2604,7 +3245,7 @@ class ModuleRegistry:
                     elif opt_name == "momentum": momentum_step([model, accum_grads, state, lr, 0.9])
                     else: sgd_step([model, accum_grads, lr])
                     epoch_loss += batch_loss
-                mean_loss = epoch_loss / n
+                mean_loss = epoch_loss / processed_count
                 history.append(mean_loss)
                 if show_progress:
                     width = 20
@@ -2619,6 +3260,14 @@ class ModuleRegistry:
                     )
                     if current == epochs:
                         print()
+                if monitor is not None:
+                    lr, should_stop = monitor.on_epoch(epoch + 1)
+                    if should_stop:
+                        break
+            if monitor is not None:
+                if show_progress and monitor.stopped_early:
+                    print()
+                return monitor.finish(history)
             return history
 
         return Module("nn", {
@@ -2701,6 +3350,8 @@ class ModuleRegistry:
             "load_mnist": Builtin("load_mnist", load_mnist),
             "download_mnist": Builtin("download_mnist", download_mnist),
             "load_csv": Builtin("load_csv", load_csv),
+            "split": Builtin("split", split_dataset),
+            "dataloader": Builtin("dataloader", dataloader),
             "export_pytorch": Builtin("export_pytorch", export_pytorch),
             "predict": Builtin("predict", predict),
             "sample": Builtin("sample", sample),

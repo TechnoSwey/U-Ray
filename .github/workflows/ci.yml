@@ -32,3 +32,8 @@ jobs:
 
       - name: Run tests
         run: ./run_tests.sh
+
+      - name: Run CPU benchmark correctness smoke
+        run: |
+          python benchmarks/regression.py --backend native --iterations 1 --warmups 0 --format json
+          python benchmarks/regression.py --backend numpy --iterations 1 --warmups 0 --format json

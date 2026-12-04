@@ -210,7 +210,7 @@ nn.rand_seed(seed)
 
 Фиксирует random seed. Влияет на math.rand и инициализацию весов в nn.mlp/nn.dense.
 
-nn.train(model, X, Y, epochs, lr[, batch_size, loss, optimizer, show_progress])
+nn.train(model, X, Y, epochs, lr[, batch_size, loss, optimizer, show_progress, options])
 
 Обучает модель мини-батчами и возвращает средний loss по каждой эпохе.
 Оптимизаторы: `"sgd"`, `"momentum"` и `"adam"`; функции потерь: `"mse"`,
@@ -223,6 +223,40 @@ nn.train(model, X, Y, epochs, lr[, batch_size, loss, optimizer, show_progress])
 ```
 history = nn.train(model, X, Y, 100, 0.01, 32, "bce", "adam", true)
 ```
+
+Последний аргумент `options` включает validation, early stopping, scheduler и
+checkpoint лучшей модели. `validation_X` и `validation_Y` обязательны, если
+передан `options` с настройками:
+
+```
+options = {
+    "validation_X": val_X,
+    "validation_Y": val_Y,
+    "patience": 8,
+    "min_delta": 0.0001,
+    "lr_patience": 3,
+    "lr_factor": 0.5,
+    "min_lr": 0.00001,
+    "checkpoint": "best-model.json",
+    "restore_best": true
+}
+result = nn.train(
+    model, X, Y, 100, 0.01, 32, "cce", "adam", false, options
+)
+```
+
+`patience` останавливает обучение после указанного числа эпох без улучшения
+validation loss; `min_delta` задаёт минимальный размер улучшения. Scheduler
+умножает learning rate на `lr_factor` после `lr_patience` таких эпох и не
+опускает его ниже `min_lr`. По умолчанию при завершении восстанавливаются веса
+эпохи с лучшим validation loss. С `options` функция возвращает словарь с
+`train_loss`, `validation_loss`, `validation_accuracy`, `learning_rates`,
+`epochs_run`, `best_epoch`, `best_validation_loss` и `stopped_early`.
+
+`checkpoint` атомарно обновляет файл JSON при каждом новом лучшем результате.
+Он содержит модель и её веса, но не состояние оптимизатора; это checkpoint
+лучшей модели, а не точка возобновления обучения с состоянием Adam/Momentum.
+Без `options` `nn.train` сохраняет прежнее поведение и возвращает список loss.
 
 `nn.evaluate(model, X, Y, loss)` возвращает `[средний_loss, accuracy]`.
 
@@ -339,6 +373,15 @@ multi-head attention, Conv2D, ReLU и max-pooling в прямом и обрат�
 autodiff остаются в обычном runtime U-Ray. На Python backend удобно проверять
 небольшие датасеты и примеры.
 
+`nn.train_layers` принимает тот же словарь `options`, что и `nn.train`, после
+`input_shape`. Например: `nn.train_layers(model, X, Y, 100, 0.001, 32, "cce",
+"adam", false, [1, 28, 28], options)`. Для векторов вместо `input_shape`
+передай форму одного примера, например `[784]`. Validation, early stopping,
+scheduler и восстановление лучших
+весов применяются также к CNN/Transformer слоям; их checkpoint сохраняется
+через формат `nn.save_layers` вместе со статистиками BatchNorm. Состояние Adam
+не входит в checkpoint.
+
 Сохранение модели включает параметры BatchNorm, running statistics, Dropout и
 вложенные residual-ветви; при загрузке восстановленные слои готовы к оценке
 или дальнейшему обучению.
@@ -394,6 +437,79 @@ one-hot. Без one-hot метки должны быть числовыми и �
 `"features"`, `"classes"` и, если есть заголовок, `"feature_names"`.
 Обычные списки можно сразу передавать в `nn.train`, `nn.evaluate` и
 `nn.predict`.
+
+`nn.split(X, Y[, validation_ratio[, test_ratio[, seed[, shuffle]]]])`
+разбивает пары данных на `train`, `validation` и `test`. Доли validation/test
+относятся ко всему набору; по умолчанию каждая равна `0.1`. Разбиение
+воспроизводится с `seed=42`, а `shuffle=false` сохраняет исходный порядок.
+Общие индексы и порядок `X`/`Y` сохраняются. Для MNIST создаются ленивые views:
+пиксели и метки не копируются в отдельные списки.
+
+```
+parts = nn.split(data["train"]["X"], data["train"]["Y"], 0.1, 0.1, 42)
+```
+
+`nn.dataloader(X, Y, batch_size[, shuffle[, seed[, drop_last[, transforms]]]])`
+создаёт повторно используемый потоковый загрузчик мини-батчей. По умолчанию он
+перемешивает примеры с фиксированным `seed=42`, а последний неполный пакет
+сохраняет. `drop_last=true` отбрасывает его. Пары `X`/`Y` остаются
+синхронизированными; сами примеры материализуются только для текущего пакета.
+
+Необязательный `transforms` — словарь с ключами `"X"` и/или `"Y"`; значение
+каждого ключа — список преобразований, применяемых по порядку при чтении
+примера. Доступны:
+
+- `{"kind": "scale", "factor": число}` — умножение значений;
+- `{"kind": "clip", "min": число, "max": число}` — ограничение диапазона;
+- `{"kind": "flatten"}` — превращение вложенного числового списка в вектор;
+- `{"kind": "normalize", "mean": число или список, "std": число или список}` —
+  стандартизация, при списках статистики задаются для последней оси признаков;
+- `{"kind": "one_hot", "classes": число}` — кодирование целой метки в `"Y"`.
+
+`normalize` требует положительный `std`; статистики следует вычислять только
+по train-части и использовать те же значения для validation/test, чтобы не
+допустить утечки данных. `one_hot` ожидает скалярную метку или список из одного
+числа; уже закодированные one-hot метки повторно кодировать не нужно.
+
+```
+parts = nn.split(X, Y, 0.1, 0.1, 42)
+transforms = {
+    "X": [
+        {"kind": "scale", "factor": 0.00392156862745098},
+        {"kind": "flatten"}
+    ],
+    "Y": [{"kind": "one_hot", "classes": 10}]
+}
+train_loader = nn.dataloader(
+    parts["train"]["X"], parts["train"]["Y"], 32, true, 42, false, transforms
+)
+validation_loader = nn.dataloader(
+    parts["validation"]["X"], parts["validation"]["Y"],
+    32, false, 42, false, transforms
+)
+history = nn.train(model, train_loader, 20, 0.001, "cce", "adam")
+metrics = nn.evaluate(model, validation_loader, "cce")
+```
+
+Преобразования сохраняются ленивыми и применяются как при итерации по
+загрузчику, так и при передаче его в `nn.train`/`nn.evaluate`. Для крупных
+преобразованных MNIST-наборов используй `--backend=numpy`: собственный native
+ускоренный путь работает для MNIST без пользовательских преобразований.
+
+```
+loader = nn.dataloader(data["train"]["X"], data["train"]["Y"], 32, true, 42)
+history = nn.train(model, loader, 20, 0.001, "cce", "adam")
+metrics = nn.evaluate(model, loader, "cce")
+
+for batch in loader {
+    print(len(batch.X), len(batch.Y))
+}
+```
+
+Для `nn.train` с загрузчиком используется форма
+`nn.train(model, loader, epochs, lr[, loss[, optimizer[, show_progress[, options]]]])`;
+размер пакета, shuffle, seed и `drop_last` берутся из загрузчика. Форма с
+отдельными `X` и `Y` остаётся без изменений.
 
 ```
 import nn
@@ -479,6 +595,39 @@ python3 benchmarks/benchmark_mnist.py
 `--backend=native` его не использует. Скрипт сравнивает одинаковую модель и
 один цикл train+evaluate, а также показывает отношение времени нативного
 backend к NumPy на текущем компьютере.
+
+### Необязательный GPU backend
+
+GPU выключен по умолчанию. Если установлен CuPy, подходящий к версии CUDA на
+системе, и доступна совместимая видеокарта, для одного запуска MLP можно
+включить GPU:
+
+```
+./uray gpu active examples/mnist.ur
+```
+
+`uray gpu off examples/mnist.ur` явно запускает программу на CPU. `uray gpu
+active` и `uray gpu off` без файла открывают REPL в выбранном режиме. Обычные
+запуски U-Ray тоже используют CPU, пока GPU отдельно не включён; CuPy для
+CPU-режимов не нужен.
+
+Если CuPy, CUDA runtime или устройство недоступны, U-Ray сообщает, что GPU
+режим недоступен, и продолжает выполнение на CPU. При GPU-запуске CPU fallback
+сначала пробует встроенный `native` backend, а если его нельзя собрать —
+использует `python`.
+
+Для прямого выбора backend также остаётся флаг `--backend=gpu`:
+`./uray examples/mnist.ur --backend=gpu`.
+
+Проверить CUDA-устройство и выполнить короткий GPU smoke-test можно командой
+`./uray doctor`. Отдельный обучающий smoke-test, который автоматически
+пропускается без видеокарты, запускается так:
+`python3 -m unittest discover -s tests -p 'test_gpu_smoke.py'`.
+
+Профилировщик `uray profile FILE --backend=gpu` укажет реально выбранный
+backend. Сравнивай GPU и CPU после прогрева и на достаточно больших батчах:
+передача данных и запуск CUDA-ядер могут быть дороже вычисления на маленьких
+моделях. Аппаратные бенчмарки требуют реальной CUDA-видеокарты.
 
 Для замера Conv2D forward+backward на изображениях 28×28 и восьми фильтрах
 3×3 используй:

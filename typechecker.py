@@ -275,8 +275,59 @@ class StaticChecker:
                 # The runtime returns a cache; its final element is the output.
                 return TypeInfo()
 
+        if name == "nn.dataloader" and len(args) >= 3:
+            x_shape = args[0].shape
+            y_shape = args[1].shape
+            has_transforms = len(expr.args) >= 7
+            if not has_transforms and x_shape is not None and len(x_shape) != 2:
+                self._error(
+                    f"nn.dataloader: X должен быть матрицей, получена форма "
+                    f"{list(x_shape)}",
+                    expr,
+                )
+            if not has_transforms and y_shape is not None and len(y_shape) != 2:
+                self._error(
+                    f"nn.dataloader: Y должен быть матрицей, получена форма "
+                    f"{list(y_shape)}",
+                    expr,
+                )
+            if x_shape is not None and y_shape is not None \
+                    and len(x_shape) == 2 and len(y_shape) == 2:
+                if x_shape[0] != y_shape[0]:
+                    self._error(
+                        f"nn.dataloader: число примеров X ({x_shape[0]}) "
+                        f"не совпадает с числом ответов Y ({y_shape[0]})",
+                        expr,
+                    )
+                return TypeInfo(
+                    kind="dataloader",
+                    input_dim=None if has_transforms else x_shape[1],
+                    output_dim=None if has_transforms else y_shape[1],
+                )
+            return TypeInfo(kind="dataloader")
+
         if name in ("nn.train", "nn.evaluate") and len(args) >= 3:
-            self._check_training_data(args[0], args[1], args[2], name, expr)
+            loader = args[1]
+            if loader.kind == "dataloader":
+                model = args[0]
+                if model.kind == "model" and loader.input_dim is not None \
+                        and model.input_dim is not None \
+                        and loader.input_dim != model.input_dim:
+                    self._error(
+                        f"{name}: модель ожидает X шириной {model.input_dim}, "
+                        f"DataLoader выдаёт ширину {loader.input_dim}",
+                        expr,
+                    )
+                if model.kind == "model" and loader.output_dim is not None \
+                        and model.output_dim is not None \
+                        and loader.output_dim != model.output_dim:
+                    self._error(
+                        f"{name}: модель ожидает Y шириной {model.output_dim}, "
+                        f"DataLoader выдаёт ширину {loader.output_dim}",
+                        expr,
+                    )
+            else:
+                self._check_training_data(args[0], args[1], args[2], name, expr)
             return TypeInfo()
 
         return TypeInfo()
