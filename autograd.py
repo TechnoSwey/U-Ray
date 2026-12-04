@@ -342,12 +342,9 @@ class GradTensor(Tensor):
         return result
 
     def _result(self, data, parents, backward_fn):
-        return GradTensor(
-            data,
-            any(parent.requires_grad for parent in parents),
-            parents,
-            backward_fn,
-        )
+        # Internal operation results are newly allocated; reuse them instead of
+        # recursively copying and revalidating every nested-list element.
+        return self._result_owned(data, parents, backward_fn)
 
     def _result_owned(self, data, parents, backward_fn):
         result = GradTensor.__new__(GradTensor)
