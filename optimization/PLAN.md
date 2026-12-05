@@ -152,7 +152,14 @@ The AVX-512 16×8 microkernel passed correctness but measured 3.4997× (MAD
 0.5625×) against the fresh 3.0082× control, a 16.3% regression; it was
 discarded.
 
-Next step: profile the frozen GPT workload by exact GEMM shape and transpose
-mode, separating input/weight packing from kernel time. Do not choose another
-tile from intuition; use the profile to identify the dominant call pattern
-before making one targeted change.
+A wrapper-level diagnostic over correctness plus one train step identified
+`matmul` on a transposed-left 256×256 by 256×64 shape as a high-cost call
+(about 2.45 ms per call in the instrumented run). That timing includes Python
+conversion and wrapper overhead and is directional, not a benchmark result.
+A direct transpose-aware AVX-512 kernel avoided packing that left operand but
+measured 3.0045× (MAD 0.2378×) versus 3.0082× control, just 0.1% faster; it was
+discarded.
+
+Next step: instrument inside `uray_matmul_ex` to separate finite scans,
+transposition packing and GEMM kernel time by shape before choosing another
+targeted implementation. Do not choose another tile from intuition.
