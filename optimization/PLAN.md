@@ -160,16 +160,20 @@ A direct transpose-aware AVX-512 kernel avoided packing that left operand but
 measured 3.0045× (MAD 0.2378×) versus 3.0082× control, just 0.1% faster; it was
 discarded.
 
-C-level timers on a diagnostic build showed that for 256×256 by 256×64
-`matmul_ex`, packing dominated GEMM time (about 6.15 ms packing vs 1.11 ms
-kernel across eight calls from correctness plus one train step). These values
-are diagnostic-only because timing instrumentation and correctness are included.
+A cold C-level profile initially suggested packing took 6.15 ms versus 1.11 ms
+of GEMM for 256×256 by 256×64 `matmul_ex`; a warmed profile corrected that
+conclusion. Across correctness, two warmups and seven measured steps, the
+instrumented per-step estimate for that shape was 0.320 ms packing and 0.610 ms
+GEMM. All captured GEMM phases together were about 2.97 ms per step; this is
+diagnostic only, not a benchmark result.
 
-The first 32×32 blocked transpose variant passed tests but measured 3.0145×
-(MAD 0.0731×) against 3.0082× control, 0.2% slower, so it was discarded. A
-temporary transpose microbenchmark showed the loop order mattered: within a
-32×32 tile, iterating source rows in the inner loop was about seven times
-slower than iterating destination-contiguous rows for a 256×256 matrix.
+Both 32×32 blocked transpose loop orders passed correctness but failed to
+improve the full workload: the source-contiguous order measured 3.0145× and
+the destination-contiguous order 3.0580× against 3.0082× control. The
+destination-contiguous loop was much faster in an isolated 256×256 transpose
+microbenchmark, but that gain did not transfer to the full training step.
+Both variants were discarded.
 
-Next hypothesis: keep the same 32×32 blocked transpose, but make destination
-rows the inner loop; then re-run the frozen GPT benchmark before keeping it.
+Next step: profile the warmed non-GEMM portions of the frozen training step,
+especially attention and Python/native buffer validation, before choosing the
+next optimization.
