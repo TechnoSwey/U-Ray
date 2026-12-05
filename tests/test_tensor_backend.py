@@ -42,6 +42,24 @@ class TensorBackendTests(unittest.TestCase):
         self.assertEqual(buffer.shape, (2, 3))
         self.assertEqual(buffer.values.tolist(), [0.0] * 6)
 
+    def test_native_adam_rejects_non_finite_buffer_before_mutating(self):
+        set_backend("native")
+        parameters = NativeTensorBuffer([1.0, float("nan")], [2])
+        gradient = NativeTensorBuffer([0.1, 0.2], [2])
+        first = NativeTensorBuffer.zeros([2])
+        second = NativeTensorBuffer.zeros([2])
+
+        with self.assertRaisesRegex(RuntimeErrorUray, "ошибки 2"):
+            get_native().adam_update(
+                parameters, gradient, first, second,
+                0.01, 0.9, 0.999, 1e-8, 1,
+            )
+
+        self.assertEqual(parameters.values[0], 1.0)
+        self.assertNotEqual(parameters.values[1], parameters.values[1])
+        self.assertEqual(first.values.tolist(), [0.0, 0.0])
+        self.assertEqual(second.values.tolist(), [0.0, 0.0])
+
     def test_native_add_preserves_contiguous_buffer(self):
         set_backend("native")
         result = get_native().add(
