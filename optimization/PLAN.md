@@ -160,6 +160,16 @@ A direct transpose-aware AVX-512 kernel avoided packing that left operand but
 measured 3.0045× (MAD 0.2378×) versus 3.0082× control, just 0.1% faster; it was
 discarded.
 
-Next step: instrument inside `uray_matmul_ex` to separate finite scans,
-transposition packing and GEMM kernel time by shape before choosing another
-targeted implementation. Do not choose another tile from intuition.
+C-level timers on a diagnostic build showed that for 256×256 by 256×64
+`matmul_ex`, packing dominated GEMM time (about 6.15 ms packing vs 1.11 ms
+kernel across eight calls from correctness plus one train step). These values
+are diagnostic-only because timing instrumentation and correctness are included.
+
+The first 32×32 blocked transpose variant passed tests but measured 3.0145×
+(MAD 0.0731×) against 3.0082× control, 0.2% slower, so it was discarded. A
+temporary transpose microbenchmark showed the loop order mattered: within a
+32×32 tile, iterating source rows in the inner loop was about seven times
+slower than iterating destination-contiguous rows for a 256×256 matrix.
+
+Next hypothesis: keep the same 32×32 blocked transpose, but make destination
+rows the inner loop; then re-run the frozen GPT benchmark before keeping it.
