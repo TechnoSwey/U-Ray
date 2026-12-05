@@ -115,6 +115,80 @@ int uray_softmax_cross_entropy_backward(
     return 0;
 }
 
+int uray_softmax_cross_entropy_indices_forward(
+    size_t rows, size_t classes,
+    const double *logits, const size_t *targets,
+    double *probabilities, double *loss
+) {
+    if (
+        rows == 0 || classes == 0 || rows > SIZE_MAX / classes ||
+        rows * classes > SIZE_MAX / sizeof(double) ||
+        logits == NULL || targets == NULL || probabilities == NULL ||
+        loss == NULL
+    ) return 1;
+    for (size_t row = 0; row < rows; ++row) {
+        if (targets[row] >= classes) return 1;
+    }
+
+    double total_loss = 0.0;
+    for (size_t row = 0; row < rows; ++row) {
+        size_t offset = row * classes;
+        double maximum = -INFINITY;
+        for (size_t column = 0; column < classes; ++column) {
+            double value = logits[offset + column];
+            if (!isfinite(value)) return 2;
+            if (value > maximum) maximum = value;
+        }
+
+        double total = 0.0;
+        for (size_t column = 0; column < classes; ++column) {
+            double value = exp(logits[offset + column] - maximum);
+            if (!isfinite(value)) return 2;
+            probabilities[offset + column] = value;
+            total += value;
+        }
+        if (!isfinite(total) || total <= 0.0) return 2;
+
+        for (size_t column = 0; column < classes; ++column) {
+            probabilities[offset + column] /= total;
+        }
+        double probability = probabilities[offset + targets[row]];
+        total_loss -= log(probability > 1e-12 ? probability : 1e-12);
+    }
+
+    *loss = total_loss / (double)rows;
+    return isfinite(*loss) ? 0 : 2;
+}
+
+int uray_softmax_cross_entropy_indices_backward(
+    size_t rows, size_t classes,
+    const double *probabilities, const size_t *targets,
+    double gradient, double *result
+) {
+    if (
+        rows == 0 || classes == 0 || rows > SIZE_MAX / classes ||
+        rows * classes > SIZE_MAX / sizeof(double) ||
+        probabilities == NULL || targets == NULL || result == NULL ||
+        !isfinite(gradient)
+    ) return 1;
+    for (size_t row = 0; row < rows; ++row) {
+        if (targets[row] >= classes) return 1;
+    }
+
+    double scale = gradient / (double)rows;
+    for (size_t row = 0; row < rows; ++row) {
+        size_t offset = row * classes;
+        for (size_t column = 0; column < classes; ++column) {
+            double probability = probabilities[offset + column];
+            if (!isfinite(probability)) return 2;
+            result[offset + column] =
+                (probability - (column == targets[row] ? 1.0 : 0.0)) * scale;
+            if (!isfinite(result[offset + column])) return 2;
+        }
+    }
+    return 0;
+}
+
 static void gemm_scalar(
     size_t m, size_t k, size_t n,
     const double *restrict a,

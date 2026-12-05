@@ -517,6 +517,19 @@ class NativeBackend:
             _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, ctypes.c_double, _VOID_P,
         ]
         self.library.uray_softmax_cross_entropy_backward.restype = ctypes.c_int
+        self.library.uray_softmax_cross_entropy_indices_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _VOID_P, _SIZE_T_P, _VOID_P, _DOUBLE_P,
+        ]
+        self.library.uray_softmax_cross_entropy_indices_forward.restype = (
+            ctypes.c_int
+        )
+        self.library.uray_softmax_cross_entropy_indices_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _VOID_P, _SIZE_T_P,
+            ctypes.c_double, _VOID_P,
+        ]
+        self.library.uray_softmax_cross_entropy_indices_backward.restype = (
+            ctypes.c_int
+        )
         self.library.uray_mlp_train_epoch.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P, ctypes.c_int,
             _INT_P, _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
@@ -816,6 +829,146 @@ class NativeBackend:
         if status:
             raise RuntimeErrorUray(
                 f"Нативный cross_entropy backward завершился с кодом ошибки {status}"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(result, shape)
+        return result.tolist() if single else _nested_from_flat(result, shape)
+
+    def softmax_cross_entropy_indices_forward(
+        self, logits, targets, as_buffer=False
+    ):
+        """Compute softmax cross-entropy from integer class indices in C."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(logits)
+        if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
+            raise RuntimeErrorUray(
+                "cross_entropy_indices ожидает logits формы [C] или [N,C]"
+            )
+        single = len(shape) == 1
+        rows = 1 if single else shape[0]
+        classes = shape[-1]
+        if isinstance(targets, int) and not isinstance(targets, bool):
+            target_values = [targets]
+        elif isinstance(targets, (list, tuple)):
+            target_values = list(targets)
+        else:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices ожидает целочисленные индексы классов"
+            )
+        if len(target_values) != rows:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices: число меток не совпадает с числом строк"
+            )
+        for target in target_values:
+            if (
+                not isinstance(target, int) or isinstance(target, bool) or
+                target < 0 or target >= classes
+            ):
+                raise RuntimeErrorUray(
+                    "cross_entropy_indices: индекс класса вне допустимого диапазона"
+                )
+
+        count = rows * classes
+        logits_values = self._flat_numeric_array(
+            logits, "cross_entropy_indices logits"
+        )
+        if len(logits_values) != count:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices: неверная длина logits"
+            )
+        probabilities = array.array("d", [0.0]) * count
+        logits_pointer, logits_ref = _array_pointer(
+            logits_values, ctypes.c_double
+        )
+        target_storage = (_SIZE_T * rows)(*target_values)
+        probabilities_pointer, probabilities_ref = _array_pointer(
+            probabilities, ctypes.c_double
+        )
+        loss = ctypes.c_double(0.0)
+        status = self.library.uray_softmax_cross_entropy_indices_forward(
+            rows,
+            classes,
+            logits_pointer,
+            target_storage,
+            probabilities_pointer,
+            ctypes.byref(loss),
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Нативный cross_entropy_indices завершился с "
+                f"кодом ошибки {status}"
+            )
+        probability_data = (
+            NativeTensorBuffer(probabilities, shape)
+            if as_buffer else (
+                probabilities.tolist()
+                if single else _nested_from_flat(probabilities, shape)
+            )
+        )
+        return loss.value, probability_data
+
+    def softmax_cross_entropy_indices_backward(
+        self, gradient, probabilities, targets, as_buffer=False
+    ):
+        """Return dL/dlogits for sparse class-index labels."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(probabilities)
+        if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
+            raise RuntimeErrorUray(
+                "cross_entropy_indices backward ожидает форму [C] или [N,C]"
+            )
+        single = len(shape) == 1
+        rows = 1 if single else shape[0]
+        classes = shape[-1]
+        if isinstance(targets, int) and not isinstance(targets, bool):
+            target_values = [targets]
+        elif isinstance(targets, (list, tuple)):
+            target_values = list(targets)
+        else:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices backward ожидает индексы классов"
+            )
+        if len(target_values) != rows:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices backward: неверное число меток"
+            )
+        for target in target_values:
+            if (
+                not isinstance(target, int) or isinstance(target, bool) or
+                target < 0 or target >= classes
+            ):
+                raise RuntimeErrorUray(
+                    "cross_entropy_indices backward: индекс класса вне диапазона"
+                )
+
+        count = rows * classes
+        probability_values = self._flat_numeric_array(
+            probabilities, "cross_entropy_indices probabilities"
+        )
+        if len(probability_values) != count:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices backward: неверная длина probabilities"
+            )
+        result = array.array("d", [0.0]) * count
+        probabilities_pointer, probabilities_ref = _array_pointer(
+            probability_values, ctypes.c_double
+        )
+        target_storage = (_SIZE_T * rows)(*target_values)
+        result_pointer, result_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_softmax_cross_entropy_indices_backward(
+            rows,
+            classes,
+            probabilities_pointer,
+            target_storage,
+            float(gradient),
+            result_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Нативный cross_entropy_indices backward завершился с "
+                f"кодом ошибки {status}"
             )
         if as_buffer:
             return NativeTensorBuffer(result, shape)

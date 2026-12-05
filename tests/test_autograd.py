@@ -293,6 +293,53 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual, wanted, places=12)
 
+    def test_cross_entropy_indices_matches_dense_labels_and_gradients(self):
+        cases = [
+            ([2.0, 0.0, -1.0], 1),
+            ([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], [0, 2]),
+        ]
+        for backend in ("python", "native"):
+            try:
+                set_backend(backend)
+            except RuntimeErrorUray as error:
+                self.skipTest(str(error))
+            for values, labels in cases:
+                rows = [values] if not isinstance(values[0], list) else values
+                indices = [labels] if isinstance(labels, int) else labels
+                dense_targets = [
+                    [
+                        1.0 if column == target else 0.0
+                        for column in range(len(rows[0]))
+                    ]
+                    for target in indices
+                ]
+                if not isinstance(values[0], list):
+                    dense_targets = dense_targets[0]
+
+                sparse_logits = GradTensor(values, requires_grad=True)
+                sparse_loss = sparse_logits.cross_entropy_indices(labels)
+                sparse_loss.backward()
+
+                dense_logits = GradTensor(values, requires_grad=True)
+                dense_loss = dense_logits.cross_entropy(dense_targets)
+                dense_loss.backward()
+
+                self.assertAlmostEqual(
+                    sparse_loss.item(), dense_loss.item(), places=12
+                )
+                for actual, expected in zip(
+                    _flatten_nested(sparse_logits.grad),
+                    _flatten_nested(dense_logits.grad),
+                ):
+                    self.assertAlmostEqual(actual, expected, places=12)
+
+    def test_cross_entropy_indices_rejects_invalid_labels(self):
+        logits = GradTensor([[1.0, 2.0, 3.0]], requires_grad=True)
+        for labels in ([3], [-1], [True], [1.0], []):
+            with self.subTest(labels=labels):
+                with self.assertRaises(RuntimeErrorUray):
+                    logits.cross_entropy_indices(labels)
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

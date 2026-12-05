@@ -7,6 +7,7 @@ than a trainer that knows one particular architecture.
 """
 
 import math
+import operator
 
 from errors import RuntimeErrorUray
 from tensor import NativeTensorBuffer, Tensor, get_native, get_numpy
@@ -1018,6 +1019,79 @@ class GradTensor(Tensor):
         # Labels are data, not trainable parameters; the second returned
         # gradient is ignored by the graph engine.
         return self._result(loss, (self, target), backward)
+
+    def cross_entropy_indices(self, targets):
+        """Softmax cross-entropy for integer class labels."""
+        shape = self.shape()
+        if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
+            raise RuntimeErrorUray(
+                "cross_entropy_indices ожидает logits формы [C] или [N,C]"
+            )
+        rows = 1 if len(shape) == 1 else shape[0]
+        classes = shape[-1]
+        if isinstance(targets, (list, tuple)):
+            raw_targets = list(targets)
+        else:
+            raw_targets = [targets]
+        if len(raw_targets) != rows:
+            raise RuntimeErrorUray(
+                "cross_entropy_indices: число меток не совпадает с числом строк"
+            )
+        class_indices = []
+        for target in raw_targets:
+            if isinstance(target, bool):
+                raise RuntimeErrorUray(
+                    "cross_entropy_indices ожидает целочисленные индексы классов"
+                )
+            try:
+                index = operator.index(target)
+            except TypeError as error:
+                raise RuntimeErrorUray(
+                    "cross_entropy_indices ожидает целочисленные индексы классов"
+                ) from error
+            if index < 0 or index >= classes:
+                raise RuntimeErrorUray(
+                    "cross_entropy_indices: индекс класса вне допустимого диапазона"
+                )
+            class_indices.append(index)
+
+        native = get_native()
+        single = len(shape) == 1
+        if native is not None:
+            loss, probabilities = native.softmax_cross_entropy_indices_forward(
+                self._data, class_indices, as_buffer=True
+            )
+        else:
+            probability_rows = _softmax_rows(
+                [self.data] if single else self.data
+            )
+            loss = sum(
+                -math.log(max(probability_rows[row][target], 1e-12))
+                for row, target in enumerate(class_indices)
+            ) / rows
+            probabilities = probability_rows[0] if single else probability_rows
+
+        def backward(gradient):
+            if native is not None:
+                return (
+                    native.softmax_cross_entropy_indices_backward(
+                        gradient, probabilities, class_indices, as_buffer=True
+                    ),
+                )
+            probability_rows = (
+                [probabilities] if single else probabilities
+            )
+            scale = gradient / rows
+            result = [
+                [
+                    (probability - (column == class_indices[row])) * scale
+                    for column, probability in enumerate(probability_row)
+                ]
+                for row, probability_row in enumerate(probability_rows)
+            ]
+            return (result[0] if single else result,)
+
+        return self._result(loss, (self,), backward)
 
     def categorical_cross_entropy(self, target):
         target = as_grad_tensor(target)

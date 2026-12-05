@@ -32,14 +32,7 @@ def _make_inputs(batch, sequence, features, vocab, seed):
         [label_rng.randrange(vocab) for _ in range(sequence)]
         for _ in range(batch)
     ]
-    targets = [
-        [
-            [1.0 if index == label else 0.0 for index in range(vocab)]
-            for label in row
-        ]
-        for row in labels
-    ]
-    return inputs, labels, targets
+    return inputs, labels
 
 
 def _torch_tensor(torch, data):
@@ -89,17 +82,14 @@ def _copy_uray_parameters_to_torch(torch, uray_model, torch_block, torch_head):
         torch_head.bias.copy_(_torch_tensor(torch, output_layer["b"].data))
 
 
-def _uray_forward_loss(nn, model, inputs, targets, batch, sequence, vocab):
+def _uray_forward_loss(nn, model, inputs, labels, batch, sequence, vocab):
     source = GradTensor(inputs, requires_grad=True)
     logits = nn.members["forward_layers"].fn([model, source, True])
-    loss = logits.reshape([batch * sequence, vocab]).cross_entropy(
-        GradTensor(
-            [
-                row
-                for sample in targets
-                for row in sample
-            ]
-        )
+    class_indices = [
+        label for sample in labels for label in sample
+    ]
+    loss = logits.reshape([batch * sequence, vocab]).cross_entropy_indices(
+        class_indices
     )
     return source, logits, loss
 
@@ -131,7 +121,7 @@ def _assert_close(torch, name, actual, expected, atol, rtol):
 
 def _check_correctness(
     torch, functional, nn, uray_model, uray_parameters, torch_block,
-    torch_head, inputs, labels, targets, batch, sequence, vocab, atol, rtol,
+    torch_head, inputs, labels, batch, sequence, vocab, atol, rtol,
 ):
     for parameter in uray_parameters:
         parameter.zero_grad()
@@ -139,7 +129,7 @@ def _check_correctness(
     torch_head.zero_grad(set_to_none=True)
 
     source, logits, loss = _uray_forward_loss(
-        nn, uray_model, inputs, targets, batch, sequence, vocab
+        nn, uray_model, inputs, labels, batch, sequence, vocab
     )
     torch_source, torch_logits, torch_loss = _torch_forward_loss(
         torch,
@@ -245,7 +235,7 @@ def _reset_uray(parameters, initial_parameters):
         parameter.zero_grad()
 
 
-def _uray_train_step(nn, model, parameters, inputs, targets, args):
+def _uray_train_step(nn, model, parameters, inputs, labels, args):
     states = {id(parameter): {} for parameter in parameters}
     for parameter in parameters:
         parameter.zero_grad()
@@ -253,7 +243,7 @@ def _uray_train_step(nn, model, parameters, inputs, targets, args):
         nn,
         model,
         inputs,
-        targets,
+        labels,
         args.batch_size,
         args.sequence_length,
         args.vocab_size,
@@ -378,7 +368,7 @@ def main(argv=None):
         diagonal=1,
     )
 
-    inputs, labels, targets = _make_inputs(
+    inputs, labels = _make_inputs(
         args.batch_size,
         args.sequence_length,
         args.embed_dim,
@@ -395,7 +385,6 @@ def main(argv=None):
         torch_head,
         inputs,
         labels,
-        targets,
         args.batch_size,
         args.sequence_length,
         args.vocab_size,
@@ -447,7 +436,7 @@ def main(argv=None):
             started = time.perf_counter()
             if backend == "uray":
                 loss_value = _uray_train_step(
-                    nn, uray_model, uray_parameters, inputs, targets, args
+                    nn, uray_model, uray_parameters, inputs, labels, args
                 )
             else:
                 loss_value = _torch_train_step(
