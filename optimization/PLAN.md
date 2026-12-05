@@ -38,20 +38,21 @@ Measured at harness revision `b9aed63` with seven measured paired runs:
 The earlier pre-pairing ratio of 50.1138× is historical and is not used for
 experiment decisions. Keep the noise-aware threshold at
 **max(15%, twice the relative MAD of the last kept paired-ratio samples)**.
-For the current best, MAD is 0.492× on 9.514× (5.2% relative), so the current
+For the current best, MAD is 0.252× on 4.022× (6.3% relative), so the current
 minimum keep threshold is 15.0%. Re-measure the baseline if the runner,
 hardware, runtime, thread count or workload changes.
 
 ## Best retained result
 
-Commit `42a960a` eagerly keeps native `GradTensor` assignments in flat storage,
-avoiding repeated nested-list conversion for inputs and parameters while
-preserving mutable public `.data` access. Across two runs (14 paired
-measurements), the paired ratio is **9.514×**, MAD **0.492×**; median step
-times are U-Ray **0.048276 s** and PyTorch **0.005049 s**. Logits, loss, input
-gradients and parameter gradients pass the fixed tolerance. This is a
-**16.5% improvement** over the prior kept result and **78.7%** over the
-original baseline. The target of 3.25× is not yet met.
+Commit `71f7c75` builds native `GradTensor` input buffers directly from nested
+lists and uses native GEMM for attention-backward matrix products, while
+preserving mutable public `.data` access and the existing attention gradients.
+Across two runs (14 paired measurements), the paired ratio is **4.022×**, MAD
+**0.252×**; median step times are U-Ray **0.018229 s** and PyTorch **0.004467
+s**. Logits, loss, input gradients and parameter gradients pass the fixed
+tolerance. This is a **19.6% improvement** over the prior kept result and
+**91.0%** over the original baseline. The target of 3.25× is not yet met; a
+further **19.2%** reduction in the ratio is needed at the current PyTorch time.
 
 ## Experiment rules and guardrails
 
@@ -65,9 +66,15 @@ original baseline. The target of 3.25× is not yet met.
    report any blocker that requires a user decision or unavailable resources.
 4. All work remains local. Do not push or publish to GitHub.
 
-## Initial profiling signal
+## Profiling signals
 
 A separate one-run cProfile diagnostic (not used as a timing baseline) showed
 frequent recursive nested-list conversion and Python traversal in autograd and
-Adam updates. Treat these as hypotheses, not proven exclusive causes; profile
-and benchmark each change independently.
+Adam updates. A later one-step instrumentation diagnostic at the 9.514× best
+measured 34.4 ms in forward plus input preparation and 29.6 ms in two
+`GradTensor` constructors; the direct-buffer change reduced these instrumented
+components to 9.9 ms and 3.4 ms. After attention-backward GEMM, an instrumented
+run attributed 2.45 ms to that native wrapper and 4.58 ms to the full 18-call
+Adam wrapper. These instrumented times include profiling overhead and are
+diagnostic only, not benchmark results. Treat the findings as hypotheses, not
+exclusive causes; profile and benchmark each change independently.
