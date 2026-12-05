@@ -133,6 +133,63 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=10)
 
+    def test_native_matmul_transposes_handle_partial_dimensions(self):
+        from native_backend import load_native
+
+        try:
+            backend = load_native()
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        transposed_left = [
+            [0.13 * (row + 1) - 0.07 * column for column in range(5)]
+            for row in range(7)
+        ]
+        transposed_right = [
+            [0.11 * (row + 1) + 0.05 * column for column in range(7)]
+            for row in range(6)
+        ]
+        ordinary_left = [
+            [0.17 * (row + 1) - 0.03 * column for column in range(7)]
+            for row in range(5)
+        ]
+        ordinary_right = [
+            [0.09 * (row + 1) + 0.04 * column for column in range(6)]
+            for row in range(7)
+        ]
+
+        for left, right, transpose_left, transpose_right in (
+            (transposed_left, ordinary_right, True, False),
+            (ordinary_left, transposed_right, False, True),
+            (transposed_left, transposed_right, True, True),
+        ):
+            result = backend.matmul(
+                left,
+                right,
+                transposed_left=transpose_left,
+                transposed_right=transpose_right,
+            )
+            rows = len(left[0]) if transpose_left else len(left)
+            inner = len(left) if transpose_left else len(left[0])
+            columns = len(right) if transpose_right else len(right[0])
+            expected = [
+                [
+                    sum(
+                        (left[index][row] if transpose_left else left[row][index])
+                        * (
+                            right[column][index]
+                            if transpose_right else right[index][column]
+                        )
+                        for index in range(inner)
+                    )
+                    for column in range(columns)
+                ]
+                for row in range(rows)
+            ]
+            for actual_row, expected_row in zip(result, expected):
+                for actual, expected_value in zip(actual_row, expected_row):
+                    self.assertAlmostEqual(actual, expected_value, places=10)
+
     def test_native_adam_matches_python_state_and_parameter_updates(self):
         initial = [[0.5, -0.25], [0.75, -1.0]]
         gradients = [

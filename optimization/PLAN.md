@@ -42,20 +42,20 @@ workload changes.
 
 ## Current baseline for the 1.00× target
 
-Re-measured on the unchanged native code at commit `e1decf1`, with two fresh
-control runs of seven paired measurements each:
+Fresh control on the current runtime baseline `f8b985a`, with two runs of
+seven paired measurements each:
 
-- U-Ray: median **0.013261 s**, MAD **0.000458 s**.
-- PyTorch: median **0.004649 s**, MAD **0.000339 s**.
-- Paired ratio: median **2.8303×**, MAD **0.1212×** (4.3% relative MAD).
+- U-Ray: median **0.013260 s**, MAD **0.000536 s**.
+- PyTorch: median **0.004416 s**, MAD **0.000072 s**.
+- Paired ratio: median **2.9931×**, MAD **0.1140×** (3.8% relative MAD).
 - Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
   abs 1.12e-7.
-- Keep threshold remains **15.0%** (twice relative MAD is 8.6%). Compare
+- Keep threshold remains **15.0%** (twice relative MAD is 7.6%). Compare
   medians over all 14 pairs, not a single run.
 
-Reports: `.benchmarks/ratio-1-loss-control-a.json` and
-`.benchmarks/ratio-1-loss-control-b.json`. This supersedes the 3.0082×
-control for the next experiment; earlier controls remain in the ledger.
+Reports: `.benchmarks/ratio-1-avx2large-control-a.json` and
+`.benchmarks/ratio-1-avx2large-control-b.json`. Earlier controls remain
+historical; use this fresh same-runner baseline for the next candidate.
 
 ## Previous target result
 
@@ -215,7 +215,28 @@ The destination-contiguous version was 1.2% slower by ratio over 14 pairs.
 The source-contiguous version's ratio looked 2.9% better, but U-Ray itself was
 4.7% slower; the apparent change came from slower PyTorch samples.
 
-Next, test a dedicated pure-C transposed-left GEMM microkernel against packing,
-not another copy-loop permutation. The 2.8303× lower-noise control remains the
-reference until a fresh, stable baseline series is available. No precision,
-dependencies, or benchmark settings were changed.
+The dedicated AVX-512/AVX2 transposed-left kernel passed correctness and
+removed the 512 KiB packing allocation for the dominant 256×256 operand, but
+U-Ray wall time was 6.5% slower over 14 paired samples. A small 64×64
+specialization was 0.7% slower. Consolidating nine attention-backward scratch
+allocations into one block passed tests but did not measurably change U-Ray.
+
+Temporary profiling attributed about 0.51 ms/step to per-head attention
+gradients, 0.33 ms to Q/K/V projection gradients and 0.12 ms to output
+projection gradients. Inside the per-head phase, softmax-gradient rows took
+about 0.143 ms, head-context copies 0.023 ms and weight-gradient accumulation
+0.056 ms. These instrumented CPU-clock values are directional, not benchmark
+results. AVX-512 softmax-gradient vectorization passed correctness but showed
+no paired-ratio gain.
+
+AVX2 4×4 transpose packing was 2.98× faster for an isolated 256×256 copy and
+4.63× for 256×64, but the all-shapes implementation made U-Ray 6.0% slower.
+The large-only variant was also 3.3% slower; apparent ratio gains came from
+slower PyTorch samples. Both runtime candidates were discarded. A regression
+test for transposed-left, transposed-right and combined transpose with
+non-multiple dimensions remains.
+
+Next, investigate reusable pure-C packed-matrix scratch for repeated attention
+GEMMs, rather than another standalone transpose or row-loop kernel. Compare
+against the fresh 2.9931× control and keep only changes that lower U-Ray wall
+time. No precision, dependencies, or benchmark settings were changed.
