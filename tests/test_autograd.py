@@ -176,6 +176,19 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=12)
 
+    def test_native_gradtensor_keeps_public_data_mutable(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        value = GradTensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+        self.assertIsInstance(value._data, NativeTensorBuffer)
+        public_data = value.data
+        self.assertIsInstance(public_data, list)
+        public_data[0][0] = 9.0
+        self.assertEqual(value.data[0][0], 9.0)
+        self.assertIsInstance(value._data, list)
+
     def test_cross_entropy_logits_gradient(self):
         logits = GradTensor([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], True)
         target = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]

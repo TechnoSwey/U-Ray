@@ -176,7 +176,7 @@ class Tensor:
     @property
     def data(self):
         if isinstance(self._data, NativeTensorBuffer):
-            self._data = self._data.to_nested()
+            self.__dict__["_data"] = self._data.to_nested()
         return self._data
 
     def to_list(self):

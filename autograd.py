@@ -353,6 +353,16 @@ class GradTensor(Tensor):
     the next optimizer step, as with the common ML framework convention.
     """
 
+    def __setattr__(self, name, value):
+        if (
+            name == "_data"
+            and not isinstance(value, NativeTensorBuffer)
+            and get_native() is not None
+        ):
+            shape = Tensor._shape_list(value)
+            value = NativeTensorBuffer(_flatten(value), shape)
+        object.__setattr__(self, name, value)
+
     @property
     def grad(self):
         if isinstance(self._grad, NativeTensorBuffer):
