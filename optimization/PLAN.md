@@ -174,6 +174,13 @@ destination-contiguous loop was much faster in an isolated 256×256 transpose
 microbenchmark, but that gain did not transfer to the full training step.
 Both variants were discarded.
 
-Next step: profile the warmed non-GEMM portions of the frozen training step,
-especially attention and Python/native buffer validation, before choosing the
-next optimization.
+The warmed wrapper-level diagnostic (correctness, two warmups, seven measured
+steps) attributed about 2.08 ms/step to attention backward, 1.69 ms to
+attention forward, 1.39 ms to softmax-cross-entropy forward, and 2.01 ms to
+`_flat_numeric_array` calls. These totals overlap and include wrapper timing
+overhead; they guide target selection only.
+
+Next hypothesis: in softmax cross-entropy loss, skip `log(probability)` when a
+target entry is exactly zero. Keep finite validation and probability output
+unchanged; this avoids wasted logarithms for one-hot classification targets
+while preserving soft-target behavior.
