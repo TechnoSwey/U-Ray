@@ -148,6 +148,11 @@ shifted. Bracketing the candidate with fresh controls produced a 3.0082×
 control and a 3.0023× candidate (MAD 0.1711×), only 0.2% faster; the apparent
 gain disappeared, so the candidate was discarded.
 
-Next hypothesis: test a larger AVX-512 16×8 microkernel for the same GEMM,
-reducing repeated B-panel loads while preserving double precision and
-accumulation order.
+The AVX-512 16×8 microkernel passed correctness but measured 3.4997× (MAD
+0.5625×) against the fresh 3.0082× control, a 16.3% regression; it was
+discarded.
+
+Next step: profile the frozen GPT workload by exact GEMM shape and transpose
+mode, separating input/weight packing from kernel time. Do not choose another
+tile from intuition; use the profile to identify the dominant call pattern
+before making one targeted change.
