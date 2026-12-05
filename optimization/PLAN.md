@@ -42,20 +42,20 @@ workload changes.
 
 ## Current baseline for the 1.00× target
 
-Measured on the unchanged current code at commit `e1decf1`, with two fresh
+Re-measured on the unchanged native code at commit `e1decf1`, with two fresh
 control runs of seven paired measurements each:
 
-- U-Ray: median **0.0122 s**, MAD **0.0012 s**.
-- PyTorch: median **0.0039 s**, MAD **0.0001 s**.
-- Paired ratio: median **3.0627×**, MAD **0.2026×** (6.6% relative MAD).
+- U-Ray: median **0.013542 s**, MAD **0.000677 s**.
+- PyTorch: median **0.004514 s**, MAD **0.000209 s**.
+- Paired ratio: median **3.0082×**, MAD **0.1731×** (5.8% relative MAD).
 - Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
   abs 1.12e-7.
-- Keep threshold remains **15.0%** (twice relative MAD is 13.2%). The samples
-  included outliers, so compare medians over all 14 pairs, not a single run.
+- Keep threshold remains **15.0%** (twice relative MAD is 11.5%). Compare
+  medians over all 14 pairs, not a single run.
 
-Reports: `.benchmarks/ratio-1-baseline-c.json` and
-`.benchmarks/ratio-1-baseline-d.json`. The earlier 2.9587× baseline remains
-recorded in the ledger but is superseded for the next experiment.
+Reports: `.benchmarks/ratio-1-unroll-control-a.json` and
+`.benchmarks/ratio-1-unroll-control-b.json`. This supersedes the 3.0627×
+control for the next experiment; earlier controls remain in the ledger.
 
 ## Previous target result
 
@@ -143,6 +143,11 @@ benchmark's AVX-512 correctness comparison, but 14 paired measurements gave
 3.0192× (MAD 0.3019×), only 1.4% better than control and within noise. It was
 discarded.
 
-Next hypothesis: unroll the AVX-512 GEMM reduction loop by two while preserving
-the same accumulation order, to expose more independent FMA work and reduce
-loop overhead. Keep the frozen workload and double precision unchanged.
+An initial AVX-512 K-loop unroll run appeared 8.6% faster, but host timing had
+shifted. Bracketing the candidate with fresh controls produced a 3.0082×
+control and a 3.0023× candidate (MAD 0.1711×), only 0.2% faster; the apparent
+gain disappeared, so the candidate was discarded.
+
+Next hypothesis: test a larger AVX-512 16×8 microkernel for the same GEMM,
+reducing repeated B-panel loads while preserving double precision and
+accumulation order.
