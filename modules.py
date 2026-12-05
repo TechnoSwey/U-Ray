@@ -604,23 +604,26 @@ class ModuleRegistry:
                     continue
                 if kind == "linear":
                     weights = layer["W"]
-                    if len(output.shape()) == 1:
-                        output = weights.matmul(output)
-                    elif len(output.shape()) == 2:
-                        output = output.matmul(weights.transpose())
-                    elif len(output.shape()) > 2:
-                        source_shape = output.shape()
-                        output = output.reshape([-1, source_shape[-1]])
-                        output = output.matmul(weights.transpose())
-                        output = output.reshape(
-                            source_shape[:-1] + [weights.shape()[0]]
-                        )
+                    if get_native() is not None:
+                        output = output.linear(weights, layer["b"])
                     else:
-                        raise R(
-                            "linear слой ожидает вектор или тензор "
-                            "с последней осью признаков"
-                        )
-                    output = output.add(layer["b"])
+                        if len(output.shape()) == 1:
+                            output = weights.matmul(output)
+                        elif len(output.shape()) == 2:
+                            output = output.matmul(weights.transpose())
+                        elif len(output.shape()) > 2:
+                            source_shape = output.shape()
+                            output = output.reshape([-1, source_shape[-1]])
+                            output = output.matmul(weights.transpose())
+                            output = output.reshape(
+                                source_shape[:-1] + [weights.shape()[0]]
+                            )
+                        else:
+                            raise R(
+                                "linear слой ожидает вектор или тензор "
+                                "с последней осью признаков"
+                            )
+                        output = output.add(layer["b"])
                 elif kind == "conv2d":
                     output = output.conv2d(
                         layer["W"], layer["b"], layer["stride"], layer["padding"]

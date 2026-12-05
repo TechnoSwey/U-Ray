@@ -236,6 +236,30 @@ void uray_matmul(
     gemm_scalar(m, k, n, a, b, c);
 }
 
+int uray_all_finite(size_t count, const double *values);
+
+int uray_matmul_bias(
+    size_t m, size_t k, size_t n,
+    const double *a, const double *b, const double *bias, double *c
+) {
+    if (
+        m == 0 || k == 0 || n == 0 || a == NULL || b == NULL ||
+        bias == NULL || c == NULL
+    ) return 1;
+    if (
+        !uray_all_finite(m * k, a) || !uray_all_finite(k * n, b) ||
+        !uray_all_finite(n, bias)
+    ) return 2;
+    uray_matmul(m, k, n, a, b, c);
+    for (size_t row = 0; row < m; ++row) {
+        for (size_t column = 0; column < n; ++column) {
+            c[row * n + column] += bias[column];
+            if (!isfinite(c[row * n + column])) return 2;
+        }
+    }
+    return 0;
+}
+
 int uray_all_finite(size_t count, const double *values) {
     if (count != 0 && values == NULL) {
         return 0;

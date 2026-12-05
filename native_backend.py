@@ -473,6 +473,11 @@ class NativeBackend:
             _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_matmul.restype = None
+        self.library.uray_matmul_bias.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_matmul_bias.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
         self.library.uray_all_finite.restype = ctypes.c_int
         self.library.uray_sum_all.argtypes = [
@@ -729,6 +734,44 @@ class NativeBackend:
         ):
             raise RuntimeErrorUray("matmul: элементы должны быть конечными числами")
         self.library.uray_matmul(m, k, n, ap, bp, cp)
+        return [list(c[row * n:(row + 1) * n]) for row in range(m)]
+
+    def matmul_bias(self, left, right, bias, validated=False):
+        """Compute a dense linear layer in one native call."""
+        if validated:
+            left_rows = left
+            right_rows = right
+            if (
+                not isinstance(left_rows, list) or not left_rows
+                or not isinstance(right_rows, list) or not right_rows
+                or not isinstance(left_rows[0], list)
+                or not isinstance(right_rows[0], list)
+            ):
+                raise RuntimeErrorUray("linear: ожидаются непустые матрицы")
+        else:
+            left_rows = _as_matrix(left, "linear")
+            right_rows = _as_matrix(right, "linear")
+        if len(left_rows[0]) != len(right_rows):
+            raise RuntimeErrorUray("Несовместимые размерности для linear")
+        m, k, n = len(left_rows), len(right_rows), len(right_rows[0])
+        bias_values = self._flat_numeric_array(bias, "linear bias")
+        if len(bias_values) != n:
+            raise RuntimeErrorUray("linear bias должен иметь форму [output_size]")
+
+        a = array.array("d", chain.from_iterable(left_rows))
+        b = array.array("d", chain.from_iterable(right_rows))
+        c = array.array("d", [0.0]) * (m * n)
+        ap, ar = _array_pointer(a, ctypes.c_double)
+        bp, br = _array_pointer(b, ctypes.c_double)
+        bias_pointer, bias_ref = _array_pointer(bias_values, ctypes.c_double)
+        cp, cr = _array_pointer(c, ctypes.c_double)
+        status = self.library.uray_matmul_bias(
+            m, k, n, ap, bp, bias_pointer, cp
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный linear завершился с кодом ошибки {status}"
+            )
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
     def multihead_attention_forward(

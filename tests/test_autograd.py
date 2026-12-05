@@ -92,6 +92,47 @@ class AutogradTests(unittest.TestCase):
             x.grad[0][1], _finite_difference(objective, left, [0, 1]), places=6
         )
 
+    def test_native_linear_matches_matmul_bias_outputs_and_gradients(self):
+        input_values = [
+            [[0.2, -0.4], [0.7, 0.3]],
+            [[-0.1, 0.8], [0.5, -0.2]],
+        ]
+        weight_values = [[0.3, -0.2], [0.1, 0.5], [-0.4, 0.6]]
+        bias_values = [0.05, -0.1, 0.2]
+
+        set_backend("python")
+        expected_input = GradTensor(input_values, requires_grad=True)
+        expected_weight = GradTensor(weight_values, requires_grad=True)
+        expected_bias = GradTensor(bias_values, requires_grad=True)
+        expected_output = (
+            expected_input.reshape([4, 2])
+            .matmul(expected_weight.transpose())
+            .add(expected_bias)
+            .reshape([2, 2, 3])
+        )
+        expected_output.sum_all().backward()
+
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        actual_input = GradTensor(input_values, requires_grad=True)
+        actual_weight = GradTensor(weight_values, requires_grad=True)
+        actual_bias = GradTensor(bias_values, requires_grad=True)
+        actual_output = actual_input.linear(actual_weight, actual_bias)
+        actual_output.sum_all().backward()
+
+        for actual, expected in (
+            (actual_output.data, expected_output.data),
+            (actual_input.grad, expected_input.grad),
+            (actual_weight.grad, expected_weight.grad),
+            (actual_bias.grad, expected_bias.grad),
+        ):
+            for actual_value, expected_value in zip(
+                _flatten_nested(actual), _flatten_nested(expected)
+            ):
+                self.assertAlmostEqual(actual_value, expected_value, places=10)
+
     def test_cross_entropy_logits_gradient(self):
         logits = GradTensor([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], True)
         target = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]

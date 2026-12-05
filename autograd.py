@@ -541,6 +541,77 @@ class GradTensor(Tensor):
 
         return self._result_owned(result, (self, other), backward)
 
+    def linear(self, weight, bias):
+        """Apply a dense affine layer as one autograd operation."""
+        weight = as_grad_tensor(weight)
+        bias = as_grad_tensor(bias)
+        input_shape = self.shape()
+        weight_shape = weight.shape()
+        bias_shape = bias.shape()
+        if (
+            not input_shape
+            or len(weight_shape) != 2
+            or bias_shape != [weight_shape[0]]
+            or input_shape[-1] != weight_shape[1]
+            or any(dimension <= 0 for dimension in input_shape)
+            or any(dimension <= 0 for dimension in weight_shape)
+        ):
+            raise RuntimeErrorUray(
+                "linear ожидает input [..., in], weight [out, in] "
+                "и bias [out] с совместимыми ненулевыми размерами"
+            )
+
+        input_features = weight_shape[1]
+        output_features = weight_shape[0]
+        input_values = _flatten(self.data)
+        rows = len(input_values) // input_features
+        input_matrix = [
+            input_values[start:start + input_features]
+            for start in range(0, len(input_values), input_features)
+        ]
+        if rows <= 0:
+            raise RuntimeErrorUray("linear не принимает пустой batch")
+
+        weight_transposed = _transpose(weight.data)
+        native = get_native()
+        if native is not None:
+            output_matrix = native.matmul_bias(
+                input_matrix,
+                weight_transposed,
+                bias.data,
+                validated=True,
+            )
+        else:
+            output_matrix = _broadcast_binary(
+                _matmul(input_matrix, weight_transposed),
+                bias.data,
+                lambda value, offset: value + offset,
+            )
+        output_shape = input_shape[:-1] + [output_features]
+        output_data = _from_flat(_flatten(output_matrix), output_shape)
+
+        def backward(gradient):
+            gradient_values = _flatten(gradient)
+            gradient_matrix = [
+                gradient_values[start:start + output_features]
+                for start in range(0, len(gradient_values), output_features)
+            ]
+            input_gradient = _matmul(gradient_matrix, weight.data)
+            weight_gradient = _matmul(
+                _transpose(gradient_matrix), input_matrix
+            )
+            bias_gradient = [
+                sum(row[index] for row in gradient_matrix)
+                for index in range(output_features)
+            ]
+            return (
+                _from_flat(_flatten(input_gradient), input_shape),
+                weight_gradient,
+                bias_gradient,
+            )
+
+        return self._result_owned(output_data, (self, weight, bias), backward)
+
     def transpose(self):
         data = _transpose(self.data)
         return self._result(data, (self,), lambda grad: (_transpose(grad),))
