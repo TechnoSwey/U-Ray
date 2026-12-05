@@ -45,16 +45,16 @@ workload changes.
 Re-measured on the unchanged native code at commit `e1decf1`, with two fresh
 control runs of seven paired measurements each:
 
-- U-Ray: median **0.013542 s**, MAD **0.000677 s**.
-- PyTorch: median **0.004514 s**, MAD **0.000209 s**.
-- Paired ratio: median **3.0082×**, MAD **0.1731×** (5.8% relative MAD).
+- U-Ray: median **0.013261 s**, MAD **0.000458 s**.
+- PyTorch: median **0.004649 s**, MAD **0.000339 s**.
+- Paired ratio: median **2.8303×**, MAD **0.1212×** (4.3% relative MAD).
 - Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
   abs 1.12e-7.
-- Keep threshold remains **15.0%** (twice relative MAD is 11.5%). Compare
+- Keep threshold remains **15.0%** (twice relative MAD is 8.6%). Compare
   medians over all 14 pairs, not a single run.
 
-Reports: `.benchmarks/ratio-1-unroll-control-a.json` and
-`.benchmarks/ratio-1-unroll-control-b.json`. This supersedes the 3.0627×
+Reports: `.benchmarks/ratio-1-loss-control-a.json` and
+`.benchmarks/ratio-1-loss-control-b.json`. This supersedes the 3.0082×
 control for the next experiment; earlier controls remain in the ledger.
 
 ## Previous target result
@@ -180,7 +180,16 @@ attention forward, 1.39 ms to softmax-cross-entropy forward, and 2.01 ms to
 `_flat_numeric_array` calls. These totals overlap and include wrapper timing
 overhead; they guide target selection only.
 
-Next hypothesis: in softmax cross-entropy loss, skip `log(probability)` when a
-target entry is exactly zero. Keep finite validation and probability output
-unchanged; this avoids wasted logarithms for one-hot classification targets
-while preserving soft-target behavior.
+Skipping `log(probability)` for exact-zero targets preserved soft-target
+behavior and passed correctness, but fresh paired runs measured 2.8312× (MAD
+0.0719×) against 2.8303× control—no measurable step-level improvement. It was
+discarded.
+
+A thread-local Adam bias-correction cache experiment could not load its
+temporary native library because the runtime lacked the emitted TLS ABI; the
+candidate was reverted, and the clean baseline passes the full suite.
+
+The dependency-free native path remains about 2.83× slower on this workload.
+Next decision: whether to add an optional optimized CPU BLAS backend while
+keeping the built-in C implementation as the fallback. No precision or
+benchmark changes are proposed.
