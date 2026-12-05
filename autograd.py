@@ -342,12 +342,9 @@ class GradTensor(Tensor):
         return result
 
     def _result(self, data, parents, backward_fn):
-        return GradTensor(
-            data,
-            any(parent.requires_grad for parent in parents),
-            parents,
-            backward_fn,
-        )
+        # Internal operation results are newly allocated; reuse them instead of
+        # recursively copying and revalidating every nested-list element.
+        return self._result_owned(data, parents, backward_fn)
 
     def _result_owned(self, data, parents, backward_fn):
         result = GradTensor.__new__(GradTensor)
@@ -872,18 +869,36 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray(
                 "cross_entropy ожидает logits и labels одинаковой формы [C] или [N,C]"
             )
-        probabilities = _softmax_rows(self.data)
+        native = get_native()
+        if native is None:
+            probabilities = _softmax_rows(self.data)
+            loss = None
+        else:
+            loss, probabilities = native.softmax_cross_entropy_forward(
+                self.data, target.data
+            )
         single = len(self.shape()) == 1
         logits_rows = [self.data] if single else self.data
         target_rows = [target.data] if single else target.data
         probability_rows = [probabilities] if single else probabilities
         eps = 1e-12
-        loss = 0.0
-        for p_row, y_row in zip(probability_rows, target_rows):
-            loss -= sum(float(y) * math.log(max(float(p), eps)) for p, y in zip(p_row, y_row))
-        loss /= len(logits_rows)
+        if loss is None:
+            loss = 0.0
+            for p_row, y_row in zip(probability_rows, target_rows):
+                loss -= sum(
+                    float(y) * math.log(max(float(p), eps))
+                    for p, y in zip(p_row, y_row)
+                )
+            loss /= len(logits_rows)
 
         def backward(grad):
+            if native is not None:
+                return (
+                    native.softmax_cross_entropy_backward(
+                        grad, probabilities, target.data
+                    ),
+                    None,
+                )
             result = [
                 [(p - y) * grad / len(logits_rows) for p, y in zip(p_row, y_row)]
                 for p_row, y_row in zip(probability_rows, target_rows)
@@ -2046,32 +2061,32 @@ class GradTensor(Tensor):
         step = state["step"]
         first, second = state["first"], state["second"]
 
-        def update(value, grad, moment1, moment2):
-            if isinstance(value, list):
-                return [
-                    update(v, g, m1, m2)
-                    for v, g, m1, m2 in zip(value, grad, moment1, moment2)
-                ]
-            m1 = beta1 * moment1 + (1.0 - beta1) * grad
-            m2 = beta2 * moment2 + (1.0 - beta2) * grad * grad
-            corrected1 = m1 / (1.0 - beta1 ** step)
-            corrected2 = m2 / (1.0 - beta2 ** step)
-            return (
-                value - learning_rate * corrected1 / (math.sqrt(corrected2) + epsilon),
-                m1,
-                m2,
-            )
-
         def update_tree(value, grad, moment1, moment2):
             if isinstance(value, list):
                 updated, next1, next2 = [], [], []
                 for v, g, m1, m2 in zip(value, grad, moment1, moment2):
-                    nv, nm1, nm2 = update_tree(v, g, m1, m2)
+                    if isinstance(v, list):
+                        nv, nm1, nm2 = update_tree(v, g, m1, m2)
+                    else:
+                        nm1 = beta1 * m1 + (1.0 - beta1) * g
+                        nm2 = beta2 * m2 + (1.0 - beta2) * g * g
+                        corrected1 = nm1 / (1.0 - beta1 ** step)
+                        corrected2 = nm2 / (1.0 - beta2 ** step)
+                        nv = v - learning_rate * corrected1 / (
+                            math.sqrt(corrected2) + epsilon
+                        )
                     updated.append(nv)
                     next1.append(nm1)
                     next2.append(nm2)
                 return updated, next1, next2
-            return update(value, grad, moment1, moment2)
+            m1 = beta1 * moment1 + (1.0 - beta1) * grad
+            m2 = beta2 * moment2 + (1.0 - beta2) * grad * grad
+            corrected1 = m1 / (1.0 - beta1 ** step)
+            corrected2 = m2 / (1.0 - beta2 ** step)
+            updated = value - learning_rate * corrected1 / (
+                math.sqrt(corrected2) + epsilon
+            )
+            return updated, m1, m2
 
         self._data, state["first"], state["second"] = update_tree(
             self.data, self.grad, first, second

@@ -144,6 +144,42 @@ class AutogradTests(unittest.TestCase):
         self.assertLess(logits.grad[0][0], 0.0)
         self.assertLess(logits.grad[1][2], 0.0)
 
+    def test_native_cross_entropy_matches_python_values_and_gradients(self):
+        cases = [
+            (
+                [2.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                [[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]],
+                [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            ),
+        ]
+        expected = []
+        set_backend("python")
+        for values, targets in cases:
+            logits = GradTensor(values, requires_grad=True)
+            loss = logits.cross_entropy(targets)
+            loss.backward()
+            expected.append((loss.item(), copy.deepcopy(logits.grad)))
+
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        for (values, targets), (expected_loss, expected_grad) in zip(
+            cases, expected
+        ):
+            logits = GradTensor(values, requires_grad=True)
+            loss = logits.cross_entropy(targets)
+            loss.backward()
+            self.assertAlmostEqual(loss.item(), expected_loss, places=12)
+            for actual, wanted in zip(
+                _flatten_nested(logits.grad),
+                _flatten_nested(expected_grad),
+            ):
+                self.assertAlmostEqual(actual, wanted, places=12)
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

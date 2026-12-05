@@ -484,6 +484,14 @@ class NativeBackend:
             _SIZE_T, _VOID_P, _DOUBLE_P,
         ]
         self.library.uray_sum_all.restype = ctypes.c_int
+        self.library.uray_softmax_cross_entropy_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _DOUBLE_P,
+        ]
+        self.library.uray_softmax_cross_entropy_forward.restype = ctypes.c_int
+        self.library.uray_softmax_cross_entropy_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, ctypes.c_double, _VOID_P,
+        ]
+        self.library.uray_softmax_cross_entropy_backward.restype = ctypes.c_int
         self.library.uray_mlp_train_epoch.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P, ctypes.c_int,
             _INT_P, _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
@@ -557,6 +565,100 @@ class NativeBackend:
 
     def _flat_numeric_array(self, data, name):
         return _flat_array(data, name, self._array_is_finite)
+
+    def softmax_cross_entropy_forward(self, logits, targets):
+        """Compute stable softmax cross-entropy and probabilities in C."""
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(logits)
+        if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
+            raise RuntimeErrorUray(
+                "cross_entropy ожидает непустые logits формы [C] или [N,C]"
+            )
+        if Tensor._shape_list(targets) != shape:
+            raise RuntimeErrorUray(
+                "cross_entropy ожидает logits и labels одинаковой формы"
+            )
+        single = len(shape) == 1
+        rows = 1 if single else shape[0]
+        classes = shape[-1]
+        count = rows * classes
+        logits_values = self._flat_numeric_array(logits, "cross_entropy logits")
+        target_values = self._flat_numeric_array(targets, "cross_entropy targets")
+        if len(logits_values) != count or len(target_values) != count:
+            raise RuntimeErrorUray("cross_entropy: неверная длина входных данных")
+
+        probabilities = array.array("d", [0.0]) * count
+        logits_pointer, logits_ref = _array_pointer(
+            logits_values, ctypes.c_double
+        )
+        targets_pointer, targets_ref = _array_pointer(
+            target_values, ctypes.c_double
+        )
+        probabilities_pointer, probabilities_ref = _array_pointer(
+            probabilities, ctypes.c_double
+        )
+        loss = ctypes.c_double(0.0)
+        status = self.library.uray_softmax_cross_entropy_forward(
+            rows,
+            classes,
+            logits_pointer,
+            targets_pointer,
+            probabilities_pointer,
+            ctypes.byref(loss),
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный cross_entropy завершился с кодом ошибки {status}"
+            )
+        probability_data = (
+            probabilities.tolist()
+            if single else _nested_from_flat(probabilities, shape)
+        )
+        return loss.value, probability_data
+
+    def softmax_cross_entropy_backward(self, gradient, probabilities, targets):
+        """Return dL/dlogits for the matching native forward operation."""
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(probabilities)
+        if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
+            raise RuntimeErrorUray(
+                "cross_entropy backward ожидает непустую форму [C] или [N,C]"
+            )
+        if Tensor._shape_list(targets) != shape:
+            raise RuntimeErrorUray(
+                "cross_entropy backward ожидает одинаковые формы"
+            )
+        single = len(shape) == 1
+        rows = 1 if single else shape[0]
+        classes = shape[-1]
+        count = rows * classes
+        probability_values = self._flat_numeric_array(
+            probabilities, "cross_entropy probabilities"
+        )
+        target_values = self._flat_numeric_array(targets, "cross_entropy targets")
+        result = array.array("d", [0.0]) * count
+        probabilities_pointer, probabilities_ref = _array_pointer(
+            probability_values, ctypes.c_double
+        )
+        targets_pointer, targets_ref = _array_pointer(
+            target_values, ctypes.c_double
+        )
+        result_pointer, result_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_softmax_cross_entropy_backward(
+            rows,
+            classes,
+            probabilities_pointer,
+            targets_pointer,
+            float(gradient),
+            result_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный cross_entropy backward завершился с кодом ошибки {status}"
+            )
+        return result.tolist() if single else _nested_from_flat(result, shape)
 
     def sum_all(self, data):
         """Sum nested tensor data without recursively visiting every scalar."""
