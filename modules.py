@@ -605,7 +605,20 @@ class ModuleRegistry:
                 if kind == "linear":
                     weights = layer["W"]
                     if get_native() is not None:
-                        output = output.linear(weights, layer["b"])
+                        activation = None
+                        if (
+                            index + 1 < len(layers)
+                            and isinstance(layers[index + 1], DictValue)
+                            and "kind" in layers[index + 1]
+                            and layers[index + 1]["kind"] == "activation"
+                            and "name" in layers[index + 1]
+                            and layers[index + 1]["name"] == "relu"
+                        ):
+                            activation = "relu"
+                            skip_until = index + 2
+                        output = output.linear(
+                            weights, layer["b"], activation=activation
+                        )
                     else:
                         if len(output.shape()) == 1:
                             output = weights.matmul(output)

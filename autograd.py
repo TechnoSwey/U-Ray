@@ -538,8 +538,10 @@ class GradTensor(Tensor):
 
         return self._result_owned(result, (self, other), backward)
 
-    def linear(self, weight, bias):
+    def linear(self, weight, bias, activation=None):
         """Apply a dense affine layer as one autograd operation."""
+        if activation not in (None, "relu"):
+            raise RuntimeErrorUray("linear activation must be None or 'relu'")
         weight = as_grad_tensor(weight)
         bias = as_grad_tensor(bias)
         input_shape = self.shape()
@@ -570,24 +572,49 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("linear не принимает пустой batch")
 
         weight_transposed = _transpose(weight.data)
+        output_shape = input_shape[:-1] + [output_features]
         native = get_native()
+        relu_context = None
         if native is not None:
-            output_matrix = native.matmul_bias(
-                input_matrix,
-                weight_transposed,
-                bias.data,
-                validated=True,
-            )
+            if activation == "relu":
+                output_matrix, relu_context = native.matmul_bias(
+                    input_matrix,
+                    weight_transposed,
+                    bias.data,
+                    validated=True,
+                    activation=activation,
+                    return_context=True,
+                )
+                relu_context["shape"] = output_shape
+            else:
+                output_matrix = native.matmul_bias(
+                    input_matrix,
+                    weight_transposed,
+                    bias.data,
+                    validated=True,
+                )
         else:
             output_matrix = _broadcast_binary(
                 _matmul(input_matrix, weight_transposed),
                 bias.data,
                 lambda value, offset: value + offset,
             )
-        output_shape = input_shape[:-1] + [output_features]
+            if activation == "relu":
+                output_matrix = _map(
+                    output_matrix, lambda value: max(0.0, value)
+                )
         output_data = _from_flat(_flatten(output_matrix), output_shape)
 
         def backward(gradient):
+            if activation == "relu":
+                if native is not None:
+                    gradient = native.relu_backward(relu_context, gradient)
+                else:
+                    gradient = _zip_map(
+                        gradient,
+                        output_data,
+                        lambda grad, value: grad if value > 0.0 else 0.0,
+                    )
             gradient_values = _flatten(gradient)
             gradient_matrix = [
                 gradient_values[start:start + output_features]
