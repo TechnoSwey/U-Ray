@@ -616,19 +616,20 @@ class GradTensor(Tensor):
         if rows <= 0:
             raise RuntimeErrorUray("linear не принимает пустой batch")
 
-        weight_transposed = _transpose(weight.data)
         output_shape = input_shape[:-1] + [output_features]
         if native is not None:
             output_matrix = native.matmul_bias(
                 input_matrix,
-                weight_transposed,
-                bias.data,
+                weight._data,
+                bias._data,
                 validated=True,
                 as_buffer=True,
                 output_shape=output_shape,
+                transpose_right=True,
             )
             output_data = output_matrix
         else:
+            weight_transposed = _transpose(weight.data)
             output_matrix = _broadcast_binary(
                 _matmul(input_matrix, weight_transposed),
                 bias.data,
@@ -642,7 +643,10 @@ class GradTensor(Tensor):
                 gradient_values[start:start + output_features]
                 for start in range(0, len(gradient_values), output_features)
             ]
-            input_gradient = _matmul(gradient_matrix, weight.data)
+            input_gradient = _matmul(
+                gradient_matrix,
+                weight._data if native is not None else weight.data,
+            )
             weight_gradient = _matmul(
                 _transpose(gradient_matrix), input_matrix
             )
@@ -2123,7 +2127,35 @@ class GradTensor(Tensor):
     ):
         if not self.requires_grad:
             raise RuntimeErrorUray("Adam ожидает параметр с requires_grad=true")
-        if self.grad is None:
+        if self._grad is None:
+            return self
+        native = get_native()
+        if native is not None:
+            state["step"] = state.get("step", 0) + 1
+            if "first" not in state:
+                shape = self.shape()
+                moment_size = math.prod(shape)
+                state["first"] = NativeTensorBuffer(
+                    [0.0] * moment_size, shape
+                )
+                state["second"] = NativeTensorBuffer(
+                    [0.0] * moment_size, shape
+                )
+            (
+                self._data,
+                state["first"],
+                state["second"],
+            ) = native.adam_update(
+                self._data,
+                self._grad,
+                state["first"],
+                state["second"],
+                learning_rate,
+                beta1,
+                beta2,
+                epsilon,
+                state["step"],
+            )
             return self
         state["step"] = state.get("step", 0) + 1
         if "first" not in state:

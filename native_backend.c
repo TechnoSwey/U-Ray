@@ -312,17 +312,33 @@ int uray_all_finite(size_t count, const double *values);
 
 int uray_matmul_bias(
     size_t m, size_t k, size_t n,
-    const double *a, const double *b, const double *bias, double *c
+    const double *a, const double *b, const double *bias,
+    int transpose_right, double *c
 ) {
     if (
         m == 0 || k == 0 || n == 0 || a == NULL || b == NULL ||
-        bias == NULL || c == NULL
+        bias == NULL || c == NULL ||
+        (transpose_right != 0 && transpose_right != 1)
     ) return 1;
     if (
         !uray_all_finite(m * k, a) || !uray_all_finite(k * n, b) ||
         !uray_all_finite(n, bias)
     ) return 2;
-    uray_matmul(m, k, n, a, b, c);
+    if (transpose_right) {
+        if (k > SIZE_MAX / n || k * n > SIZE_MAX / sizeof(double)) return 3;
+        size_t packed_count = k * n;
+        double *packed = malloc(packed_count * sizeof(double));
+        if (packed == NULL) return 3;
+        for (size_t row = 0; row < k; ++row) {
+            for (size_t column = 0; column < n; ++column) {
+                packed[row * n + column] = b[column * k + row];
+            }
+        }
+        uray_matmul(m, k, n, a, packed, c);
+        free(packed);
+    } else {
+        uray_matmul(m, k, n, a, b, c);
+    }
     for (size_t row = 0; row < m; ++row) {
         for (size_t column = 0; column < n; ++column) {
             c[row * n + column] += bias[column];
@@ -358,6 +374,60 @@ int uray_all_finite(size_t count, const double *values) {
         }
     }
     return 1;
+}
+
+int uray_adam_update(
+    size_t count,
+    double *parameters,
+    const double *gradient,
+    double *first_moment,
+    double *second_moment,
+    double learning_rate,
+    double beta1,
+    double beta2,
+    double epsilon,
+    size_t step
+) {
+    if (
+        count == 0 || parameters == NULL || gradient == NULL ||
+        first_moment == NULL || second_moment == NULL || step == 0 ||
+        !isfinite(learning_rate) || learning_rate < 0.0 ||
+        !isfinite(beta1) || beta1 < 0.0 || beta1 >= 1.0 ||
+        !isfinite(beta2) || beta2 < 0.0 || beta2 >= 1.0 ||
+        !isfinite(epsilon) || epsilon <= 0.0
+    ) return 1;
+    if (
+        !uray_all_finite(count, parameters) ||
+        !uray_all_finite(count, gradient) ||
+        !uray_all_finite(count, first_moment) ||
+        !uray_all_finite(count, second_moment)
+    ) return 2;
+
+    double correction1 = 1.0 - pow(beta1, (double)step);
+    double correction2 = 1.0 - pow(beta2, (double)step);
+    if (
+        !isfinite(correction1) || correction1 <= 0.0 ||
+        !isfinite(correction2) || correction2 <= 0.0
+    ) return 2;
+
+    for (size_t index = 0; index < count; ++index) {
+        double grad = gradient[index];
+        double first = beta1 * first_moment[index] + (1.0 - beta1) * grad;
+        double second = beta2 * second_moment[index]
+            + (1.0 - beta2) * grad * grad;
+        double corrected1 = first / correction1;
+        double corrected2 = second / correction2;
+        double parameter = parameters[index]
+            - learning_rate * corrected1 / (sqrt(corrected2) + epsilon);
+        if (
+            !isfinite(first) || !isfinite(second) ||
+            !isfinite(parameter)
+        ) return 2;
+        first_moment[index] = first;
+        second_moment[index] = second;
+        parameters[index] = parameter;
+    }
+    return 0;
 }
 
 static size_t sum_weights(const int *dims, size_t layers) {

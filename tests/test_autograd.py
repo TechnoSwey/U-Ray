@@ -9,7 +9,7 @@ from autograd import GradTensor
 from errors import RuntimeErrorUray
 from modules import ModuleRegistry
 from mnist import MNISTView, _MNISTStorage
-from tensor import get_numpy, set_backend
+from tensor import NativeTensorBuffer, get_numpy, set_backend
 
 
 def _flatten_nested(value):
@@ -132,6 +132,49 @@ class AutogradTests(unittest.TestCase):
                 _flatten_nested(actual), _flatten_nested(expected)
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=10)
+
+    def test_native_adam_matches_python_state_and_parameter_updates(self):
+        initial = [[0.5, -0.25], [0.75, -1.0]]
+        gradients = [
+            [[0.1, -0.2], [0.3, -0.4]],
+            [[-0.05, 0.15], [0.2, -0.1]],
+            [[0.25, -0.3], [-0.15, 0.05]],
+        ]
+        results = []
+        for backend in ("python", "native"):
+            if backend == "native":
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray as error:
+                    self.skipTest(str(error))
+            else:
+                set_backend(backend)
+            parameter = GradTensor(initial, requires_grad=True)
+            state = {}
+            for gradient in gradients:
+                parameter.grad = gradient
+                parameter.apply_adam(0.01, state)
+
+            def state_values(key):
+                value = state[key]
+                return (
+                    value.to_nested()
+                    if isinstance(value, NativeTensorBuffer) else value
+                )
+
+            results.append((
+                parameter._data.to_nested()
+                if isinstance(parameter._data, NativeTensorBuffer)
+                else parameter._data,
+                state_values("first"),
+                state_values("second"),
+            ))
+
+        for actual, expected in zip(results[1], results[0]):
+            for actual_value, expected_value in zip(
+                _flatten_nested(actual), _flatten_nested(expected)
+            ):
+                self.assertAlmostEqual(actual_value, expected_value, places=12)
 
     def test_cross_entropy_logits_gradient(self):
         logits = GradTensor([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], True)

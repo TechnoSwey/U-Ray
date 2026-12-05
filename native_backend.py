@@ -481,13 +481,19 @@ class NativeBackend:
         self.library.uray_matmul.restype = None
         self.library.uray_matmul_bias.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T,
-            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+            _VOID_P, _VOID_P, _VOID_P, ctypes.c_int, _VOID_P,
         ]
         self.library.uray_matmul_bias.restype = ctypes.c_int
         self.library.uray_add.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_add.restype = ctypes.c_int
+        self.library.uray_adam_update.argtypes = [
+            _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+            ctypes.c_double, ctypes.c_double, ctypes.c_double,
+            ctypes.c_double, _SIZE_T,
+        ]
+        self.library.uray_adam_update.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
         self.library.uray_all_finite.restype = ctypes.c_int
         self.library.uray_sum_all.argtypes = [
@@ -611,6 +617,75 @@ class NativeBackend:
                 f"Нативное сложение завершилось с кодом ошибки {status}"
             )
         return NativeTensorBuffer(result, shape)
+
+    def adam_update(
+        self, parameters, gradient, first_moment, second_moment,
+        learning_rate, beta1, beta2, epsilon, step,
+    ):
+        """Update parameters and Adam moments in flat native storage."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(parameters)
+        if (
+            Tensor._shape_list(gradient) != shape
+            or Tensor._shape_list(first_moment) != shape
+            or Tensor._shape_list(second_moment) != shape
+        ):
+            raise RuntimeErrorUray("Adam: формы параметров и состояний не совпадают")
+        if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
+            raise RuntimeErrorUray("Adam: step должен быть положительным целым")
+        parameter_values = self._flat_numeric_array(
+            parameters, "Adam parameters"
+        )
+        gradient_values = self._flat_numeric_array(gradient, "Adam gradient")
+        first_values = self._flat_numeric_array(
+            first_moment, "Adam first moment"
+        )
+        second_values = self._flat_numeric_array(
+            second_moment, "Adam second moment"
+        )
+        count = math.prod(shape)
+        if any(
+            len(values) != count
+            for values in (
+                parameter_values, gradient_values, first_values, second_values
+            )
+        ):
+            raise RuntimeErrorUray("Adam: неверная длина параметров или градиента")
+        if count:
+            parameter_pointer, parameter_ref = _array_pointer(
+                parameter_values, ctypes.c_double
+            )
+            gradient_pointer, gradient_ref = _array_pointer(
+                gradient_values, ctypes.c_double
+            )
+            first_pointer, first_ref = _array_pointer(
+                first_values, ctypes.c_double
+            )
+            second_pointer, second_ref = _array_pointer(
+                second_values, ctypes.c_double
+            )
+            status = self.library.uray_adam_update(
+                count,
+                parameter_pointer,
+                gradient_pointer,
+                first_pointer,
+                second_pointer,
+                float(learning_rate),
+                float(beta1),
+                float(beta2),
+                float(epsilon),
+                step,
+            )
+            if status:
+                raise RuntimeErrorUray(
+                    f"Нативный Adam завершился с кодом ошибки {status}"
+                )
+        return (
+            NativeTensorBuffer(parameter_values, shape),
+            NativeTensorBuffer(first_values, shape),
+            NativeTensorBuffer(second_values, shape),
+        )
 
     def softmax_cross_entropy_forward(self, logits, targets, as_buffer=False):
         """Compute stable softmax cross-entropy and probabilities in C."""
@@ -916,10 +991,10 @@ class NativeBackend:
 
     def matmul_bias(
         self, left, right, bias, validated=False, as_buffer=False,
-        output_shape=None,
+        output_shape=None, transpose_right=False,
     ):
         """Compute a dense linear layer in one native call."""
-        from tensor import NativeTensorBuffer
+        from tensor import NativeTensorBuffer, Tensor
 
         if validated:
             left_rows = left
@@ -931,8 +1006,11 @@ class NativeBackend:
                     or not isinstance(left_rows[0], list)
                 )
             ) or (
-                not isinstance(right_rows, list) or not right_rows
-                or not isinstance(right_rows[0], list)
+                not isinstance(right_rows, NativeTensorBuffer)
+                and (
+                    not isinstance(right_rows, list) or not right_rows
+                    or not isinstance(right_rows[0], list)
+                )
             ):
                 raise RuntimeErrorUray("linear: ожидаются непустые матрицы")
         else:
@@ -940,16 +1018,25 @@ class NativeBackend:
                 left if isinstance(left, NativeTensorBuffer)
                 else _as_matrix(left, "linear")
             )
-            right_rows = _as_matrix(right, "linear")
+            right_rows = (
+                right if isinstance(right, NativeTensorBuffer)
+                else _as_matrix(right, "linear")
+            )
         if isinstance(left_rows, NativeTensorBuffer):
             if len(left_rows.shape) != 2:
                 raise RuntimeErrorUray("linear: native input должен быть матрицей")
             m, k = left_rows.shape
         else:
             m, k = len(left_rows), len(left_rows[0])
-        if k != len(right_rows):
+        right_shape = Tensor._shape_list(right_rows)
+        if len(right_shape) != 2:
+            raise RuntimeErrorUray("linear: weight должен быть матрицей")
+        if transpose_right:
+            n, right_k = right_shape
+        else:
+            right_k, n = right_shape
+        if k != right_k:
             raise RuntimeErrorUray("Несовместимые размерности для linear")
-        n = len(right_rows[0])
         bias_values = self._flat_numeric_array(bias, "linear bias")
         if len(bias_values) != n:
             raise RuntimeErrorUray("linear bias должен иметь форму [output_size]")
@@ -962,7 +1049,7 @@ class NativeBackend:
         bias_pointer, bias_ref = _array_pointer(bias_values, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
         status = self.library.uray_matmul_bias(
-            m, k, n, ap, bp, bias_pointer, cp
+            m, k, n, ap, bp, bias_pointer, int(transpose_right), cp
         )
         if status:
             raise RuntimeErrorUray(
