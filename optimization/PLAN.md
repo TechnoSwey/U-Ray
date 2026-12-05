@@ -87,8 +87,16 @@ frequent recursive nested-list conversion and Python traversal in autograd and
 Adam updates. A later one-step instrumentation diagnostic at the 9.514× best
 measured 34.4 ms in forward plus input preparation and 29.6 ms in two
 `GradTensor` constructors; the direct-buffer change reduced these instrumented
-components to 9.9 ms and 3.4 ms. After attention-backward GEMM, an instrumented
-run attributed 2.45 ms to that native wrapper and 4.58 ms to the full 18-call
-Adam wrapper. These instrumented times include profiling overhead and are
-diagnostic only, not benchmark results. Treat the findings as hypotheses, not
-exclusive causes; profile and benchmark each change independently.
+components substantially. Current instrumentation attributes much of the
+profiled time to attention backward, but inflates the total step from 11.4 ms to
+24.0 ms; treat it as directional only.
+
+The first 1.00×-goal experiment tried float32 SIMD for large native GEMMs to
+match PyTorch's dtype. Correctness passed, but 14 paired measurements produced
+3.2881× (MAD 0.2368×), 11.1% slower than the 2.9587× baseline. It was
+discarded; conversion and allocation overhead erased the kernel gain.
+
+Next hypothesis: combine attention-backward matrix gradients across batch
+instead of packing and multiplying each batch separately. This retains double
+precision and should reduce repeated packing and native calls. Keep only if
+correctness passes and the paired ratio beats the noise-aware threshold.
