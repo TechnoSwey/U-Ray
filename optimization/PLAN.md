@@ -246,6 +246,19 @@ full suite with `MALLOC_PERTURB_=165`, but over 28 pairs the ratio changed only
 
 Adding sparse-label `cross_entropy_indices` is the first candidate this cycle
 that cleared the 15% keep threshold. It passed native/Python parity tests,
-invalid-label tests and a direct `.ur` CLI run. Next, profile the remaining
-training-step phases with the sparse-label path as the fixed reference. No
-third-party dependencies or precision changes were introduced.
+invalid-label tests and a direct `.ur` CLI run.
+
+After that change, temporary API-level timings show multi-head attention
+forward/backward at about 1.33/1.66 ms per call, dense `matmul` about 1.55 ms
+per step and `matmul_bias` about 0.89 ms per step; sparse cross-entropy
+forward/backward totals about 0.97 ms. These include warmups and Python wrapper
+time and are diagnostic only. The largest individual dense shape is
+`(256×256)ᵀ × (256×64)` at about 0.71 ms/call, twice per step.
+
+An instrumented C profile of 14 calls for that shape measured about 0.011 ms
+per finite-check, 0.153 ms to pack the transposed operand and 0.123 ms for GEMM
+compute. The pack phase is the largest component, but prior direct-GEMM and
+AVX2-packing candidates did not improve full-step time. Next, test a different
+shape-specific fused path against the 2.2209× sparse-label reference, and keep
+it only if U-Ray wall time improves beyond noise. No third-party dependencies
+or precision changes were introduced.
