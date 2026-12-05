@@ -123,7 +123,17 @@ Combining batch rows for the Q/K/V and output projections passed correctness,
 but produced 3.0771× (MAD 0.4268×), only 0.5% slower than the 3.0627× control;
 the effect was indistinguishable from noise, so it was discarded.
 
-Next hypothesis: pack Q, K and V weights into one wide projection GEMM, then
-split the three outputs into the existing head layout. Preserve double
-precision and attention semantics; keep only if the paired ratio clears the
-noise-aware threshold.
+Packing Q, K and V into one wide projection GEMM passed correctness and
+measured 2.9178× (MAD 0.0932×), a 4.7% improvement over the 3.0627× control.
+It remains below the 15% keep threshold and was discarded.
+
+Compiling with `-march=native` passed correctness and measured 2.7877× (MAD
+0.1586×), a 9.0% improvement, but did not clear the 15% keep threshold alone.
+Combining it with fused QKV measured 2.9470× (MAD 0.2434×), only 3.8% better
+than control and worse than native compilation alone; both candidates were
+discarded.
+
+Next hypothesis: fuse the four per-head attention-backward GEMMs into two
+vectorized loops that jointly compute dV/dP and dQ/dK. Keep double precision,
+causal masking and validation semantics unchanged; compare with the same
+control and retain only a noise-aware win.
