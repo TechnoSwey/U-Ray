@@ -42,18 +42,20 @@ workload changes.
 
 ## Current baseline for the 1.00× target
 
-Measured on the unchanged current code at commit `e1decf1`, with two runs of
-seven paired measurements each:
+Measured on the unchanged current code at commit `e1decf1`, with two fresh
+control runs of seven paired measurements each:
 
-- U-Ray: median **0.011400 s**, MAD **0.000510 s**.
-- PyTorch: median **0.003851 s**, MAD **0.000170 s**.
-- Paired ratio: median **2.9587×**, MAD **0.1821×** (6.2% relative MAD).
+- U-Ray: median **0.0122 s**, MAD **0.0012 s**.
+- PyTorch: median **0.0039 s**, MAD **0.0001 s**.
+- Paired ratio: median **3.0627×**, MAD **0.2026×** (6.6% relative MAD).
 - Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
   abs 1.12e-7.
-- Keep threshold remains **15.0%** (twice relative MAD is 12.3%).
+- Keep threshold remains **15.0%** (twice relative MAD is 13.2%). The samples
+  included outliers, so compare medians over all 14 pairs, not a single run.
 
-Reports: `.benchmarks/ratio-1-baseline-a.json` and
-`.benchmarks/ratio-1-baseline-b.json`.
+Reports: `.benchmarks/ratio-1-baseline-c.json` and
+`.benchmarks/ratio-1-baseline-d.json`. The earlier 2.9587× baseline remains
+recorded in the ledger but is superseded for the next experiment.
 
 ## Previous target result
 
@@ -107,11 +109,16 @@ Correctness passed, but 14 paired measurements produced 3.1943× (MAD 0.4033×),
 
 A Python cProfile diagnostic over 23 training steps recorded 1,620 calls to
 `_flat_numeric_array` (about 68 per step). The profiler distorts wall time, so
-this count is diagnostic only. Several hot native kernels already validate
-their buffers in C after the Python wrapper scans them.
+this count is diagnostic only. Skipping duplicate Python scans for buffers
+validated by C passed correctness but measured 3.2544× (MAD 0.3612×), 10.0%
+slower than baseline, so it was discarded.
 
-Next hypothesis: skip only the duplicate Python finite scan for internal
-`NativeTensorBuffer` inputs to C kernels that fully validate those inputs;
-retain checks for nested/user data and preserve non-finite error behavior.
-If the gain is below noise, prioritize a fused native attention-backward
-kernel.
+Function instrumentation (diagnostic only) showed that the fixed attention
+forward path issues 48 native matrix calls per step. The 12 Q/K/V projections
+and 4 output projections can be combined across batch; the 32 per-head
+attention products remain unchanged. The helper `attention_qkv_index` is
+already inlined in the normal optimized object.
+
+Next hypothesis: combine batch rows for the Q/K/V and output projections in
+attention forward, reducing those 16 separate matrix calls to 4 without
+changing precision or attention semantics.
