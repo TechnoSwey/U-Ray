@@ -137,3 +137,12 @@ Next hypothesis: fuse the four per-head attention-backward GEMMs into two
 vectorized loops that jointly compute dV/dP and dQ/dK. Keep double precision,
 causal masking and validation semantics unchanged; compare with the same
 control and retain only a noise-aware win.
+
+The fused backward implementation passed the full correctness suite and the
+benchmark's AVX-512 correctness comparison, but 14 paired measurements gave
+3.0192× (MAD 0.3019×), only 1.4% better than control and within noise. It was
+discarded.
+
+Next hypothesis: unroll the AVX-512 GEMM reduction loop by two while preserving
+the same accumulation order, to expose more independent FMA work and reduce
+loop overhead. Keep the frozen workload and double precision unchanged.
