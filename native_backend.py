@@ -479,6 +479,15 @@ class NativeBackend:
             _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_matmul.restype = None
+        self.library.uray_matmul_ex.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P,
+            ctypes.c_int, ctypes.c_int, _VOID_P,
+        ]
+        self.library.uray_matmul_ex.restype = ctypes.c_int
+        self.library.uray_reduce_sum_rows.argtypes = [
+            _SIZE_T, _SIZE_T, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_reduce_sum_rows.restype = ctypes.c_int
         self.library.uray_matmul_bias.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T,
             _VOID_P, _VOID_P, _VOID_P, ctypes.c_int, _VOID_P,
@@ -685,6 +694,29 @@ class NativeBackend:
             NativeTensorBuffer(parameter_values, shape),
             NativeTensorBuffer(first_values, shape),
             NativeTensorBuffer(second_values, shape),
+        )
+
+    def reduce_sum_rows(self, data, as_buffer=False):
+        """Sum a contiguous [rows, features] matrix along its row axis."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(data)
+        if len(shape) != 2 or shape[0] <= 0 or shape[1] <= 0:
+            raise RuntimeErrorUray("sum_rows ожидает матрицу [rows, features]")
+        values = self._flat_numeric_array(data, "sum_rows input")
+        result = array.array("d", [0.0]) * shape[1]
+        input_pointer, input_ref = _array_pointer(values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_reduce_sum_rows(
+            shape[0], shape[1], input_pointer, output_pointer
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативная сумма строк завершилась с кодом ошибки {status}"
+            )
+        return (
+            NativeTensorBuffer(result, [shape[1]])
+            if as_buffer else list(result)
         )
 
     def softmax_cross_entropy_forward(self, logits, targets, as_buffer=False):
@@ -947,46 +979,85 @@ class NativeBackend:
             list(grad_bias),
         )
 
-    def matmul(self, left, right, validated=False):
+    def matmul(
+        self, left, right, validated=False, transposed_left=False,
+        transposed_right=False, as_buffer=False, output_shape=None,
+    ):
         from tensor import NativeTensorBuffer, Tensor
 
-        if isinstance(left, NativeTensorBuffer) or isinstance(
-            right, NativeTensorBuffer
-        ):
+        left_shape = Tensor._shape_list(left)
+        right_shape = Tensor._shape_list(right)
+        left_vector = len(left_shape) == 1
+        right_vector = len(right_shape) == 1
+        if left_vector:
+            left = (
+                left.reshape([1, left_shape[0]])
+                if isinstance(left, NativeTensorBuffer) else [left]
+            )
             left_shape = Tensor._shape_list(left)
+        if right_vector:
+            right = (
+                right.reshape([right_shape[0], 1])
+                if isinstance(right, NativeTensorBuffer)
+                else [[value] for value in right]
+            )
             right_shape = Tensor._shape_list(right)
-            if len(left_shape) != 2 or len(right_shape) != 2:
-                raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
-            m, k = left_shape
-            right_k, n = right_shape
-            if not m or not k or not right_k or not n:
-                raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
-        elif validated:
-            left_rows = left
-            right_rows = right
-            if (
-                not isinstance(left_rows, list) or not left_rows
-                or not isinstance(right_rows, list) or not right_rows
-                or not isinstance(left_rows[0], list)
-                or not isinstance(right_rows[0], list)
+        if len(left_shape) != 2 or len(right_shape) != 2:
+            raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
+        if validated:
+            for value, shape, name in (
+                (left, left_shape, "left"),
+                (right, right_shape, "right"),
             ):
-                raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
-            m, k, n = len(left_rows), len(left_rows[0]), len(right_rows[0])
-            right_k = len(right_rows)
+                if (
+                    not isinstance(value, NativeTensorBuffer)
+                    and (
+                        not isinstance(value, list) or not value
+                        or not isinstance(value[0], list)
+                    )
+                ):
+                    raise RuntimeErrorUray(
+                        f"matmul: {name} должен быть матрицей"
+                    )
+
+        if transposed_left:
+            m, k = left_shape[1], left_shape[0]
         else:
-            left_rows = _as_matrix(left, "matmul")
-            right_rows = _as_matrix(right, "matmul")
-            m, k, n = len(left_rows), len(left_rows[0]), len(right_rows[0])
-            right_k = len(right_rows)
+            m, k = left_shape
+        if transposed_right:
+            right_k, n = right_shape[1], right_shape[0]
+        else:
+            right_k, n = right_shape
         if k != right_k:
             raise RuntimeErrorUray("Несовместимые размерности для matmul")
+        if m <= 0 or k <= 0 or n <= 0:
+            raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
         a = self._flat_numeric_array(left, "matmul left")
         b = self._flat_numeric_array(right, "matmul right")
+        if len(a) != m * k or len(b) != k * n:
+            raise RuntimeErrorUray("matmul: неверная длина матриц")
         c = array.array("d", [0.0]) * (m * n)
         ap, ar = _array_pointer(a, ctypes.c_double)
         bp, br = _array_pointer(b, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
-        self.library.uray_matmul(m, k, n, ap, bp, cp)
+        status = self.library.uray_matmul_ex(
+            m, k, n, ap, bp,
+            int(transposed_left), int(transposed_right), cp,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный matmul завершился с кодом ошибки {status}"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(
+                c, output_shape if output_shape is not None else [m, n]
+            )
+        if left_vector and right_vector:
+            return c[0]
+        if left_vector:
+            return list(c)
+        if right_vector:
+            return [c[row] for row in range(m)]
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
     def matmul_bias(

@@ -237,6 +237,8 @@ def _from_flat(values, shape):
 
 
 def _flatten_image_batch(data):
+    if isinstance(data, NativeTensorBuffer):
+        data = data.to_nested()
     return [
         [value for channel in sample for row in channel for value in row]
         for sample in data
@@ -244,6 +246,8 @@ def _flatten_image_batch(data):
 
 
 def _rows_to_image_batch(data, shape):
+    if isinstance(data, NativeTensorBuffer):
+        data = data.to_nested()
     _, channels, height, width = shape
     plane_size = height * width
     return [
@@ -638,24 +642,50 @@ class GradTensor(Tensor):
             output_data = _from_flat(_flatten(output_matrix), output_shape)
 
         def backward(gradient):
-            gradient_values = _flatten(gradient)
-            gradient_matrix = [
-                gradient_values[start:start + output_features]
-                for start in range(0, len(gradient_values), output_features)
-            ]
-            input_gradient = _matmul(
-                gradient_matrix,
-                weight._data if native is not None else weight.data,
-            )
-            weight_gradient = _matmul(
-                _transpose(gradient_matrix), input_matrix
-            )
-            bias_gradient = [
-                sum(row[index] for row in gradient_matrix)
-                for index in range(output_features)
-            ]
+            if native is not None:
+                gradient_matrix = (
+                    gradient.reshape([rows, output_features])
+                    if isinstance(gradient, NativeTensorBuffer)
+                    else NativeTensorBuffer(
+                        _flatten(gradient), [rows, output_features]
+                    )
+                )
+                input_gradient = native.matmul(
+                    gradient_matrix,
+                    weight._data,
+                    as_buffer=True,
+                    output_shape=input_shape,
+                )
+                weight_gradient = native.matmul(
+                    gradient_matrix,
+                    input_matrix,
+                    transposed_left=True,
+                    as_buffer=True,
+                    output_shape=weight_shape,
+                )
+                bias_gradient = native.reduce_sum_rows(
+                    gradient_matrix, as_buffer=True
+                )
+            else:
+                gradient_values = _flatten(gradient)
+                gradient_matrix = [
+                    gradient_values[start:start + output_features]
+                    for start in range(0, len(gradient_values), output_features)
+                ]
+                input_gradient = _matmul(
+                    gradient_matrix, weight.data
+                )
+                weight_gradient = _matmul(
+                    _transpose(gradient_matrix), input_matrix
+                )
+                bias_gradient = [
+                    sum(row[index] for row in gradient_matrix)
+                    for index in range(output_features)
+                ]
             return (
-                _from_flat(_flatten(input_gradient), input_shape),
+                input_gradient
+                if native is not None
+                else _from_flat(_flatten(input_gradient), input_shape),
                 weight_gradient,
                 bias_gradient,
             )

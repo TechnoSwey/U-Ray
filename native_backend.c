@@ -310,6 +310,72 @@ void uray_matmul(
 
 int uray_all_finite(size_t count, const double *values);
 
+int uray_matmul_ex(
+    size_t m, size_t k, size_t n,
+    const double *a, const double *b,
+    int transpose_a, int transpose_b, double *c
+) {
+    if (
+        m == 0 || k == 0 || n == 0 || a == NULL || b == NULL || c == NULL ||
+        (transpose_a != 0 && transpose_a != 1) ||
+        (transpose_b != 0 && transpose_b != 1)
+    ) return 1;
+    if (!uray_all_finite(m * k, a) || !uray_all_finite(k * n, b)) return 2;
+
+    const double *matrix_a = a;
+    const double *matrix_b = b;
+    double *packed_a = NULL;
+    double *packed_b = NULL;
+    if (transpose_a) {
+        if (m > SIZE_MAX / k || m * k > SIZE_MAX / sizeof(double)) return 3;
+        packed_a = malloc(m * k * sizeof(double));
+        if (packed_a == NULL) return 3;
+        for (size_t row = 0; row < m; ++row) {
+            for (size_t column = 0; column < k; ++column) {
+                packed_a[row * k + column] = a[column * m + row];
+            }
+        }
+        matrix_a = packed_a;
+    }
+    if (transpose_b) {
+        if (k > SIZE_MAX / n || k * n > SIZE_MAX / sizeof(double)) {
+            free(packed_a);
+            return 3;
+        }
+        packed_b = malloc(k * n * sizeof(double));
+        if (packed_b == NULL) {
+            free(packed_a);
+            return 3;
+        }
+        for (size_t row = 0; row < k; ++row) {
+            for (size_t column = 0; column < n; ++column) {
+                packed_b[row * n + column] = b[column * k + row];
+            }
+        }
+        matrix_b = packed_b;
+    }
+    uray_matmul(m, k, n, matrix_a, matrix_b, c);
+    free(packed_a);
+    free(packed_b);
+    return 0;
+}
+
+int uray_reduce_sum_rows(
+    size_t rows, size_t features, const double *input, double *output
+) {
+    if (rows == 0 || features == 0 || input == NULL || output == NULL) return 1;
+    if (!uray_all_finite(rows * features, input)) return 2;
+    for (size_t feature = 0; feature < features; ++feature) {
+        double total = 0.0;
+        for (size_t row = 0; row < rows; ++row) {
+            total += input[row * features + feature];
+        }
+        if (!isfinite(total)) return 2;
+        output[feature] = total;
+    }
+    return 0;
+}
+
 int uray_matmul_bias(
     size_t m, size_t k, size_t n,
     const double *a, const double *b, const double *bias,
