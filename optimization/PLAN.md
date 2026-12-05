@@ -38,19 +38,19 @@ Measured at harness revision `b9aed63` with seven measured paired runs:
 The earlier pre-pairing ratio of 50.1138× is historical and is not used for
 experiment decisions. Keep the noise-aware threshold at
 **max(15%, twice the relative MAD of the last kept paired-ratio samples)**.
-For the current best, MAD is 0.717× on 17.876× (4.0% relative), so the current
+For the current best, MAD is 0.610× on 11.398× (5.4% relative), so the current
 minimum keep threshold is 15.0%. Re-measure the baseline if the runner,
 hardware, runtime, thread count or workload changes.
 
 ## Best retained result
 
-Commit `53d7846` adds native Adam updates with persistent flat parameter and
-moment buffers, and packs transposed dense weights in C. Across two runs (14
-paired measurements), the paired ratio is **17.876×**, MAD **0.717×**; median
-step times are U-Ray **0.084448 s** and PyTorch **0.004694 s**. Logits, loss,
-input gradients and parameter gradients pass the fixed tolerance. This is a
-**27.3% improvement** over the prior kept result and **60.1%** over the
-original baseline. The target of 3.25× is not yet met.
+Commit `85a8079` keeps dense-layer backward gradients and bias reductions in
+contiguous native buffers. Across two runs (14 paired measurements), the
+paired ratio is **11.398×**, MAD **0.610×**; median step times are U-Ray
+**0.054673 s** and PyTorch **0.004797 s**. Logits, loss, input gradients and
+parameter gradients pass the fixed tolerance. This is a **36.2% improvement**
+over the prior kept result and **74.5%** over the original baseline. The target
+of 3.25× is not yet met.
 
 ## Experiment rules and guardrails
 
