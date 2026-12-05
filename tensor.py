@@ -1,6 +1,8 @@
 # tensor.py
 
+import array
 import importlib
+import math
 
 from errors import RuntimeErrorUray
 
@@ -96,12 +98,59 @@ def set_backend(name):
     _backend = "numpy"
     return _backend
 
+
+class NativeTensorBuffer:
+    """Contiguous native values with an explicit row-major shape."""
+
+    __slots__ = ("values", "shape")
+
+    def __init__(self, values, shape):
+        if not isinstance(values, array.array) or values.typecode != "d":
+            values = array.array("d", values)
+        self.values = values
+        self.shape = tuple(shape)
+        if any(
+            not isinstance(dimension, int)
+            or isinstance(dimension, bool)
+            or dimension < 0
+            for dimension in self.shape
+        ):
+            raise RuntimeErrorUray("Неверная форма native tensor buffer")
+        if math.prod(self.shape) != len(self.values):
+            raise RuntimeErrorUray(
+                "Число native значений не совпадает с формой тензора"
+            )
+
+    def reshape(self, shape):
+        return NativeTensorBuffer(self.values, shape)
+
+    def to_nested(self):
+        if not self.shape:
+            return float(self.values[0])
+
+        def build(offset, axis):
+            dimension = self.shape[axis]
+            if axis == len(self.shape) - 1:
+                return self.values[offset:offset + dimension].tolist()
+            stride = math.prod(self.shape[axis + 1:])
+            return [
+                build(offset + index * stride, axis + 1)
+                for index in range(dimension)
+            ]
+
+        return build(0, 0)
+
+
 class Tensor:
     """Тензор без зависимостей. Внутри — вложенные списки float.
     Оптимизирован через встроенные zip/sum."""
 
     def __init__(self, data):
-        self._data = self._to_float_list(data)
+        self._data = (
+            data
+            if isinstance(data, NativeTensorBuffer)
+            else self._to_float_list(data)
+        )
 
     @classmethod
     def _from_native_data(cls, data):
@@ -126,16 +175,20 @@ class Tensor:
 
     @property
     def data(self):
+        if isinstance(self._data, NativeTensorBuffer):
+            self._data = self._data.to_nested()
         return self._data
 
     def to_list(self):
-        return self._data
+        return self.data
 
     def shape(self):
         return self._shape_list(self._data)
 
     @staticmethod
     def _shape_list(data):
+        if isinstance(data, NativeTensorBuffer):
+            return list(data.shape)
         if not isinstance(data, list):
             return []
         if not data:

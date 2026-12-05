@@ -332,6 +332,22 @@ int uray_matmul_bias(
     return 0;
 }
 
+int uray_add(
+    size_t count, const double *left, const double *right, double *result
+) {
+    if (count == 0 || left == NULL || right == NULL || result == NULL) {
+        return 1;
+    }
+    if (!uray_all_finite(count, left) || !uray_all_finite(count, right)) {
+        return 2;
+    }
+    for (size_t index = 0; index < count; ++index) {
+        result[index] = left[index] + right[index];
+        if (!isfinite(result[index])) return 2;
+    }
+    return 0;
+}
+
 int uray_all_finite(size_t count, const double *values) {
     if (count != 0 && values == NULL) {
         return 0;

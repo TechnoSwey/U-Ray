@@ -189,7 +189,7 @@ def _flat_array(data, name, finite_check=None):
         is_finite = finite_check(result)
     if not is_finite:
         raise RuntimeErrorUray(
-            f"{name}: элементы должны быть конечными"
+            f"{name}: элементы должны быть конечными числами"
         )
     return result
 
@@ -226,6 +226,12 @@ def _nested_from_flat(values, shape):
 
 
 def _flat_4d_array(data):
+    from tensor import NativeTensorBuffer
+
+    if isinstance(data, NativeTensorBuffer):
+        if len(data.shape) != 4:
+            raise RuntimeErrorUray("Ожидался четырёхмерный тензор")
+        return data.values
     result = array.array("d")
     for sample in data:
         for channel in sample:
@@ -478,6 +484,10 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_matmul_bias.restype = ctypes.c_int
+        self.library.uray_add.argtypes = [
+            _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_add.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
         self.library.uray_all_finite.restype = ctypes.c_int
         self.library.uray_sum_all.argtypes = [
@@ -564,11 +574,47 @@ class NativeBackend:
         )
 
     def _flat_numeric_array(self, data, name):
+        from tensor import NativeTensorBuffer
+
+        if isinstance(data, NativeTensorBuffer):
+            values = data.values
+            if not self._array_is_finite(values):
+                raise RuntimeErrorUray(
+                    f"{name}: элементы должны быть конечными числами"
+                )
+            return values
         return _flat_array(data, name, self._array_is_finite)
 
-    def softmax_cross_entropy_forward(self, logits, targets):
+    def add(self, left, right):
+        """Add equal-shaped values while preserving contiguous native storage."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(left)
+        if Tensor._shape_list(right) != shape:
+            raise RuntimeErrorUray("native add требует одинаковые формы")
+        count = math.prod(shape)
+        left_values = self._flat_numeric_array(left, "add left")
+        right_values = self._flat_numeric_array(right, "add right")
+        if len(left_values) != count or len(right_values) != count:
+            raise RuntimeErrorUray("native add: неверная длина данных")
+        if count == 0:
+            return NativeTensorBuffer(array.array("d"), shape)
+        result = array.array("d", [0.0]) * count
+        left_pointer, left_ref = _array_pointer(left_values, ctypes.c_double)
+        right_pointer, right_ref = _array_pointer(right_values, ctypes.c_double)
+        result_pointer, result_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_add(
+            count, left_pointer, right_pointer, result_pointer
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативное сложение завершилось с кодом ошибки {status}"
+            )
+        return NativeTensorBuffer(result, shape)
+
+    def softmax_cross_entropy_forward(self, logits, targets, as_buffer=False):
         """Compute stable softmax cross-entropy and probabilities in C."""
-        from tensor import Tensor
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(logits)
         if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
@@ -612,14 +658,19 @@ class NativeBackend:
                 f"Нативный cross_entropy завершился с кодом ошибки {status}"
             )
         probability_data = (
-            probabilities.tolist()
-            if single else _nested_from_flat(probabilities, shape)
+            NativeTensorBuffer(probabilities, shape)
+            if as_buffer else (
+                probabilities.tolist()
+                if single else _nested_from_flat(probabilities, shape)
+            )
         )
         return loss.value, probability_data
 
-    def softmax_cross_entropy_backward(self, gradient, probabilities, targets):
+    def softmax_cross_entropy_backward(
+        self, gradient, probabilities, targets, as_buffer=False
+    ):
         """Return dL/dlogits for the matching native forward operation."""
-        from tensor import Tensor
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(probabilities)
         if len(shape) not in (1, 2) or not shape or any(dim <= 0 for dim in shape):
@@ -658,15 +709,19 @@ class NativeBackend:
             raise RuntimeErrorUray(
                 f"Нативный cross_entropy backward завершился с кодом ошибки {status}"
             )
+        if as_buffer:
+            return NativeTensorBuffer(result, shape)
         return result.tolist() if single else _nested_from_flat(result, shape)
 
     def sum_all(self, data):
         """Sum nested tensor data without recursively visiting every scalar."""
-        from tensor import Tensor
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(data)
         values = array.array("d")
-        if len(shape) == 4:
+        if isinstance(data, NativeTensorBuffer):
+            values = data.values
+        elif len(shape) == 4:
             values = _flat_4d_array(data)
         elif len(shape) == 3:
             for sample in data:
@@ -709,8 +764,8 @@ class NativeBackend:
 
         return build(shape)
 
-    def layer_norm_forward(self, data, weight, bias, epsilon):
-        from tensor import Tensor
+    def layer_norm_forward(self, data, weight, bias, epsilon, as_buffer=False):
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(data)
         if not shape or shape[-1] <= 0:
@@ -755,9 +810,13 @@ class NativeBackend:
             "inverse_std": inverse_std,
             "weight": weight_values,
         }
-        return _nested_from_flat(output, shape), context
+        output_data = (
+            NativeTensorBuffer(output, shape)
+            if as_buffer else _nested_from_flat(output, shape)
+        )
+        return output_data, context
 
-    def layer_norm_backward(self, gradient, context):
+    def layer_norm_backward(self, gradient, context, as_buffer=False):
         shape = context["shape"]
         features = context["features"]
         count = math.prod(shape)
@@ -801,14 +860,33 @@ class NativeBackend:
             raise RuntimeErrorUray(
                 f"Нативный backward layer_norm завершился с кодом ошибки {status}"
             )
+        from tensor import NativeTensorBuffer
+
+        input_gradient = (
+            NativeTensorBuffer(grad_input, shape)
+            if as_buffer else _nested_from_flat(grad_input, shape)
+        )
         return (
-            _nested_from_flat(grad_input, shape),
+            input_gradient,
             list(grad_weight),
             list(grad_bias),
         )
 
     def matmul(self, left, right, validated=False):
-        if validated:
+        from tensor import NativeTensorBuffer, Tensor
+
+        if isinstance(left, NativeTensorBuffer) or isinstance(
+            right, NativeTensorBuffer
+        ):
+            left_shape = Tensor._shape_list(left)
+            right_shape = Tensor._shape_list(right)
+            if len(left_shape) != 2 or len(right_shape) != 2:
+                raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
+            m, k = left_shape
+            right_k, n = right_shape
+            if not m or not k or not right_k or not n:
+                raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
+        elif validated:
             left_rows = left
             right_rows = right
             if (
@@ -818,50 +896,66 @@ class NativeBackend:
                 or not isinstance(right_rows[0], list)
             ):
                 raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
+            m, k, n = len(left_rows), len(left_rows[0]), len(right_rows[0])
+            right_k = len(right_rows)
         else:
             left_rows = _as_matrix(left, "matmul")
             right_rows = _as_matrix(right, "matmul")
-        if len(left_rows[0]) != len(right_rows):
+            m, k, n = len(left_rows), len(left_rows[0]), len(right_rows[0])
+            right_k = len(right_rows)
+        if k != right_k:
             raise RuntimeErrorUray("Несовместимые размерности для matmul")
-        m, k, n = len(left_rows), len(right_rows), len(right_rows[0])
-        a = array.array("d", chain.from_iterable(left_rows))
-        b = array.array("d", chain.from_iterable(right_rows))
+        a = self._flat_numeric_array(left, "matmul left")
+        b = self._flat_numeric_array(right, "matmul right")
         c = array.array("d", [0.0]) * (m * n)
         ap, ar = _array_pointer(a, ctypes.c_double)
         bp, br = _array_pointer(b, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
-        if validated and (
-            not self.library.uray_all_finite(len(a), ap)
-            or not self.library.uray_all_finite(len(b), bp)
-        ):
-            raise RuntimeErrorUray("matmul: элементы должны быть конечными числами")
         self.library.uray_matmul(m, k, n, ap, bp, cp)
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
-    def matmul_bias(self, left, right, bias, validated=False):
+    def matmul_bias(
+        self, left, right, bias, validated=False, as_buffer=False,
+        output_shape=None,
+    ):
         """Compute a dense linear layer in one native call."""
+        from tensor import NativeTensorBuffer
+
         if validated:
             left_rows = left
             right_rows = right
             if (
-                not isinstance(left_rows, list) or not left_rows
-                or not isinstance(right_rows, list) or not right_rows
-                or not isinstance(left_rows[0], list)
+                not isinstance(left_rows, NativeTensorBuffer)
+                and (
+                    not isinstance(left_rows, list) or not left_rows
+                    or not isinstance(left_rows[0], list)
+                )
+            ) or (
+                not isinstance(right_rows, list) or not right_rows
                 or not isinstance(right_rows[0], list)
             ):
                 raise RuntimeErrorUray("linear: ожидаются непустые матрицы")
         else:
-            left_rows = _as_matrix(left, "linear")
+            left_rows = (
+                left if isinstance(left, NativeTensorBuffer)
+                else _as_matrix(left, "linear")
+            )
             right_rows = _as_matrix(right, "linear")
-        if len(left_rows[0]) != len(right_rows):
+        if isinstance(left_rows, NativeTensorBuffer):
+            if len(left_rows.shape) != 2:
+                raise RuntimeErrorUray("linear: native input должен быть матрицей")
+            m, k = left_rows.shape
+        else:
+            m, k = len(left_rows), len(left_rows[0])
+        if k != len(right_rows):
             raise RuntimeErrorUray("Несовместимые размерности для linear")
-        m, k, n = len(left_rows), len(right_rows), len(right_rows[0])
+        n = len(right_rows[0])
         bias_values = self._flat_numeric_array(bias, "linear bias")
         if len(bias_values) != n:
             raise RuntimeErrorUray("linear bias должен иметь форму [output_size]")
 
-        a = array.array("d", chain.from_iterable(left_rows))
-        b = array.array("d", chain.from_iterable(right_rows))
+        a = self._flat_numeric_array(left_rows, "linear input")
+        b = self._flat_numeric_array(right_rows, "linear weight")
         c = array.array("d", [0.0]) * (m * n)
         ap, ar = _array_pointer(a, ctypes.c_double)
         bp, br = _array_pointer(b, ctypes.c_double)
@@ -874,17 +968,22 @@ class NativeBackend:
             raise RuntimeErrorUray(
                 f"Нативный linear завершился с кодом ошибки {status}"
             )
+        if as_buffer:
+            from tensor import NativeTensorBuffer
+
+            return NativeTensorBuffer(
+                c, output_shape if output_shape is not None else [m, n]
+            )
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
     def multihead_attention_forward(
-        self, input_data, weights, biases, heads, causal
+        self, input_data, weights, biases, heads, causal, as_buffer=False
     ):
-        from tensor import Tensor
+        from tensor import NativeTensorBuffer, Tensor
 
         original_shape = Tensor._shape_list(input_data)
         squeeze_batch = len(original_shape) == 2
         if squeeze_batch:
-            input_data = [input_data]
             batches, sequence, features = 1, *original_shape
         elif len(original_shape) == 3:
             batches, sequence, features = original_shape
@@ -950,9 +1049,13 @@ class NativeBackend:
             "probabilities": probabilities,
             "merged": merged,
         }
-        return _nested_from_flat(output_values, result_shape), context
+        output_data = (
+            NativeTensorBuffer(output_values, result_shape)
+            if as_buffer else _nested_from_flat(output_values, result_shape)
+        )
+        return output_data, context
 
-    def multihead_attention_backward(self, gradient, context):
+    def multihead_attention_backward(self, gradient, context, as_buffer=False):
         batches, sequence, features = context["shape"]
         heads = context["heads"]
         input_values = context["input"]
@@ -991,8 +1094,14 @@ class NativeBackend:
             [sequence, features] if context["squeeze_batch"]
             else [batches, sequence, features]
         )
+        from tensor import NativeTensorBuffer
+
+        input_gradient = (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer else _nested_from_flat(grad_input, input_shape)
+        )
         return (
-            _nested_from_flat(grad_input, input_shape),
+            input_gradient,
             *[
                 _nested_from_flat(value, [features, features])
                 for value in grad_weights
@@ -1321,26 +1430,35 @@ class NativeBackend:
             grad_input, [batches, channels, height, width]
         )
 
-    def relu_forward(self, data):
-        from tensor import Tensor
+    def relu_forward(self, data, as_buffer=False):
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(data)
         values = (
             _flat_4d_array(data)
-            if len(shape) == 4 else self._flat_numeric_array(data, "ReLU input")
+            if len(shape) == 4 and not isinstance(data, NativeTensorBuffer)
+            else self._flat_numeric_array(data, "ReLU input")
         )
         output = array.array("d", [0.0]) * len(values)
         input_pointer, input_ref = _array_pointer(values, ctypes.c_double)
         output_pointer, output_ref = _array_pointer(output, ctypes.c_double)
         self.library.uray_relu_forward(len(values), input_pointer, output_pointer)
         context = {"shape": shape, "input": values}
-        return _nested_from_flat(output, shape), context
+        output_data = (
+            NativeTensorBuffer(output, shape)
+            if as_buffer else _nested_from_flat(output, shape)
+        )
+        return output_data, context
 
-    def relu_backward(self, context, grad_output):
+    def relu_backward(self, context, grad_output, as_buffer=False):
+        from tensor import NativeTensorBuffer
+
         shape = context["shape"]
         values = (
             _flat_4d_array(grad_output)
-            if len(shape) == 4 else self._flat_numeric_array(
+            if len(shape) == 4 and not isinstance(
+                grad_output, NativeTensorBuffer
+            ) else self._flat_numeric_array(
                 grad_output, "ReLU gradient"
             )
         )
@@ -1355,6 +1473,10 @@ class NativeBackend:
         self.library.uray_relu_backward(
             len(values), input_pointer, grad_pointer, output_pointer
         )
+        if as_buffer:
+            from tensor import NativeTensorBuffer
+
+            return NativeTensorBuffer(output, shape)
         return _nested_from_flat(output, shape)
 
     def _predict_or_evaluate(

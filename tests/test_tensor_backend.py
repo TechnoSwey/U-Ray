@@ -11,13 +11,43 @@ from errors import RuntimeErrorUray
 from autograd import GradTensor
 from main import main
 from tensor import (
-    Tensor, get_backend, get_backend_fallback_reason, get_numpy, set_backend,
+    NativeTensorBuffer, Tensor, get_backend, get_backend_fallback_reason,
+    get_native, get_numpy, set_backend,
 )
 
 
 class TensorBackendTests(unittest.TestCase):
     def tearDown(self):
         set_backend("python")
+
+    def test_native_buffer_preserves_shape_and_materializes_mutably(self):
+        values = [1.0, 2.0, 3.0, 4.0]
+        buffer = NativeTensorBuffer(values, [2, 2])
+        tensor = Tensor(buffer)
+        self.assertIs(tensor._data, buffer)
+        self.assertEqual(tensor.shape(), [2, 2])
+
+        nested = tensor.data
+        self.assertEqual(nested, [[1.0, 2.0], [3.0, 4.0]])
+        nested[0][0] = 9.0
+        self.assertEqual(tensor.data[0][0], 9.0)
+        self.assertIsInstance(tensor._data, list)
+
+        reshaped = buffer.reshape([4])
+        self.assertIs(reshaped.values, buffer.values)
+        self.assertEqual(reshaped.to_nested(), [1.0, 2.0, 3.0, 4.0])
+
+    def test_native_add_preserves_contiguous_buffer(self):
+        set_backend("native")
+        result = get_native().add(
+            NativeTensorBuffer([1.0, 2.0, 3.0, 4.0], [2, 2]),
+            [[10.0, 20.0], [30.0, 40.0]],
+        )
+        self.assertIsInstance(result, NativeTensorBuffer)
+        self.assertEqual(result.shape, (2, 2))
+        self.assertEqual(
+            result.to_nested(), [[11.0, 22.0], [33.0, 44.0]]
+        )
 
     def test_python_backend_rejects_max_on_empty_tensors(self):
         set_backend("python")
