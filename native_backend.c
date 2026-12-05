@@ -1267,28 +1267,16 @@ int uray_attention_forward(
 
     size_t depth = features / heads;
     double scale = 1.0 / sqrt((double)depth);
-    size_t qkv_width, qkv_weight_count, qkv_projected_count;
-    if (!checked_product(features, 3, &qkv_width) ||
-        !checked_product(features, qkv_width, &qkv_weight_count) ||
-        !checked_product(sequence, qkv_width, &qkv_projected_count) ||
-        qkv_weight_count > SIZE_MAX / sizeof(double) ||
-        qkv_projected_count > SIZE_MAX / sizeof(double)) {
+    size_t scratch_count;
+    if (!checked_product(sequence, features, &scratch_count) ||
+        scratch_count > SIZE_MAX / sizeof(double)) {
         return 1;
     }
-    double *qkv_weight = malloc(qkv_weight_count * sizeof(double));
-    double *qkv_bias = malloc(qkv_width * sizeof(double));
-    double *qkv_projected = malloc(
-        qkv_projected_count * sizeof(double)
-    );
+    double *projected = calloc(scratch_count, sizeof(double));
     double *key_transposed = calloc(attention_count, sizeof(double));
-    double *context = calloc(sequence * features, sizeof(double));
-    if (
-        qkv_weight == NULL || qkv_bias == NULL || qkv_projected == NULL ||
-        key_transposed == NULL || context == NULL
-    ) {
-        free(qkv_weight);
-        free(qkv_bias);
-        free(qkv_projected);
+    double *context = calloc(scratch_count, sizeof(double));
+    if (projected == NULL || key_transposed == NULL || context == NULL) {
+        free(projected);
         free(key_transposed);
         free(context);
         return 2;
@@ -1299,51 +1287,26 @@ int uray_attention_forward(
     const double *projection_biases[3] = {
         bias_q, bias_k, bias_v
     };
-    for (size_t input_feature = 0; input_feature < features; ++input_feature) {
-        for (size_t projection = 0; projection < 3; ++projection) {
-            for (size_t output_feature = 0;
-                 output_feature < features; ++output_feature) {
-                qkv_weight[
-                    input_feature * qkv_width
-                    + projection * features + output_feature
-                ] = projection_weights[projection][
-                    input_feature * features + output_feature
-                ];
-            }
-        }
-    }
+    double *projection_outputs[3] = {
+        queries, keys, values
+    };
     for (size_t projection = 0; projection < 3; ++projection) {
-        memcpy(
-            qkv_bias + projection * features,
-            projection_biases[projection],
-            features * sizeof(double)
-        );
-    }
-    for (size_t batch = 0; batch < batches; ++batch) {
-        const double *input_batch = input + batch * sequence * features;
-        uray_matmul(
-            sequence, features, qkv_width,
-            input_batch, qkv_weight, qkv_projected
-        );
-        for (size_t position = 0; position < sequence; ++position) {
-            for (size_t projection = 0; projection < 3; ++projection) {
+        for (size_t batch = 0; batch < batches; ++batch) {
+            const double *input_batch =
+                input + batch * sequence * features;
+            uray_matmul(
+                sequence, features, features, input_batch,
+                projection_weights[projection], projected
+            );
+            for (size_t position = 0; position < sequence; ++position) {
                 for (size_t head = 0; head < heads; ++head) {
                     for (size_t feature = 0; feature < depth; ++feature) {
                         size_t output_feature = head * depth + feature;
-                        double projected =
-                            qkv_projected[
-                                position * qkv_width
-                                + projection * features + output_feature
-                            ] + qkv_bias[
-                                projection * features + output_feature
-                            ];
-                        double *projection_output =
-                            projection == 0 ? queries
-                            : projection == 1 ? keys : values;
-                        projection_output[attention_qkv_index(
+                        projection_outputs[projection][attention_qkv_index(
                             batch, head, position, feature,
                             heads, sequence, depth
-                        )] = projected;
+                        )] = projected[position * features + output_feature]
+                            + projection_biases[projection][output_feature];
                     }
                 }
             }
@@ -1395,9 +1358,7 @@ int uray_attention_forward(
                     total += value;
                 }
                 if (!(total > 0.0) || !isfinite(total)) {
-                    free(qkv_weight);
-                    free(qkv_bias);
-                    free(qkv_projected);
+                    free(projected);
                     free(key_transposed);
                     free(context);
                     return 2;
@@ -1435,9 +1396,7 @@ int uray_attention_forward(
             }
         }
     }
-    free(qkv_weight);
-    free(qkv_bias);
-    free(qkv_projected);
+    free(projected);
     free(key_transposed);
     free(context);
     (void)score_count;
