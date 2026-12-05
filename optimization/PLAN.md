@@ -3,8 +3,10 @@
 ## Target and metric
 
 Reduce the median U-Ray/PyTorch wall-time ratio for one GPT-style decoder
-training step to **0.95 or lower**. A ratio below 1 means U-Ray is faster.
-The agreed first-cycle experiment cap is **10**.
+training step to **3.25 or lower**. The user selected this as the revised
+target; a ratio below 1 means U-Ray is faster, so this target still allows
+U-Ray to be up to 3.25 times slower than PyTorch.
+The user removed the previous experiment-count cap; no fixed count is set.
 
 ## Frozen workload and conditions
 
@@ -46,8 +48,8 @@ thread count or workload changes.
 2. Keep a change only if the ratio improves by at least 24.0% over the last kept
    result, the harness correctness checks pass, and relevant tests pass.
    Otherwise discard the experiment and return to the last known-good commit.
-3. Stop when ratio is at most 0.95 or after 10 total experiments. If the cap is
-   reached first, report the best measured result and remaining gap.
+3. Stop when ratio is at most 3.25. No fixed experiment-count cap is set;
+   report any blocker that requires a user decision or unavailable resources.
 4. All work remains local. Do not push or publish to GitHub.
 
 ## Initial profiling signal
