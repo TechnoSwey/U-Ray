@@ -210,7 +210,12 @@ A warmed C-API shape profile found that transposed-left
 two calls. This is diagnostic-only and host-sensitive, but it prioritizes the
 transpose/packing path for the next experiment.
 
-Continue profiling and optimizing the pure-C transpose/packing path. The
-2.8303× lower-noise control remains the reference until a fresh, stable
-baseline series is available. No precision, dependencies, or benchmark
-settings were changed.
+Two 16×16 blocked-transpose variants passed the full suite but were discarded.
+The destination-contiguous version was 1.2% slower by ratio over 14 pairs.
+The source-contiguous version's ratio looked 2.9% better, but U-Ray itself was
+4.7% slower; the apparent change came from slower PyTorch samples.
+
+Next, test a dedicated pure-C transposed-left GEMM microkernel against packing,
+not another copy-loop permutation. The 2.8303× lower-noise control remains the
+reference until a fresh, stable baseline series is available. No precision,
+dependencies, or benchmark settings were changed.
