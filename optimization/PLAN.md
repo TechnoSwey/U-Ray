@@ -36,10 +36,11 @@ Measured at harness revision `b9aed63` with seven measured paired runs:
   the harness tolerance (`atol=2e-5`, `rtol=2e-4`).
 
 The earlier pre-pairing ratio of 50.1138× is historical and is not used for
-experiment decisions. The minimum keep threshold is **24.0% ratio improvement**
-(twice the relative MAD, above the 15% floor) so changes inside measured noise
-are discarded. Re-measure the baseline if the runner, hardware, runtime,
-thread count or workload changes.
+experiment decisions. Keep the noise-aware threshold at
+**max(15%, twice the relative MAD of the last kept paired-ratio samples)**.
+For the current best, MAD is 1.129× on 33.245× (3.4% relative), so the current
+minimum keep threshold is 15.0%. Re-measure the baseline if the runner,
+hardware, runtime, thread count or workload changes.
 
 ## Best retained result
 
@@ -55,7 +56,8 @@ This is a **25.7% improvement** over the original baseline and clears the
 
 1. Change one hypothesis-sized piece at a time; do not edit the frozen harness,
    input data, workload shape, tolerance or timing boundaries during the loop.
-2. Keep a change only if the ratio improves by at least 24.0% over the last kept
+2. Keep a change only if the ratio improves by at least the current noise-aware
+   threshold over the last kept
    result, the harness correctness checks pass, and relevant tests pass.
    Otherwise discard the experiment and return to the last known-good commit.
 3. Stop when ratio is at most 3.25. No fixed experiment-count cap is set;
