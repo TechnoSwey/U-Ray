@@ -3,9 +3,8 @@
 ## Target and metric
 
 Reduce the median U-Ray/PyTorch wall-time ratio for one GPT-style decoder
-training step to **3.25 or lower**. The user selected this as the revised
-target; a ratio below 1 means U-Ray is faster, so this target still allows
-U-Ray to be up to 3.25 times slower than PyTorch.
+training step to **1.00 or lower** on the same frozen workload. A ratio at or
+below 1 means U-Ray is no slower than PyTorch on this benchmark.
 The user removed the previous experiment-count cap; no fixed count is set.
 
 ## Frozen workload and conditions
@@ -38,11 +37,25 @@ Measured at harness revision `b9aed63` with seven measured paired runs:
 The earlier pre-pairing ratio of 50.1138× is historical and is not used for
 experiment decisions. Keep the noise-aware threshold at
 **max(15%, twice the relative MAD of the last kept paired-ratio samples)**.
-For the current best, MAD is 0.124× on 2.926× (4.2% relative), so the current
-minimum keep threshold is 15.0%. Re-measure the baseline if the runner,
-hardware, runtime, thread count or workload changes.
+Re-measure the baseline if the runner, hardware, runtime, thread count or
+workload changes.
 
-## Best retained result
+## Current baseline for the 1.00× target
+
+Measured on the unchanged current code at commit `e1decf1`, with two runs of
+seven paired measurements each:
+
+- U-Ray: median **0.011400 s**, MAD **0.000510 s**.
+- PyTorch: median **0.003851 s**, MAD **0.000170 s**.
+- Paired ratio: median **2.9587×**, MAD **0.1821×** (6.2% relative MAD).
+- Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
+  abs 1.12e-7.
+- Keep threshold remains **15.0%** (twice relative MAD is 12.3%).
+
+Reports: `.benchmarks/ratio-1-baseline-a.json` and
+`.benchmarks/ratio-1-baseline-b.json`.
+
+## Previous target result
 
 Commit `756260a` retains direct native input buffers, attention-backward GEMM
 and the vectorized AVX-512 Adam/finite-check path, with scalar CPU fallback.
@@ -51,19 +64,19 @@ Across two runs (14 paired measurements), the paired ratio is **2.926×**, MAD
 s**. Logits, loss, input gradients and parameter gradients pass the fixed
 tolerance. This is a **10.5% improvement** over the prior kept result and
 **93.5%** over the original baseline. The **3.25× target is met for this
-specific frozen GPT-style CPU workload**; this does not establish the same
-ratio for other architectures, sizes, or machines.
+specific frozen GPT-style CPU workload**. The user has now replaced that goal
+with 1.00× on the same workload; no result yet meets the new target.
 
 ## Experiment rules and guardrails
 
 1. Change one hypothesis-sized piece at a time; do not edit the frozen harness,
    input data, workload shape, tolerance or timing boundaries during the loop.
 2. Keep a change if it improves by at least the current noise-aware threshold,
-   or if it reaches the explicit 3.25× target on at least 14 paired
+   or if it reaches the explicit 1.00× target on at least 14 paired
    measurements across two runs. In either case, correctness and relevant
    tests must pass. Otherwise discard the experiment and return to the last
    known-good commit.
-3. Stop when ratio is at most 3.25. No fixed experiment-count cap is set;
+3. Stop when ratio is at most 1.00. No fixed experiment-count cap is set;
    report any blocker that requires a user decision or unavailable resources.
 4. All work remains local. Do not push or publish to GitHub.
 
