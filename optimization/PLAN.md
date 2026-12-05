@@ -100,7 +100,12 @@ The second experiment combined attention-backward matrix gradients across
 batch. Correctness passed, but 14 paired measurements produced 3.0645× (MAD
 0.2834×), 3.6% slower than baseline; it was discarded.
 
-Next hypothesis: validate attention inputs once at the C-kernel boundary, then
-avoid rescanning the same finite arrays inside every internal GEMM. Preserve
-the public GEMM validation path and retain the optimization only if correctness
-passes and the paired ratio beats the noise-aware threshold.
+The third experiment validated attention inputs once and skipped repeated
+finite scans inside its internal GEMMs, with checks at intermediate boundaries.
+Correctness passed, but 14 paired measurements produced 3.1943× (MAD 0.4033×),
+8.0% slower than baseline and with high spread; it was discarded.
+
+Next hypothesis: the remaining path needs a structural optimization, such as a
+fused native attention-backward kernel that reduces per-head GEMM packing and
+temporary copies. First profile its subphases with less measurement overhead;
+do not change precision, correctness tolerance, or benchmark boundaries.
