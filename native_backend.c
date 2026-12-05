@@ -1443,34 +1443,12 @@ int uray_attention_backward(
     double *grad_probabilities = calloc(score_count, sizeof(double));
     double *grad_scores = calloc(score_count, sizeof(double));
     double *grad_projected = calloc(projected_count, sizeof(double));
-    size_t head_scratch_count;
-    if (!checked_product(sequence, depth, &head_scratch_count) ||
-        head_scratch_count > SIZE_MAX / sizeof(double)) {
-        free(grad_context);
-        free(grad_probabilities);
-        free(grad_scores);
-        free(grad_projected);
-        return 1;
-    }
-    double *head_context = calloc(head_scratch_count, sizeof(double));
-    double *head_gradient = calloc(head_scratch_count, sizeof(double));
-    double *scratch_matrix = calloc(matrix_count, sizeof(double));
-    double *scratch_input = calloc(input_count, sizeof(double));
-    double *bias_scratch = calloc(features, sizeof(double));
     if (grad_context == NULL || grad_probabilities == NULL ||
-        grad_scores == NULL || grad_projected == NULL ||
-        head_context == NULL || head_gradient == NULL ||
-        scratch_matrix == NULL || scratch_input == NULL ||
-        bias_scratch == NULL) {
+        grad_scores == NULL || grad_projected == NULL) {
         free(grad_context);
         free(grad_probabilities);
         free(grad_scores);
         free(grad_projected);
-        free(head_context);
-        free(head_gradient);
-        free(scratch_matrix);
-        free(scratch_input);
-        free(bias_scratch);
         return 2;
     }
 
@@ -1484,143 +1462,94 @@ int uray_attention_backward(
     memset(grad_bias_v, 0, features * sizeof(double));
     memset(grad_bias_o, 0, features * sizeof(double));
 
-    int result_status = 0;
     for (size_t batch = 0; batch < batches; ++batch) {
-        size_t batch_offset = batch * sequence * features;
-        const double *batch_gradient = grad_output + batch_offset;
-        double *batch_context = grad_context + batch_offset;
-
-        result_status = uray_matmul_ex(
-            features, sequence, features,
-            merged + batch_offset, batch_gradient, 1, 0, scratch_matrix
-        );
-        if (result_status) {
-            result_status += 2;
-            goto attention_backward_cleanup;
-        }
-        for (size_t index = 0; index < matrix_count; ++index) {
-            grad_weight_o[index] += scratch_matrix[index];
-        }
-
-        result_status = uray_matmul_ex(
-            sequence, features, features,
-            batch_gradient, weight_o, 0, 1, batch_context
-        );
-        if (result_status) {
-            result_status += 2;
-            goto attention_backward_cleanup;
-        }
-        result_status = uray_reduce_sum_rows(
-            sequence, features, batch_gradient, bias_scratch
-        );
-        if (result_status) {
-            result_status += 2;
-            goto attention_backward_cleanup;
-        }
-        for (size_t feature = 0; feature < features; ++feature) {
-            grad_bias_o[feature] += bias_scratch[feature];
+        for (size_t position = 0; position < sequence; ++position) {
+            size_t row = (batch * sequence + position) * features;
+            for (size_t in = 0; in < features; ++in) {
+                double total = 0.0;
+                for (size_t out = 0; out < features; ++out) {
+                    double gradient = grad_output[row + out];
+                    grad_weight_o[in * features + out] +=
+                        merged[row + in] * gradient;
+                    total += gradient * weight_o[in * features + out];
+                }
+                grad_context[row + in] = total;
+            }
+            for (size_t out = 0; out < features; ++out) {
+                grad_bias_o[out] += grad_output[row + out];
+            }
         }
     }
 
     for (size_t batch = 0; batch < batches; ++batch) {
         for (size_t head = 0; head < heads; ++head) {
-            size_t head_index = batch * heads + head;
-            size_t score_offset = head_index * sequence * sequence;
-            size_t qkv_offset = head_index * sequence * depth;
-            const double *head_probabilities =
-                probabilities + score_offset;
-            const double *head_queries = queries + qkv_offset;
-            const double *head_keys = keys + qkv_offset;
-            const double *head_values = values + qkv_offset;
-            double *head_grad_probabilities =
-                grad_probabilities + score_offset;
-            double *head_grad_scores = grad_scores + score_offset;
-
-            for (size_t query = 0; query < sequence; ++query) {
+            for (size_t position = 0; position < sequence; ++position) {
                 for (size_t feature = 0; feature < depth; ++feature) {
-                    head_context[query * depth + feature] =
-                        grad_context[
+                    double total = 0.0;
+                    for (size_t query = 0; query < sequence; ++query) {
+                        total += probabilities[attention_score_index(
+                            batch, head, query, position, heads, sequence
+                        )] * grad_context[
                             (batch * sequence + query) * features +
                             head * depth + feature
                         ];
+                    }
+                    grad_projected[2 * input_count +
+                        (batch * sequence + position) * features +
+                        head * depth + feature] = total;
                 }
-            }
-
-            result_status = uray_matmul_ex(
-                sequence, sequence, depth,
-                head_probabilities, head_context, 1, 0, head_gradient
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
-            for (size_t position = 0; position < sequence; ++position) {
-                size_t row = (batch * sequence + position) * features
-                    + head * depth;
-                for (size_t feature = 0; feature < depth; ++feature) {
-                    grad_projected[
-                        2 * input_count + row + feature
-                    ] = head_gradient[position * depth + feature];
-                }
-            }
-
-            result_status = uray_matmul_ex(
-                sequence, depth, sequence,
-                head_context, head_values, 0, 1,
-                head_grad_probabilities
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
             }
             for (size_t query = 0; query < sequence; ++query) {
-                size_t row = query * sequence;
+                size_t score_row = attention_score_index(
+                    batch, head, query, 0, heads, sequence
+                );
                 double softmax_dot = 0.0;
                 for (size_t key = 0; key < sequence; ++key) {
-                    softmax_dot += head_grad_probabilities[row + key]
-                        * head_probabilities[row + key];
+                    double total = 0.0;
+                    for (size_t feature = 0; feature < depth; ++feature) {
+                        total += grad_context[
+                            (batch * sequence + query) * features +
+                            head * depth + feature
+                        ] * values[attention_qkv_index(
+                            batch, head, key, feature,
+                            heads, sequence, depth
+                        )];
+                    }
+                    grad_probabilities[score_row + key] = total;
+                    softmax_dot += total * probabilities[score_row + key];
                 }
                 for (size_t key = 0; key < sequence; ++key) {
-                    size_t index = row + key;
-                    head_grad_scores[index] =
-                        causal && key > query ? 0.0 :
-                        head_probabilities[index]
-                            * (head_grad_probabilities[index] - softmax_dot);
+                    size_t index = score_row + key;
+                    grad_scores[index] = causal && key > query ? 0.0 :
+                        probabilities[index] *
+                            (grad_probabilities[index] - softmax_dot);
                 }
             }
-
-            result_status = uray_matmul_ex(
-                sequence, sequence, depth,
-                head_grad_scores, head_keys, 0, 0, head_gradient
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
             for (size_t position = 0; position < sequence; ++position) {
-                size_t row = (batch * sequence + position) * features
-                    + head * depth;
                 for (size_t feature = 0; feature < depth; ++feature) {
-                    grad_projected[row + feature] =
-                        scale * head_gradient[position * depth + feature];
-                }
-            }
-
-            result_status = uray_matmul_ex(
-                sequence, sequence, depth,
-                head_grad_scores, head_queries, 1, 0, head_gradient
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
-            for (size_t position = 0; position < sequence; ++position) {
-                size_t row = input_count
-                    + (batch * sequence + position) * features
-                    + head * depth;
-                for (size_t feature = 0; feature < depth; ++feature) {
-                    grad_projected[row + feature] =
-                        scale * head_gradient[position * depth + feature];
+                    double query_gradient = 0.0;
+                    double key_gradient = 0.0;
+                    for (size_t other = 0; other < sequence; ++other) {
+                        query_gradient += grad_scores[attention_score_index(
+                            batch, head, position, other, heads, sequence
+                        )] * keys[attention_qkv_index(
+                            batch, head, other, feature,
+                            heads, sequence, depth
+                        )];
+                        key_gradient += grad_scores[attention_score_index(
+                            batch, head, other, position, heads, sequence
+                        )] * queries[attention_qkv_index(
+                            batch, head, other, feature,
+                            heads, sequence, depth
+                        )];
+                    }
+                    grad_projected[
+                        (batch * sequence + position) * features +
+                        head * depth + feature
+                    ] = scale * query_gradient;
+                    grad_projected[input_count +
+                        (batch * sequence + position) * features +
+                        head * depth + feature] = scale * key_gradient;
                 }
             }
         }
@@ -1639,62 +1568,29 @@ int uray_attention_backward(
         const double *projected_gradient =
             grad_projected + projection * input_count;
         for (size_t batch = 0; batch < batches; ++batch) {
-            size_t batch_offset = batch * sequence * features;
-            const double *batch_input = input + batch_offset;
-            const double *batch_gradient =
-                projected_gradient + batch_offset;
-
-            result_status = uray_matmul_ex(
-                features, sequence, features,
-                batch_input, batch_gradient, 1, 0, scratch_matrix
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
-            for (size_t index = 0; index < matrix_count; ++index) {
-                projection_weight_grads[projection][index] +=
-                    scratch_matrix[index];
-            }
-
-            result_status = uray_matmul_ex(
-                sequence, features, features,
-                batch_gradient, projection_weights[projection], 0, 1,
-                scratch_input + batch_offset
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
-            result_status = uray_reduce_sum_rows(
-                sequence, features, batch_gradient, bias_scratch
-            );
-            if (result_status) {
-                result_status += 2;
-                goto attention_backward_cleanup;
-            }
-            for (size_t index = 0; index < sequence * features; ++index) {
-                grad_input[batch_offset + index] +=
-                    scratch_input[batch_offset + index];
-            }
-            for (size_t feature = 0; feature < features; ++feature) {
-                projection_bias_grads[projection][feature] +=
-                    bias_scratch[feature];
+            for (size_t position = 0; position < sequence; ++position) {
+                size_t row = (batch * sequence + position) * features;
+                for (size_t out = 0; out < features; ++out) {
+                    double gradient = projected_gradient[row + out];
+                    projection_bias_grads[projection][out] += gradient;
+                    for (size_t in = 0; in < features; ++in) {
+                        projection_weight_grads[projection][in * features + out]
+                            += input[row + in] * gradient;
+                        grad_input[row + in] +=
+                            gradient * projection_weights[projection][
+                                in * features + out
+                            ];
+                    }
+                }
             }
         }
     }
 
-attention_backward_cleanup:
     free(grad_context);
     free(grad_probabilities);
     free(grad_scores);
     free(grad_projected);
-    free(head_context);
-    free(head_gradient);
-    free(scratch_matrix);
-    free(scratch_input);
-    free(bias_scratch);
-    return result_status;
+    return 0;
 }
 
 int uray_layer_norm_forward(
