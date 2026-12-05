@@ -105,7 +105,13 @@ finite scans inside its internal GEMMs, with checks at intermediate boundaries.
 Correctness passed, but 14 paired measurements produced 3.1943× (MAD 0.4033×),
 8.0% slower than baseline and with high spread; it was discarded.
 
-Next hypothesis: the remaining path needs a structural optimization, such as a
-fused native attention-backward kernel that reduces per-head GEMM packing and
-temporary copies. First profile its subphases with less measurement overhead;
-do not change precision, correctness tolerance, or benchmark boundaries.
+A Python cProfile diagnostic over 23 training steps recorded 1,620 calls to
+`_flat_numeric_array` (about 68 per step). The profiler distorts wall time, so
+this count is diagnostic only. Several hot native kernels already validate
+their buffers in C after the Python wrapper scans them.
+
+Next hypothesis: skip only the duplicate Python finite scan for internal
+`NativeTensorBuffer` inputs to C kernels that fully validate those inputs;
+retain checks for nested/user data and preserve non-finite error behavior.
+If the gain is below noise, prioritize a fused native attention-backward
+kernel.
