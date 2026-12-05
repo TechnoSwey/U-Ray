@@ -374,7 +374,11 @@ class GradTensor(Tensor):
         self._grad = value
 
     def __init__(self, data, requires_grad=False, parents=(), backward_fn=None):
-        super().__init__(data)
+        if get_native() is not None and not isinstance(data, NativeTensorBuffer):
+            shape = Tensor._shape_list(data)
+            self._data = NativeTensorBuffer.from_nested(data, shape)
+        else:
+            super().__init__(data)
         self.requires_grad = bool(requires_grad)
         self.grad = None
         self._parents = tuple(parents)

@@ -121,6 +121,39 @@ class NativeTensorBuffer:
                 "Число native значений не совпадает с формой тензора"
             )
 
+    @classmethod
+    def from_nested(cls, data, shape):
+        """Flatten nested input directly into native storage without a copy."""
+        shape = tuple(shape)
+        values = array.array("d")
+
+        def append(value, axis):
+            if axis == len(shape):
+                try:
+                    values.append(float(value))
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise RuntimeErrorUray(
+                        "Данные тензора должны быть числовыми"
+                    ) from error
+                return
+            if not isinstance(value, list) or len(value) != shape[axis]:
+                raise RuntimeErrorUray(
+                    "Строки тензора должны иметь одинаковую форму"
+                )
+            if axis == len(shape) - 1:
+                try:
+                    values.extend(value)
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise RuntimeErrorUray(
+                        "Данные тензора должны быть числовыми"
+                    ) from error
+                return
+            for child in value:
+                append(child, axis + 1)
+
+        append(data, 0)
+        return cls(values, shape)
+
     def reshape(self, shape):
         return NativeTensorBuffer(self.values, shape)
 
