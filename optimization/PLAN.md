@@ -189,7 +189,28 @@ A thread-local Adam bias-correction cache experiment could not load its
 temporary native library because the runtime lacked the emitted TLS ABI; the
 candidate was reverted, and the clean baseline passes the full suite.
 
-The dependency-free native path remains about 2.83× slower on this workload.
-Next decision: whether to add an optional optimized CPU BLAS backend while
-keeping the built-in C implementation as the fallback. No precision or
-benchmark changes are proposed.
+The user chose to keep the CPU path strictly in built-in C, without optional
+BLAS. A warmed C-API diagnostic attributed about 1.22 ms/step to direct
+`matmul_ex` calls, 1.19 ms to attention backward, 0.85 ms to
+softmax-cross-entropy forward, 0.71 ms to attention forward, and 0.63 ms to
+`matmul_bias`. These instrumented times are directional and vary with host
+load; they identify targets, not benchmark outcomes.
+
+Three additional C-only candidates passed correctness but were not retained:
+reciprocal Adam reduced its kernel divisions and measured 4.5% faster over 28
+pairs, below the 15% keep threshold; AVX2/AVX-512 ReLU measured 1.8% faster;
+and checked vector bias addition measured 0.8% slower. The AVX-512
+range-reduced exponential passed a dense accuracy/underflow check (maximum
+relative error 3.2e-13), and improved its isolated softmax call, but only
+improved the full paired ratio by 1.0% over 28 pairs; it was also discarded.
+
+A warmed C-API shape profile found that transposed-left
+`matmul_ex(256,256,64)` accounts for about 1.12 ms per step across two calls;
+`matmul_bias(256,64,256, transpose_right=1)` accounts for about 0.41 ms across
+two calls. This is diagnostic-only and host-sensitive, but it prioritizes the
+transpose/packing path for the next experiment.
+
+Continue profiling and optimizing the pure-C transpose/packing path. The
+2.8303× lower-noise control remains the reference until a fresh, stable
+baseline series is available. No precision, dependencies, or benchmark
+settings were changed.
