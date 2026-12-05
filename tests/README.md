@@ -35,6 +35,7 @@ ml_xor.ur ML: XOR (accuracy = 1.0)
 ml_spirals.ur ML: спирали (accuracy > 0.9)
 ml_multiclass.ur ML: 3 класса, softmax
 autograd_graph.ur Reverse-mode autodiff и обучение последовательной MLP
+cross_entropy_indices.ur Разреженные метки классов для softmax cross-entropy
 autograd_conv.ur Conv2D, max-pooling и общий backward
 autograd_trainer.ur Универсальный trainer, evaluate и predict
 autograd_cnn_trainer.ur Обучение сверточной модели на пакетах

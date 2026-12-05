@@ -257,6 +257,13 @@ class ModuleRegistry:
                 raise R("nn.cross_entropy ожидает logits и labels")
             return _grad_operand("cross_entropy", args[0]).cross_entropy(args[1])
 
+        def grad_cross_entropy_indices(args):
+            if len(args) != 2:
+                raise R("nn.cross_entropy_indices ожидает logits и class indices")
+            return _grad_operand(
+                "cross_entropy_indices", args[0]
+            ).cross_entropy_indices(args[1])
+
         def grad_binary_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.binary_cross_entropy ожидает logits и labels")
@@ -3286,6 +3293,9 @@ class ModuleRegistry:
             "reduce_sum": Builtin("reduce_sum", grad_sum),
             "mean": Builtin("mean", grad_mean),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
+            "cross_entropy_indices": Builtin(
+                "cross_entropy_indices", grad_cross_entropy_indices
+            ),
             "binary_cross_entropy": Builtin("binary_cross_entropy", grad_binary_cross_entropy),
             "backward": Builtin("backward", grad_backward),
             "grad": Builtin("grad", grad_value),

@@ -340,6 +340,23 @@ class AutogradTests(unittest.TestCase):
                 with self.assertRaises(RuntimeErrorUray):
                     logits.cross_entropy_indices(labels)
 
+    def test_nn_cross_entropy_indices_builtin_backpropagates(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        logits = GradTensor(
+            [[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]],
+            requires_grad=True,
+        )
+        loss = self.nn.members["cross_entropy_indices"].fn(
+            [logits, [0, 2]]
+        )
+        loss.backward()
+        self.assertTrue(math.isfinite(loss.item()))
+        for row in logits.grad:
+            self.assertAlmostEqual(sum(row), 0.0, places=12)
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

@@ -42,20 +42,23 @@ workload changes.
 
 ## Current baseline for the 1.00× target
 
-Fresh control on the current runtime baseline `f8b985a`, with two runs of
-seven paired measurements each:
+The current benchmark uses integer class labels for both U-Ray and PyTorch.
+U-Ray's `cross_entropy_indices` path avoids expanding them into one-hot rows.
+Across two candidate runs (14 paired measurements):
 
-- U-Ray: median **0.013260 s**, MAD **0.000536 s**.
-- PyTorch: median **0.004416 s**, MAD **0.000072 s**.
-- Paired ratio: median **2.9931×**, MAD **0.1140×** (3.8% relative MAD).
-- Correctness passed: logits max abs 4.29e-6; input/parameter gradients max
-  abs 1.12e-7.
-- Keep threshold remains **15.0%** (twice relative MAD is 7.6%). Compare
-  medians over all 14 pairs, not a single run.
+- U-Ray: median **0.010611 s**, MAD **0.000580 s**.
+- PyTorch: median **0.004811 s**, MAD **0.000147 s**.
+- Paired ratio: median **2.2209×**, MAD **0.1270×**.
+- Compared with the prior dense-label U-Ray path, U-Ray wall time fell **23.6%**
+  and paired ratio improved **24.4%**; logits and gradients stayed within the
+  fixed tolerances.
+- The target remains **1.00×**; use this sparse-label result as the reference
+  for the next iteration. Keep threshold remains **15.0%**.
 
-Reports: `.benchmarks/ratio-1-avx2large-control-a.json` and
-`.benchmarks/ratio-1-avx2large-control-b.json`. Earlier controls remain
-historical; use this fresh same-runner baseline for the next candidate.
+Reports: `.benchmarks/ratio-1-sparsece-candidate-a.json` and
+`.benchmarks/ratio-1-sparsece-candidate-b.json`; previous dense-label controls
+are `.benchmarks/ratio-1-sparsece-control-a.json` and
+`.benchmarks/ratio-1-sparsece-control-b.json`.
 
 ## Previous target result
 
@@ -236,7 +239,13 @@ slower PyTorch samples. Both runtime candidates were discarded. A regression
 test for transposed-left, transposed-right and combined transpose with
 non-multiple dimensions remains.
 
-Next, investigate reusable pure-C packed-matrix scratch for repeated attention
-GEMMs, rather than another standalone transpose or row-loop kernel. Compare
-against the fresh 2.9931× control and keep only changes that lower U-Ray wall
-time. No precision, dependencies, or benchmark settings were changed.
+Reusable attention GEMM pack scratch did not improve end-to-end time. Replacing
+`calloc` with `malloc` for fully overwritten attention temporaries passed the
+full suite with `MALLOC_PERTURB_=165`, but over 28 pairs the ratio changed only
+2.4% and U-Ray time 1.9%, both within noise; it was discarded.
+
+Adding sparse-label `cross_entropy_indices` is the first candidate this cycle
+that cleared the 15% keep threshold. It passed native/Python parity tests,
+invalid-label tests and a direct `.ur` CLI run. Next, profile the remaining
+training-step phases with the sparse-label path as the fixed reference. No
+third-party dependencies or precision changes were introduced.
