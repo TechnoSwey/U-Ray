@@ -475,7 +475,7 @@ class NativeBackend:
         self.library.uray_matmul.restype = None
         self.library.uray_matmul_bias.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T,
-            _VOID_P, _VOID_P, _VOID_P, ctypes.c_int, _VOID_P,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_matmul_bias.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
@@ -838,13 +838,8 @@ class NativeBackend:
         self.library.uray_matmul(m, k, n, ap, bp, cp)
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
-    def matmul_bias(
-        self, left, right, bias, validated=False, activation=None,
-        return_context=False,
-    ):
+    def matmul_bias(self, left, right, bias, validated=False):
         """Compute a dense linear layer in one native call."""
-        if activation not in (None, "relu"):
-            raise RuntimeErrorUray("linear activation must be None or 'relu'")
         if validated:
             left_rows = left
             right_rows = right
@@ -873,16 +868,13 @@ class NativeBackend:
         bias_pointer, bias_ref = _array_pointer(bias_values, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
         status = self.library.uray_matmul_bias(
-            m, k, n, ap, bp, bias_pointer, int(activation == "relu"), cp
+            m, k, n, ap, bp, bias_pointer, cp
         )
         if status:
             raise RuntimeErrorUray(
                 f"Нативный linear завершился с кодом ошибки {status}"
             )
-        output = [list(c[row * n:(row + 1) * n]) for row in range(m)]
-        if return_context:
-            return output, {"shape": [m, n], "input": c}
-        return output
+        return [list(c[row * n:(row + 1) * n]) for row in range(m)]
 
     def multihead_attention_forward(
         self, input_data, weights, biases, heads, causal

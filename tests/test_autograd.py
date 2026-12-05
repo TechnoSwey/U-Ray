@@ -133,53 +133,6 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=10)
 
-    def test_native_linear_fuses_relu_forward_and_backward(self):
-        input_values = [
-            [[0.2, -0.4], [0.7, 0.3]],
-            [[-0.1, 0.8], [0.5, -0.2]],
-        ]
-        weight_values = [[1.0, 0.0], [0.0, 1.0], [-1.0, 1.0]]
-        bias_values = [-0.5, 0.1, -0.3]
-
-        set_backend("python")
-        expected_input = GradTensor(input_values, requires_grad=True)
-        expected_weight = GradTensor(weight_values, requires_grad=True)
-        expected_bias = GradTensor(bias_values, requires_grad=True)
-        expected_output = (
-            expected_input.reshape([4, 2])
-            .matmul(expected_weight.transpose())
-            .add(expected_bias)
-            .relu()
-            .reshape([2, 2, 3])
-        )
-        expected_output.sum_all().backward()
-
-        try:
-            set_backend("native")
-        except RuntimeErrorUray as error:
-            self.skipTest(str(error))
-        actual_input = GradTensor(input_values, requires_grad=True)
-        actual_weight = GradTensor(weight_values, requires_grad=True)
-        actual_bias = GradTensor(bias_values, requires_grad=True)
-        actual_output = actual_input.linear(
-            actual_weight, actual_bias, activation="relu"
-        )
-        actual_output.sum_all().backward()
-
-        self.assertTrue(
-            any(value == 0.0 for value in _flatten_nested(actual_output.data))
-        )
-        for actual, expected in (
-            (actual_output.data, expected_output.data),
-            (actual_input.grad, expected_input.grad),
-            (actual_weight.grad, expected_weight.grad),
-            (actual_bias.grad, expected_bias.grad),
-        ):
-            for actual_value, expected_value in zip(
-                _flatten_nested(actual), _flatten_nested(expected)
-            ):
-                self.assertAlmostEqual(actual_value, expected_value, places=10)
-
     def test_cross_entropy_logits_gradient(self):
         logits = GradTensor([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], True)
         target = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]

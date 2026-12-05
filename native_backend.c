@@ -312,12 +312,11 @@ int uray_all_finite(size_t count, const double *values);
 
 int uray_matmul_bias(
     size_t m, size_t k, size_t n,
-    const double *a, const double *b, const double *bias,
-    int apply_relu, double *c
+    const double *a, const double *b, const double *bias, double *c
 ) {
     if (
         m == 0 || k == 0 || n == 0 || a == NULL || b == NULL ||
-        bias == NULL || c == NULL || (apply_relu != 0 && apply_relu != 1)
+        bias == NULL || c == NULL
     ) return 1;
     if (
         !uray_all_finite(m * k, a) || !uray_all_finite(k * n, b) ||
@@ -326,10 +325,8 @@ int uray_matmul_bias(
     uray_matmul(m, k, n, a, b, c);
     for (size_t row = 0; row < m; ++row) {
         for (size_t column = 0; column < n; ++column) {
-            size_t index = row * n + column;
-            c[index] += bias[column];
-            if (!isfinite(c[index])) return 2;
-            if (apply_relu && c[index] < 0.0) c[index] = 0.0;
+            c[row * n + column] += bias[column];
+            if (!isfinite(c[row * n + column])) return 2;
         }
     }
     return 0;
