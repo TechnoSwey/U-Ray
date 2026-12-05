@@ -38,19 +38,20 @@ Measured at harness revision `b9aed63` with seven measured paired runs:
 The earlier pre-pairing ratio of 50.1138× is historical and is not used for
 experiment decisions. Keep the noise-aware threshold at
 **max(15%, twice the relative MAD of the last kept paired-ratio samples)**.
-For the current best, MAD is 1.129× on 33.245× (3.4% relative), so the current
+For the current best, MAD is 1.169× on 24.571× (4.8% relative), so the current
 minimum keep threshold is 15.0%. Re-measure the baseline if the runner,
 hardware, runtime, thread count or workload changes.
 
 ## Best retained result
 
-Commit `147fea9` combines a native fused affine layer with the previously
-measured autograd and cross-entropy changes. Across two runs (14 paired
-measurements), the paired ratio is **33.245×**, MAD **1.129×**; median step
-times are U-Ray **0.149256 s** and PyTorch **0.004524 s**. The benchmark's
+Commit `1ea48c7` preserves native operation results in contiguous buffers and
+uses a native same-shape addition for residual paths, alongside the retained
+fused affine, autograd and cross-entropy changes. Across two runs (14 paired
+measurements), the paired ratio is **24.571×**, MAD **1.169×**; median step
+times are U-Ray **0.115509 s** and PyTorch **0.004814 s**. The benchmark's
 logits, loss, input gradients and parameter gradients pass its fixed tolerance.
-This is a **25.7% improvement** over the original baseline and clears the
-24.0% keep threshold. The target of 3.25× is not yet met.
+This is a **26.1% improvement** over the prior kept result and **45.1%** over
+the original baseline. The target of 3.25× is not yet met.
 
 ## Experiment rules and guardrails
 
