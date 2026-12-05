@@ -119,6 +119,11 @@ and 4 output projections can be combined across batch; the 32 per-head
 attention products remain unchanged. The helper `attention_qkv_index` is
 already inlined in the normal optimized object.
 
-Next hypothesis: combine batch rows for the Q/K/V and output projections in
-attention forward, reducing those 16 separate matrix calls to 4 without
-changing precision or attention semantics.
+Combining batch rows for the Q/K/V and output projections passed correctness,
+but produced 3.0771× (MAD 0.4268×), only 0.5% slower than the 3.0627× control;
+the effect was indistinguishable from noise, so it was discarded.
+
+Next hypothesis: pack Q, K and V weights into one wide projection GEMM, then
+split the three outputs into the existing head layout. Preserve double
+precision and attention semantics; keep only if the paired ratio clears the
+noise-aware threshold.
