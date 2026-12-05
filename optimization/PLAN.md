@@ -96,7 +96,11 @@ match PyTorch's dtype. Correctness passed, but 14 paired measurements produced
 3.2881× (MAD 0.2368×), 11.1% slower than the 2.9587× baseline. It was
 discarded; conversion and allocation overhead erased the kernel gain.
 
-Next hypothesis: combine attention-backward matrix gradients across batch
-instead of packing and multiplying each batch separately. This retains double
-precision and should reduce repeated packing and native calls. Keep only if
-correctness passes and the paired ratio beats the noise-aware threshold.
+The second experiment combined attention-backward matrix gradients across
+batch. Correctness passed, but 14 paired measurements produced 3.0645× (MAD
+0.2834×), 3.6% slower than baseline; it was discarded.
+
+Next hypothesis: validate attention inputs once at the C-kernel boundary, then
+avoid rescanning the same finite arrays inside every internal GEMM. Preserve
+the public GEMM validation path and retain the optimization only if correctness
+passes and the paired ratio beats the noise-aware threshold.
