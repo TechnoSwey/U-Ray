@@ -2178,13 +2178,8 @@ class GradTensor(Tensor):
             state["step"] = state.get("step", 0) + 1
             if "first" not in state:
                 shape = self.shape()
-                moment_size = math.prod(shape)
-                state["first"] = NativeTensorBuffer(
-                    [0.0] * moment_size, shape
-                )
-                state["second"] = NativeTensorBuffer(
-                    [0.0] * moment_size, shape
-                )
+                state["first"] = NativeTensorBuffer.zeros(shape)
+                state["second"] = NativeTensorBuffer.zeros(shape)
             (
                 self._data,
                 state["first"],

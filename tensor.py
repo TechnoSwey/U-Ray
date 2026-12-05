@@ -154,6 +154,13 @@ class NativeTensorBuffer:
         append(data, 0)
         return cls(values, shape)
 
+    @classmethod
+    def zeros(cls, shape):
+        """Allocate a zero-filled native buffer without an intermediate list."""
+        shape = tuple(shape)
+        values = array.array("d", [0.0]) * math.prod(shape)
+        return cls(values, shape)
+
     def reshape(self, shape):
         return NativeTensorBuffer(self.values, shape)
 

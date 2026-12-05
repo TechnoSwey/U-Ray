@@ -37,6 +37,11 @@ class TensorBackendTests(unittest.TestCase):
         self.assertIs(reshaped.values, buffer.values)
         self.assertEqual(reshaped.to_nested(), [1.0, 2.0, 3.0, 4.0])
 
+    def test_native_buffer_zeros_allocates_contiguous_shape(self):
+        buffer = NativeTensorBuffer.zeros([2, 3])
+        self.assertEqual(buffer.shape, (2, 3))
+        self.assertEqual(buffer.values.tolist(), [0.0] * 6)
+
     def test_native_add_preserves_contiguous_buffer(self):
         set_backend("native")
         result = get_native().add(

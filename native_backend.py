@@ -643,16 +643,17 @@ class NativeBackend:
             raise RuntimeErrorUray("Adam: формы параметров и состояний не совпадают")
         if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
             raise RuntimeErrorUray("Adam: step должен быть положительным целым")
-        parameter_values = self._flat_numeric_array(
-            parameters, "Adam parameters"
-        )
-        gradient_values = self._flat_numeric_array(gradient, "Adam gradient")
-        first_values = self._flat_numeric_array(
-            first_moment, "Adam first moment"
-        )
-        second_values = self._flat_numeric_array(
-            second_moment, "Adam second moment"
-        )
+        # The C kernel validates every buffer before mutating any of them, so
+        # avoid scanning native arrays a second time in this Python wrapper.
+        def native_values(data, name):
+            if isinstance(data, NativeTensorBuffer):
+                return data.values
+            return self._flat_numeric_array(data, name)
+
+        parameter_values = native_values(parameters, "Adam parameters")
+        gradient_values = native_values(gradient, "Adam gradient")
+        first_values = native_values(first_moment, "Adam first moment")
+        second_values = native_values(second_moment, "Adam second moment")
         count = math.prod(shape)
         if any(
             len(values) != count
