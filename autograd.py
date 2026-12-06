@@ -572,6 +572,96 @@ class GradTensor(Tensor):
     def matmul(self, other):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()
+        native = get_native()
+        if (
+            native is not None
+            and len(left_shape) in (1, 2)
+            and len(right_shape) in (1, 2)
+            and not (len(left_shape) == len(right_shape) == 1)
+        ):
+            if left_shape[-1] != right_shape[0]:
+                raise RuntimeErrorUray(
+                    f"Несовместимые размерности для matmul: "
+                    f"{left_shape} и {right_shape}"
+                )
+            left_vector = len(left_shape) == 1
+            right_vector = len(right_shape) == 1
+            if left_vector:
+                output_shape = [right_shape[1]]
+            elif right_vector:
+                output_shape = [left_shape[0]]
+            else:
+                output_shape = [left_shape[0], right_shape[1]]
+
+            def as_native_buffer(value, shape):
+                if isinstance(value, NativeTensorBuffer):
+                    return value
+                return NativeTensorBuffer.from_nested(value, shape)
+
+            left_buffer = as_native_buffer(self._data, left_shape)
+            right_buffer = as_native_buffer(other._data, right_shape)
+            result = native.matmul(
+                left_buffer,
+                right_buffer,
+                validated=True,
+                as_buffer=True,
+                output_shape=output_shape,
+            )
+
+            def backward(grad):
+                grad_buffer = as_native_buffer(grad, output_shape)
+                if left_vector:
+                    grad_left = native.matmul(
+                        right_buffer,
+                        grad_buffer,
+                        validated=True,
+                        as_buffer=True,
+                        output_shape=left_shape,
+                    )
+                    grad_right = native.matmul(
+                        left_buffer.reshape([left_shape[0], 1]),
+                        grad_buffer.reshape([1, right_shape[1]]),
+                        validated=True,
+                        as_buffer=True,
+                        output_shape=right_shape,
+                    )
+                elif right_vector:
+                    grad_left = native.matmul(
+                        grad_buffer.reshape([left_shape[0], 1]),
+                        right_buffer.reshape([1, right_shape[0]]),
+                        validated=True,
+                        as_buffer=True,
+                        output_shape=left_shape,
+                    )
+                    grad_right = native.matmul(
+                        left_buffer,
+                        grad_buffer,
+                        validated=True,
+                        transposed_left=True,
+                        as_buffer=True,
+                        output_shape=right_shape,
+                    )
+                else:
+                    grad_left = native.matmul(
+                        grad_buffer,
+                        right_buffer,
+                        validated=True,
+                        transposed_right=True,
+                        as_buffer=True,
+                        output_shape=left_shape,
+                    )
+                    grad_right = native.matmul(
+                        left_buffer,
+                        grad_buffer,
+                        validated=True,
+                        transposed_left=True,
+                        as_buffer=True,
+                        output_shape=right_shape,
+                    )
+                return grad_left, grad_right
+
+            return self._result_owned(result, (self, other), backward)
+
         result = _matmul(self.data, other.data)
 
         def backward(grad):

@@ -320,3 +320,23 @@ The FP32 and fused-attention prototypes remain local, uncommitted, and off by
 default; neither is exposed as a CLI backend. Next, re-profile the accepted
 native-buffer path and target the remaining Python-to-C data movement without
 changing the benchmark workload or numeric precision.
+
+## Kept: native-buffer autograd matmul
+
+Generic `GradTensor.matmul` also materialized both operands through `.data`,
+then returned through nested Python lists even when the native backend was
+active. The native path now keeps matrix and mixed vector/matrix operands in
+contiguous buffers for both forward and backward. The Python/NumPy path and
+vector-dot fallback are unchanged. Tests cover matrix×matrix, matrix×vector,
+and vector×matrix outputs, gradients, and buffer preservation.
+
+For a 64×128 @ 128×256 matmul followed by sum/backward, the matched 21-sample
+median fell from 8.642 ms to 3.607 ms (58.3% faster). On the fixed GPT workload,
+the same-session comparison moved from 9.797 ms / 2.164× to 9.453 ms / 2.051×;
+logits and gradients remained within benchmark tolerance. Absolute ratios vary
+with this single-core host, so the earlier 2.020× matched result remains the
+best recorded reference rather than treating this run's ratio as a new global
+best. The 1.00× target remains unmet.
+
+Next, profile the remaining GPT step, especially optimizer wrappers and
+attention backward, and keep numeric precision and benchmark inputs fixed.

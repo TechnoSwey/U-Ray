@@ -133,6 +133,56 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=10)
 
+    def test_native_autograd_matmul_preserves_buffers_and_gradients(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        left = GradTensor(
+            [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], requires_grad=True
+        )
+        right = GradTensor(
+            [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], requires_grad=True
+        )
+        output = left.matmul(right)
+
+        self.assertIsInstance(left._data, NativeTensorBuffer)
+        self.assertIsInstance(right._data, NativeTensorBuffer)
+        self.assertIsInstance(output._data, NativeTensorBuffer)
+        self.assertEqual(output.data, [[22.0, 28.0], [49.0, 64.0]])
+
+        output.sum_all().backward()
+
+        self.assertEqual(left.grad, [[3.0, 7.0, 11.0], [3.0, 7.0, 11.0]])
+        self.assertEqual(right.grad, [[5.0, 5.0], [7.0, 7.0], [9.0, 9.0]])
+        self.assertIsInstance(left._data, NativeTensorBuffer)
+        self.assertIsInstance(right._data, NativeTensorBuffer)
+
+    def test_native_autograd_matmul_vector_matrix_gradients(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        matrix = GradTensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+        vector = GradTensor([5.0, 6.0], requires_grad=True)
+        matrix_vector = matrix.matmul(vector)
+        self.assertEqual(matrix_vector.data, [17.0, 39.0])
+        matrix_vector.sum_all().backward()
+        self.assertEqual(matrix.grad, [[5.0, 6.0], [5.0, 6.0]])
+        self.assertEqual(vector.grad, [4.0, 6.0])
+        self.assertIsInstance(matrix._data, NativeTensorBuffer)
+        self.assertIsInstance(vector._data, NativeTensorBuffer)
+
+        vector = GradTensor([5.0, 6.0], requires_grad=True)
+        matrix = GradTensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+        vector_matrix = vector.matmul(matrix)
+        self.assertEqual(vector_matrix.data, [23.0, 34.0])
+        vector_matrix.sum_all().backward()
+        self.assertEqual(vector.grad, [3.0, 7.0])
+        self.assertEqual(matrix.grad, [[5.0, 5.0], [6.0, 6.0]])
+
     def test_native_matmul_transposes_handle_partial_dimensions(self):
         from native_backend import load_native
 
