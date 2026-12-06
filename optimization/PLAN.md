@@ -445,3 +445,20 @@ benchmark's logits and gradient tolerances, but was slower on the GPT workload.
 Across 30 samples per mode, U-Ray median time increased from 7.371 ms to
 8.307 ms and the paired ratio worsened from 1.727× to 1.863×. The prototype was
 removed; this shape does not benefit from the extra packing and wider output.
+
+## Profiling: segment the measured GPT step
+
+With parameter resets excluded (as they are in the benchmark's timed region),
+30 phase-timed steps measured medians of 3.143 ms forward, 3.947 ms backward,
+and 0.540 ms Adam. A backward-only profile highlighted the attention backward
+wrapper, native matmul calls, and Python finite checks; profiler time is
+distorted and is used only to choose candidates, not as a speed claim.
+
+## Rejected: skip duplicate Python finite scans before C kernels
+
+The C kernels still validate every input, so the prototype skipped only the
+Python-side pre-scan for native buffers before add, row reduction, matmul, and
+linear. Non-finite tests still raised correctly. A 30-sample run appeared
+faster, but the 50-sample confirmation reversed: U-Ray median was 7.593 ms
+versus 7.302 ms and the paired ratio 1.885× versus 1.871×. The change was
+removed; there is no reliable speedup.
