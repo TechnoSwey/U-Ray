@@ -281,9 +281,10 @@ These temporary candidates were tested and reverted because none cleared the
 - Combining linear backward into one C call produced effectively identical
   same-process ratios (2.2615× control, 2.2600× fused; 32 samples each).
 
-No runtime code from the five earlier attempts was retained. Current-run
-controls varied from 2.26× to 2.39×, so the prior 2.2209× reference remains the
-last accepted baseline.
+No runtime code from the five earlier small-kernel attempts was retained.
+Their current-run controls varied from 2.26× to 2.39×; the 2.2209× reference
+was the last accepted checkpoint before the newer no-materialization change
+below, which now measures 2.020× in matched runs.
 
 A local, uncommitted FP32-GEMM prototype now converts double buffers for each
 call and can be toggled internally; it is not a CLI backend and does not change
