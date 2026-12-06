@@ -294,7 +294,28 @@ Correctness stayed within the existing tolerance (largest observed logits
 error 5.72e-6; gradient error 1.19e-7), but the timing result does not justify
 exposing or committing this conversion-based path.
 
-Next, test a structural change that avoids per-call conversion and allocation,
-or fuse the attention data path while preserving double precision. Keep the
-current default unchanged until a candidate clears the noise-aware speed
-threshold and the full correctness suite.
+An internal fused causal-attention forward path also passed correctness, but
+did not produce a stable full-step win: a 21-sample run showed a 5.4% nominal
+gain on the 64-feature block, while a repeated run on the same block showed
+0.4%; the 128-feature block showed about 1%. It remains off by default and is
+not a kept optimization.
+
+## Kept: avoid materializing native attention input
+
+Profiling found that `GradTensor.multihead_attention` read `self.data` before
+checking for the native backend. That eagerly converted a contiguous native
+buffer to nested Python lists, even though the native branch passed the raw
+buffer instead. Moving the read below the native early return preserves the
+Python/NumPy fallback and avoids this conversion for native execution.
+
+Matched 21-sample groups passed the benchmark's logits/gradient checks and
+reduced U-Ray median time from 10.262 ms to 9.154 ms (ratio 2.261× to 2.020×)
+on the 64-feature workload. On the 128-feature workload, time fell from
+16.950 ms to 15.458 ms (ratio 2.768× to 2.584×). This simple behavior-preserving
+change is kept because the improvement repeated across both workload sizes and
+exceeded their timing spread. The 1.00× goal remains unmet.
+
+The FP32 and fused-attention prototypes remain local, uncommitted, and off by
+default; neither is exposed as a CLI backend. Next, re-profile the accepted
+native-buffer path and target the remaining Python-to-C data movement without
+changing the benchmark workload or numeric precision.

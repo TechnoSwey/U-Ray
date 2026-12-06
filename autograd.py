@@ -1883,7 +1883,6 @@ class GradTensor(Tensor):
         biases = [as_grad_tensor(value) for value in biases]
         original_shape = self.shape()
         squeeze_batch = len(original_shape) == 2
-        x_data = [self.data] if squeeze_batch else self.data
         batch_count, sequence, features = (
             [1] + original_shape if squeeze_batch else original_shape
         )
@@ -1918,6 +1917,7 @@ class GradTensor(Tensor):
 
             return self._result_owned(output_data, parents, backward)
 
+        x_data = [self.data] if squeeze_batch else self.data
         np = get_numpy()
 
         if np is not None:
