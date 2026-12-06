@@ -472,3 +472,15 @@ the four projection weights once per backward call preserved correctness but
 regressed in a 50-sample comparison: U-Ray median was 7.857 ms versus 7.168 ms
 and the paired ratio was 1.865× versus 1.727×. The extra copy/allocation path
 was removed.
+
+## Kept: AVX-512 per-head attention GEMM
+
+An 8-row by 8-column AVX-512 FMA kernel now handles the three per-head GEMMs
+whose output width is the head dimension. It reads transposed left operands
+directly instead of allocating a packed copy. The path is enabled for supported
+AVX-512 shapes; other shapes and CPUs retain the general kernel.
+
+In a 50-sample GPT A/B, U-Ray median time fell from 7.588 ms to 7.028 ms
+(7.4%), and the paired ratio improved from 1.872× to 1.799× (3.9%). Logits and
+gradients stayed within tolerance. The fast suite passed 137 tests (one skipped)
+and all 47 CLI checks.
