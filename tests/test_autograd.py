@@ -9,7 +9,7 @@ from autograd import GradTensor
 from errors import RuntimeErrorUray
 from modules import ModuleRegistry
 from mnist import MNISTView, _MNISTStorage
-from tensor import NativeTensorBuffer, get_numpy, set_backend
+from tensor import NativeTensorBuffer, get_native, get_numpy, set_backend
 
 
 def _flatten_nested(value):
@@ -248,12 +248,17 @@ class AutogradTests(unittest.TestCase):
             [[0.25, -0.3], [-0.15, 0.05]],
         ]
         results = []
-        for backend in ("python", "native"):
+        for backend, scaled in (
+            ("python", False),
+            ("native", False),
+            ("native", True),
+        ):
             if backend == "native":
                 try:
                     set_backend(backend)
                 except RuntimeErrorUray as error:
                     self.skipTest(str(error))
+                get_native().use_scaled_adam = scaled
             else:
                 set_backend(backend)
             parameter = GradTensor(initial, requires_grad=True)
@@ -277,11 +282,15 @@ class AutogradTests(unittest.TestCase):
                 state_values("second"),
             ))
 
-        for actual, expected in zip(results[1], results[0]):
-            for actual_value, expected_value in zip(
-                _flatten_nested(actual), _flatten_nested(expected)
-            ):
-                self.assertAlmostEqual(actual_value, expected_value, places=12)
+        get_native().use_scaled_adam = False
+        for result in results[1:]:
+            for actual, expected in zip(result, results[0]):
+                for actual_value, expected_value in zip(
+                    _flatten_nested(actual), _flatten_nested(expected)
+                ):
+                    self.assertAlmostEqual(
+                        actual_value, expected_value, places=12
+                    )
 
     def test_native_gradtensor_keeps_public_data_mutable(self):
         try:

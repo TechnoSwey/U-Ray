@@ -482,6 +482,7 @@ class NativeMLPTrainer:
 class NativeBackend:
     def __init__(self, library):
         self.library = library
+        self.use_scaled_adam = True
         self.library.uray_matmul.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
@@ -509,6 +510,12 @@ class NativeBackend:
             ctypes.c_double, ctypes.c_double, ctypes.c_double,
             ctypes.c_double, _SIZE_T,
         ]
+        self.library.uray_adam_update_scaled.argtypes = [
+            _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+            ctypes.c_double, ctypes.c_double, ctypes.c_double,
+            ctypes.c_double, _SIZE_T,
+        ]
+        self.library.uray_adam_update_scaled.restype = ctypes.c_int
         self.library.uray_adam_update.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
         self.library.uray_all_finite.restype = ctypes.c_int
@@ -695,7 +702,12 @@ class NativeBackend:
             second_pointer, second_ref = _array_pointer(
                 second_values, ctypes.c_double
             )
-            status = self.library.uray_adam_update(
+            adam_function = (
+                self.library.uray_adam_update_scaled
+                if self.use_scaled_adam
+                else self.library.uray_adam_update
+            )
+            status = adam_function(
                 count,
                 parameter_pointer,
                 gradient_pointer,

@@ -381,3 +381,19 @@ recorded fixed-workload ratio so far, but it remains above the 1.00× goal.
 These candidates were discarded; finite checks and the packed transpose path
 remain unchanged. Next, profile linear backward and optimizer costs again from
 the 1.641× reference, keeping the GPT workload and double precision fixed.
+
+## Kept: fold Adam bias correction into scalar coefficients
+
+The native Adam loop previously divided every element by both bias-correction
+factors, then divided again for the update. The scaled kernel computes
+`lr * sqrt(correction2) / correction1` and `epsilon * sqrt(correction2)` once
+per tensor, preserving Adam's bias-corrected denominator while removing the
+two per-element correction divisions. The prior kernel remains available as a
+reference path.
+
+In a matched 21-sample GPT A/B, the standard kernel measured 7.725 ms and
+2.072×; the scaled kernel measured 6.919 ms and 1.822× (10.4% lower U-Ray
+median). Logits/gradients stayed within benchmark tolerance. Across 100 Adam
+updates, parameter and moment differences stayed below 9e-16, and the fast
+suite passed. The paired ratio still exceeds the 1.00× target; next, focus on
+the remaining `linear.backward` calls.

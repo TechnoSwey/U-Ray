@@ -680,6 +680,142 @@ int uray_adam_update(
     );
 }
 
+static int adam_update_range_scaled(
+    size_t start, size_t end, double *parameters, const double *gradient,
+    double *first_moment, double *second_moment,
+    double beta1, double beta2, double scale, double scaled_epsilon
+) {
+    /* Bias correction is folded into scale and epsilon before the loop. */
+    for (size_t index = start; index < end; ++index) {
+        double grad = gradient[index];
+        double first = beta1 * first_moment[index] + (1.0 - beta1) * grad;
+        double second = beta2 * second_moment[index]
+            + (1.0 - beta2) * grad * grad;
+        double parameter = parameters[index]
+            - scale * first / (sqrt(second) + scaled_epsilon);
+        if (
+            !isfinite(first) || !isfinite(second) ||
+            !isfinite(parameter)
+        ) return 2;
+        first_moment[index] = first;
+        second_moment[index] = second;
+        parameters[index] = parameter;
+    }
+    return 0;
+}
+
+#if URAY_X86_GNU
+__attribute__((target("avx512f")))
+static int uray_adam_update_avx512_scaled(
+    size_t count, double *parameters, const double *gradient,
+    double *first_moment, double *second_moment,
+    double beta1, double beta2, double scale, double scaled_epsilon
+) {
+    const __m512d beta1_vector = _mm512_set1_pd(beta1);
+    const __m512d beta2_vector = _mm512_set1_pd(beta2);
+    const __m512d one_minus_beta1 = _mm512_set1_pd(1.0 - beta1);
+    const __m512d one_minus_beta2 = _mm512_set1_pd(1.0 - beta2);
+    const __m512d scale_vector = _mm512_set1_pd(scale);
+    const __m512d epsilon_vector = _mm512_set1_pd(scaled_epsilon);
+    const __m512d minimum = _mm512_set1_pd(-DBL_MAX);
+    const __m512d maximum = _mm512_set1_pd(DBL_MAX);
+    size_t index = 0;
+    for (; index + 8 <= count; index += 8) {
+        __m512d grad = _mm512_loadu_pd(gradient + index);
+        __m512d first = _mm512_add_pd(
+            _mm512_mul_pd(
+                beta1_vector, _mm512_loadu_pd(first_moment + index)
+            ),
+            _mm512_mul_pd(one_minus_beta1, grad)
+        );
+        __m512d second = _mm512_add_pd(
+            _mm512_mul_pd(
+                beta2_vector, _mm512_loadu_pd(second_moment + index)
+            ),
+            _mm512_mul_pd(
+                one_minus_beta2, _mm512_mul_pd(grad, grad)
+            )
+        );
+        __m512d denominator = _mm512_add_pd(
+            _mm512_sqrt_pd(second), epsilon_vector
+        );
+        __m512d parameter = _mm512_sub_pd(
+            _mm512_loadu_pd(parameters + index),
+            _mm512_div_pd(
+                _mm512_mul_pd(scale_vector, first), denominator
+            )
+        );
+        __mmask8 finite =
+            _mm512_cmp_pd_mask(first, minimum, _CMP_GE_OQ) &
+            _mm512_cmp_pd_mask(first, maximum, _CMP_LE_OQ) &
+            _mm512_cmp_pd_mask(second, minimum, _CMP_GE_OQ) &
+            _mm512_cmp_pd_mask(second, maximum, _CMP_LE_OQ) &
+            _mm512_cmp_pd_mask(parameter, minimum, _CMP_GE_OQ) &
+            _mm512_cmp_pd_mask(parameter, maximum, _CMP_LE_OQ);
+        if (finite != 0xFF) return 2;
+        _mm512_storeu_pd(first_moment + index, first);
+        _mm512_storeu_pd(second_moment + index, second);
+        _mm512_storeu_pd(parameters + index, parameter);
+    }
+    return adam_update_range_scaled(
+        index, count, parameters, gradient, first_moment, second_moment,
+        beta1, beta2, scale, scaled_epsilon
+    );
+}
+#endif
+
+int uray_adam_update_scaled(
+    size_t count,
+    double *parameters,
+    const double *gradient,
+    double *first_moment,
+    double *second_moment,
+    double learning_rate,
+    double beta1,
+    double beta2,
+    double epsilon,
+    size_t step
+) {
+    if (
+        count == 0 || parameters == NULL || gradient == NULL ||
+        first_moment == NULL || second_moment == NULL || step == 0 ||
+        !isfinite(learning_rate) || learning_rate < 0.0 ||
+        !isfinite(beta1) || beta1 < 0.0 || beta1 >= 1.0 ||
+        !isfinite(beta2) || beta2 < 0.0 || beta2 >= 1.0 ||
+        !isfinite(epsilon) || epsilon <= 0.0
+    ) return 1;
+    if (
+        !uray_all_finite(count, parameters) ||
+        !uray_all_finite(count, gradient) ||
+        !uray_all_finite(count, first_moment) ||
+        !uray_all_finite(count, second_moment)
+    ) return 2;
+
+    double correction1 = 1.0 - pow(beta1, (double)step);
+    double correction2 = 1.0 - pow(beta2, (double)step);
+    if (
+        !isfinite(correction1) || correction1 <= 0.0 ||
+        !isfinite(correction2) || correction2 <= 0.0
+    ) return 2;
+    double correction2_root = sqrt(correction2);
+    double scale = learning_rate * correction2_root / correction1;
+    double scaled_epsilon = epsilon * correction2_root;
+    if (!isfinite(scale) || !isfinite(scaled_epsilon)) return 2;
+
+#if URAY_X86_GNU
+    if (count >= 8 && __builtin_cpu_supports("avx512f")) {
+        return uray_adam_update_avx512_scaled(
+            count, parameters, gradient, first_moment, second_moment,
+            beta1, beta2, scale, scaled_epsilon
+        );
+    }
+#endif
+    return adam_update_range_scaled(
+        0, count, parameters, gradient, first_moment, second_moment,
+        beta1, beta2, scale, scaled_epsilon
+    );
+}
+
 static size_t sum_weights(const int *dims, size_t layers) {
     size_t total = 0;
     for (size_t i = 0; i < layers; ++i) {
