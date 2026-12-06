@@ -340,3 +340,18 @@ best. The 1.00× target remains unmet.
 
 Next, profile the remaining GPT step, especially optimizer wrappers and
 attention backward, and keep numeric precision and benchmark inputs fixed.
+
+## Kept: preserve attention gradients as native buffers
+
+The C attention backward kernel already produced contiguous arrays for all
+parameter gradients, but the Python wrapper converted the four weight and four
+bias gradients into nested lists before returning them to autograd. When the
+caller requests native buffers, the wrapper now returns those arrays directly
+as `NativeTensorBuffer` objects. This avoids converting the arrays to Python
+objects and flattening them again inside Adam; Python/NumPy callers retain the
+existing nested-list behavior.
+
+In a matched 21-sample A/B on the fixed GPT workload, U-Ray median time fell
+from 10.305 ms to 8.345 ms (19.0%); the paired ratio fell from 2.211× to
+1.830×. The benchmark's logits and gradient comparisons stayed within
+tolerance, and the fast suite passed. The 1.00× target is still unmet.

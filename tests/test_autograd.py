@@ -830,6 +830,14 @@ class AutogradTests(unittest.TestCase):
                     weights, layer_biases, heads=2, causal=causal
                 )
                 output.mul(probe).sum_all().backward()
+                if backend == "native":
+                    self.assertIsInstance(x._grad, NativeTensorBuffer)
+                    self.assertTrue(
+                        all(
+                            isinstance(parameter._grad, NativeTensorBuffer)
+                            for parameter in (*weights, *layer_biases)
+                        )
+                    )
                 results.append((
                     output.data,
                     x.grad,

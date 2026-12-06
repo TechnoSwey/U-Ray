@@ -1412,16 +1412,20 @@ class NativeBackend:
             NativeTensorBuffer(grad_input, input_shape)
             if as_buffer else _nested_from_flat(grad_input, input_shape)
         )
+        weight_gradients = [
+            NativeTensorBuffer(value, [features, features])
+            if as_buffer else _nested_from_flat(value, [features, features])
+            for value in grad_weights
+        ]
+        bias_gradients = [
+            NativeTensorBuffer(value, [features])
+            if as_buffer else _nested_from_flat(value, [features])
+            for value in grad_biases
+        ]
         return (
             input_gradient,
-            *[
-                _nested_from_flat(value, [features, features])
-                for value in grad_weights
-            ],
-            *[
-                _nested_from_flat(value, [features])
-                for value in grad_biases
-            ],
+            *weight_gradients,
+            *bias_gradients,
         )
 
     def create_mlp_trainer(self, model, x_data, y_data, count, optimizer):
