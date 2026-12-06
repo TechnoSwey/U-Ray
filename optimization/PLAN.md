@@ -412,3 +412,10 @@ A row-loop implementation looked faster in an initial grouped benchmark, but a
 50-pair U-Ray-only comparison did not confirm it: the current recursive path
 measured 7.555 ms median and the manual path 7.619 ms. The existing validated
 flatten implementation remains unchanged.
+
+## Rejected: pretranspose attention weights once
+
+Reusing pretransposed projection weights reduced U-Ray median time in one
+30-sample run, but the paired ratio was effectively unchanged (1.768× versus
+1.770×). The path was removed; next work should target repeated validation and
+intermediate traffic inside the attention backward kernel itself.
