@@ -437,3 +437,11 @@ Across 30 samples per mode, the paired ratio shifted only from 1.704× to 1.700�
 while U-Ray median time regressed from 7.449 ms to 7.557 ms. The change was
 removed as noise-level at best; the next candidate should reduce actual
 attention compute or data movement, not just validation scans.
+
+## Rejected: fuse Q/K/V projections into one GEMM
+
+Packing the three projection matrices and running one wider GEMM preserved the
+benchmark's logits and gradient tolerances, but was slower on the GPT workload.
+Across 30 samples per mode, U-Ray median time increased from 7.371 ms to
+8.307 ms and the paired ratio worsened from 1.727× to 1.863×. The prototype was
+removed; this shape does not benefit from the extra packing and wider output.
