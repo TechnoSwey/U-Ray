@@ -262,3 +262,28 @@ AVX2-packing candidates did not improve full-step time. Next, test a different
 shape-specific fused path against the 2.2209× sparse-label reference, and keep
 it only if U-Ray wall time improves beyond noise. No third-party dependencies
 or precision changes were introduced.
+
+## Follow-up experiments after the sparse-label checkpoint
+
+These temporary candidates were tested and reverted because none cleared the
+15% noise-aware keep threshold:
+
+- A direct AVX-512 kernel for `(256×256)ᵀ × (256×64)` passed correctness, but
+  U-Ray median time was 2.4% slower across 14 samples. The apparent ratio
+  improvement came with PyTorch running about 10.5% slower.
+- Reusing Adam's mutated native buffer wrappers produced no repeatable ratio
+  gain across 63 samples; U-Ray itself was 1.5% slower.
+- Replacing two vector bias-correction divisions with reciprocal multiplies
+  changed the ratio by about 1.1% across 42 samples, below the keep threshold.
+- Skipping duplicate Python finite scans for C-validated inputs changed the
+  ratio by about 5.5% in a 32-per-path interleaved test, but U-Ray time changed
+  by less than 1%; the result did not clear the threshold.
+- Combining linear backward into one C call produced effectively identical
+  same-process ratios (2.2615× control, 2.2600× fused; 32 samples each).
+
+No runtime code from these attempts was retained. Current-run controls varied
+from 2.26× to 2.39×, so the prior 2.2209× reference remains the last accepted
+baseline. The short-term optimization path is now likely limited by the
+double-precision native arithmetic versus PyTorch's float32 workload. Test an
+optional native float32 mode while keeping the existing double mode unchanged;
+do not alter the default precision without user approval.
