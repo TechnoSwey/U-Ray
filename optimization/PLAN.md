@@ -368,3 +368,16 @@ Matched 21-sample GPT groups reduced U-Ray median time from 8.152 ms to
 7.298 ms (10.5%); the paired ratio fell from 1.794× to 1.641×. Correctness
 checks remained within tolerance, and the fast suite passed. This is the best
 recorded fixed-workload ratio so far, but it remains above the 1.00× goal.
+
+## Rejected after controlled profiling
+
+- Returning LayerNorm parameter gradients as buffers changed the paired ratio
+  only from 1.759× to 1.734× across 30 samples per mode, within run variance.
+- Skipping the Python finite scan for sparse cross-entropy buffers did not help:
+  the checked path measured 1.702× versus 1.728× for the skip path.
+- A no-pack transposed-left matmul remained correct but was slower: 10.365 ms
+  and 2.312× versus 8.357 ms and 1.865× for the existing packed kernel.
+
+These candidates were discarded; finite checks and the packed transpose path
+remain unchanged. Next, profile linear backward and optimizer costs again from
+the 1.641× reference, keeping the GPT workload and double precision fixed.
