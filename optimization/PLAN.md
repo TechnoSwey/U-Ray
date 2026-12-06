@@ -281,9 +281,20 @@ These temporary candidates were tested and reverted because none cleared the
 - Combining linear backward into one C call produced effectively identical
   same-process ratios (2.2615× control, 2.2600× fused; 32 samples each).
 
-No runtime code from these attempts was retained. Current-run controls varied
-from 2.26× to 2.39×, so the prior 2.2209× reference remains the last accepted
-baseline. The short-term optimization path is now likely limited by the
-double-precision native arithmetic versus PyTorch's float32 workload. Test an
-optional native float32 mode while keeping the existing double mode unchanged;
-do not alter the default precision without user approval.
+No runtime code from the five earlier attempts was retained. Current-run
+controls varied from 2.26× to 2.39×, so the prior 2.2209× reference remains the
+last accepted baseline.
+
+A local, uncommitted FP32-GEMM prototype now converts double buffers for each
+call and can be toggled internally; it is not a CLI backend and does not change
+the default. The 64-feature GPT workload showed only about 1% lower U-Ray
+median with FP32 GEMM, inside timing noise. On a larger 128-feature block,
+FP32 GEMM was 4.7% slower (17.034 ms vs. 16.276 ms across 21 samples each).
+Correctness stayed within the existing tolerance (largest observed logits
+error 5.72e-6; gradient error 1.19e-7), but the timing result does not justify
+exposing or committing this conversion-based path.
+
+Next, test a structural change that avoids per-call conversion and allocation,
+or fuse the attention data path while preserving double precision. Keep the
+current default unchanged until a candidate clears the noise-aware speed
+threshold and the full correctness suite.
