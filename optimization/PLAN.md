@@ -419,3 +419,12 @@ Reusing pretransposed projection weights reduced U-Ray median time in one
 30-sample run, but the paired ratio was effectively unchanged (1.768× versus
 1.770×). The path was removed; next work should target repeated validation and
 intermediate traffic inside the attention backward kernel itself.
+
+## Rejected: aggregate attention projections across the batch
+
+Combining batch rows reduced GEMM calls in both attention forward and backward,
+but did not improve the paired ratio: backward measured 1.843× versus 1.841×,
+and forward 1.893× versus 1.894× across 30 samples per mode. Both variants
+passed the Python gradient comparison and benchmark tolerance; the changes were
+removed. Continue profiling attention-kernel intermediate traffic and
+validation rather than only reducing call count.
