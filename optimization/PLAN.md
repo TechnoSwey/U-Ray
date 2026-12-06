@@ -522,3 +522,17 @@ Scratch arrays were verified as fully written before use, but replacing
 `calloc` with `malloc` did not beat the paired benchmark: with 25 samples per
 mode, the ratio changed from 1.786× to 1.811×. The allocator change and its
 temporary switch were removed; `calloc` remains.
+
+## Kept: direct AVX-512 GEMM for transposed left operands
+
+For `transpose_a` with an untransposed right operand, AVX-512 now reads the
+left matrix in its original layout and skips the temporary packing copy.
+Other CPUs and transpose combinations keep the existing pack-and-GEMM path.
+Partial rows and columns use scalar tails and are covered by a 11×13 by 13×19
+correctness test.
+
+In a 50-sample full GPT A/B, median U-Ray time fell from 7.503 ms to 7.273 ms
+and the paired ratio improved from 1.920× to 1.869× (2.7%). Three 25-sample
+GEMM microbenchmarks showed paired-ratio gains of 7–18% across the measured
+transposed-left shapes. The current default path then passed a separate
+50-sample run at 1.873× with logits and gradients within tolerance.
