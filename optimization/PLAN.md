@@ -507,3 +507,18 @@ The native float32 path stayed within benchmark tolerance, but did not improve
 the paired ratio: sequence 64 changed from 1.852× to 1.869× and sequence 128
 from 2.304× to 2.475×. It remains disabled; the standard double-precision path
 is retained.
+
+## Profile: current backward costs
+
+On 50 fixed GPT steps, phase medians were 3.240 ms forward, 3.884 ms backward,
+0.533 ms Adam, and 0.019 ms gradient setup. Temporary C timers split the
+attention backward call into 0.176 ms allocation/zeroing, 0.104 ms output
+projection gradients, 0.830 ms per-head attention, and 0.349 ms Q/K/V projection
+gradients. The timers were removed after profiling.
+
+## Rejected: uninitialized attention scratch
+
+Scratch arrays were verified as fully written before use, but replacing
+`calloc` with `malloc` did not beat the paired benchmark: with 25 samples per
+mode, the ratio changed from 1.786× to 1.811×. The allocator change and its
+temporary switch were removed; `calloc` remains.
