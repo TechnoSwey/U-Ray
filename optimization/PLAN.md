@@ -428,3 +428,12 @@ and forward 1.893× versus 1.894× across 30 samples per mode. Both variants
 passed the Python gradient comparison and benchmark tolerance; the changes were
 removed. Continue profiling attention-kernel intermediate traffic and
 validation rather than only reducing call count.
+
+## Rejected: cache finite checks in attention backward
+
+The prototype validated external buffers once and checked intermediate buffers
+before reuse. It matched Python gradients and rejected a non-finite context.
+Across 30 samples per mode, the paired ratio shifted only from 1.704× to 1.700×,
+while U-Ray median time regressed from 7.449 ms to 7.557 ms. The change was
+removed as noise-level at best; the next candidate should reduce actual
+attention compute or data movement, not just validation scans.
