@@ -334,9 +334,9 @@ For a 64×128 @ 128×256 matmul followed by sum/backward, the matched 21-sample
 median fell from 8.642 ms to 3.607 ms (58.3% faster). On the fixed GPT workload,
 the same-session comparison moved from 9.797 ms / 2.164× to 9.453 ms / 2.051×;
 logits and gradients remained within benchmark tolerance. Absolute ratios vary
-with this single-core host, so the earlier 2.020× matched result remains the
-best recorded reference rather than treating this run's ratio as a new global
-best. The 1.00× target remains unmet.
+with this single-core host; at that point, the earlier 2.020× matched result
+remained the best recorded reference. The later direct-pointer comparison below
+supersedes it. The 1.00× target remains unmet.
 
 Next, profile the remaining GPT step, especially optimizer wrappers and
 attention backward, and keep numeric precision and benchmark inputs fixed.
@@ -355,3 +355,16 @@ In a matched 21-sample A/B on the fixed GPT workload, U-Ray median time fell
 from 10.305 ms to 8.345 ms (19.0%); the paired ratio fell from 2.211× to
 1.830×. The benchmark's logits and gradient comparisons stayed within
 tolerance, and the fast suite passed. The 1.00× target is still unmet.
+
+## Kept: pass native array addresses without ctypes view objects
+
+`_array_pointer` previously built a temporary ctypes array view and cast it for
+every native call. For `array.array` buffers whose element size matches the
+requested C type, it now passes the address returned by `buffer_info()` and
+keeps the array itself alive through the call; other buffer types retain the
+old checked path.
+
+Matched 21-sample GPT groups reduced U-Ray median time from 8.152 ms to
+7.298 ms (10.5%); the paired ratio fell from 1.794× to 1.641×. Correctness
+checks remained within tolerance, and the fast suite passed. This is the best
+recorded fixed-workload ratio so far, but it remains above the 1.00× goal.

@@ -1,4 +1,6 @@
+import array
 import contextlib
+import ctypes
 import io
 import subprocess
 import sys
@@ -10,6 +12,7 @@ from unittest.mock import patch
 from errors import RuntimeErrorUray
 from autograd import GradTensor
 from main import main
+from native_backend import _array_pointer
 from tensor import (
     NativeTensorBuffer, Tensor, get_backend, get_backend_fallback_reason,
     get_native, get_numpy, set_backend,
@@ -19,6 +22,17 @@ from tensor import (
 class TensorBackendTests(unittest.TestCase):
     def tearDown(self):
         set_backend("python")
+
+    def test_array_pointer_keeps_array_owner_and_uses_buffer_address(self):
+        values = array.array("d", [1.25, -2.5, 4.0])
+        pointer, owner = _array_pointer(values, ctypes.c_double)
+
+        self.assertEqual(pointer.value, values.buffer_info()[0])
+        self.assertIs(owner, values)
+        pointed_values = ctypes.cast(
+            pointer, ctypes.POINTER(ctypes.c_double)
+        )
+        self.assertEqual(pointed_values[1], -2.5)
 
     def test_native_buffer_preserves_shape_and_materializes_mutably(self):
         values = [1.0, 2.0, 3.0, 4.0]

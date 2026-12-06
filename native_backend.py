@@ -114,6 +114,13 @@ def _compile_library():
 def _array_pointer(values, c_type):
     if not values:
         return _VOID_P()
+    if (
+        isinstance(values, array.array)
+        and values.itemsize == ctypes.sizeof(c_type)
+    ):
+        address, length = values.buffer_info()
+        if length == len(values):
+            return _VOID_P(address), values
     view = (c_type * len(values)).from_buffer(values)
     return ctypes.cast(view, _VOID_P), view
 
