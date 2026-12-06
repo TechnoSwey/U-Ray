@@ -462,3 +462,13 @@ linear. Non-finite tests still raised correctly. A 30-sample run appeared
 faster, but the 50-sample confirmation reversed: U-Ray median was 7.593 ms
 versus 7.302 ms and the paired ratio 1.885× versus 1.871×. The change was
 removed; there is no reliable speedup.
+
+## Rejected: pretranspose reusable projection weights in backward
+
+The C-stage profile measured about 0.854 ms per step in per-head attention,
+0.463 ms in Q/K/V projection backward, and 0.113 ms in output projection
+backward; GEMMs accounted for about 0.803 ms of the attention kernel. Prepacking
+the four projection weights once per backward call preserved correctness but
+regressed in a 50-sample comparison: U-Ray median was 7.857 ms versus 7.168 ms
+and the paired ratio was 1.865× versus 1.727×. The extra copy/allocation path
+was removed.
