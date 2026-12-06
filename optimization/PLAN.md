@@ -397,3 +397,12 @@ median). Logits/gradients stayed within benchmark tolerance. Across 100 Adam
 updates, parameter and moment differences stayed below 9e-16, and the fast
 suite passed. The paired ratio still exceeds the 1.00× target; next, focus on
 the remaining `linear.backward` calls.
+
+## Rejected: combine dense backward into one C entry point
+
+Combining the existing `dX`, `dW`, and `db` calculations into one wrapper
+preserved gradient correctness but did not produce a reliable performance win.
+Across 21 samples per mode, U-Ray median time changed from 6.745 ms to 6.683 ms;
+the paired ratio changed from 1.771× to 1.796×. The candidate was discarded.
+The updated profile points next to attention backward and per-step input
+materialization.
