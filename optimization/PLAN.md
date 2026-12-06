@@ -484,3 +484,26 @@ In a 50-sample GPT A/B, U-Ray median time fell from 7.588 ms to 7.028 ms
 (7.4%), and the paired ratio improved from 1.872× to 1.799× (3.9%). Logits and
 gradients stayed within tolerance. The fast suite passed 137 tests (one skipped)
 and all 47 CLI checks.
+
+### Shape guardrails
+
+The 8×8 AVX-512 kernel was checked on more head widths (batch 4, sequence 64,
+four heads, 50 samples per mode). Width 8 improved the paired ratio from
+1.489× to 1.453×; width 24 improved it from 2.171× to 2.023×. Width 32
+regressed in the first run, so it now uses the general GEMM; the follow-up
+flag-on/flag-off comparison was within noise. Dispatch is limited to AVX-512,
+sequence length at least 8, and head widths 8, 16, or 24. Other widths and
+AVX2/scalar CPUs use the general path.
+
+## Rejected: fused attention forward
+
+The built-in fused softmax/context path passed benchmark correctness checks but
+was slower: at sequence 64 the paired ratio rose from 1.776× to 1.908×; at
+sequence 128 it rose from 2.262× to 2.297×. The path remains disabled.
+
+## Rejected: native float32 GEMM for GPT step
+
+The native float32 path stayed within benchmark tolerance, but did not improve
+the paired ratio: sequence 64 changed from 1.852× to 1.869× and sequence 128
+from 2.304× to 2.475×. It remains disabled; the standard double-precision path
+is retained.
