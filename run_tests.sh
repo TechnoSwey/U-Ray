@@ -132,6 +132,13 @@ pooling3d_output="$(
 check_cli "cli_pooling3d" "$pooling3d_output" \
     "Pool3D output: <Tensor shape=[1, 1, 2, 2, 2]>"
 
+conv_transpose2d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/conv_transpose2d.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_conv_transpose2d" "$conv_transpose2d_output" \
+    "ConvTranspose2D output: <Tensor shape=[1, 2, 4, 4]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

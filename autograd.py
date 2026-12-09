@@ -1860,6 +1860,239 @@ class GradTensor(Tensor):
             output_data = output_data[0]
         return self._result_owned(output_data, parents, backward)
 
+    def conv_transpose2d(
+        self, weight, bias=None, stride=1, padding=0, output_padding=0
+    ):
+        weight = as_grad_tensor(weight)
+        bias_tensor = as_grad_tensor(bias) if bias is not None else None
+        parents = (self, weight) + ((bias_tensor,) if bias_tensor is not None else ())
+        input_shape, weight_shape = self.shape(), weight.shape()
+        numpy = get_numpy()
+        native = get_native()
+        squeeze_batch = len(input_shape) == 3
+        if squeeze_batch:
+            batches, in_channels, height, width = [1] + input_shape
+            input_data = None if native is not None else [self.data]
+        elif len(input_shape) == 4:
+            batches, in_channels, height, width = input_shape
+            input_data = None if native is not None else self.data
+        else:
+            raise RuntimeErrorUray(
+                "conv_transpose2d ожидает вход CHW или NCHW"
+            )
+        if len(weight_shape) != 4:
+            raise RuntimeErrorUray(
+                "conv_transpose2d: веса должны иметь форму [in,out,kh,kw]"
+            )
+        if (
+            not isinstance(stride, int) or isinstance(stride, bool) or stride <= 0
+            or not isinstance(padding, int) or isinstance(padding, bool)
+            or padding < 0
+            or not isinstance(output_padding, int)
+            or isinstance(output_padding, bool)
+            or output_padding < 0 or output_padding >= stride
+        ):
+            raise RuntimeErrorUray(
+                "conv_transpose2d: stride >0, padding >=0, "
+                "0 <= output_padding < stride"
+            )
+        weight_channels, out_channels, kernel_h, kernel_w = weight_shape
+        if (
+            min(batches, in_channels, height, width, out_channels,
+                kernel_h, kernel_w) <= 0
+            or in_channels != weight_channels
+        ):
+            raise RuntimeErrorUray(
+                "conv_transpose2d: несовместимые размерности входа и весов"
+            )
+        out_h = (
+            (height - 1) * stride - 2 * padding
+            + kernel_h + output_padding
+        )
+        out_w = (
+            (width - 1) * stride - 2 * padding
+            + kernel_w + output_padding
+        )
+        if out_h <= 0 or out_w <= 0:
+            raise RuntimeErrorUray("conv_transpose2d: размер выхода <= 0")
+        if bias_tensor is not None and bias_tensor.shape() != [out_channels]:
+            raise RuntimeErrorUray(
+                "conv_transpose2d: bias должен иметь форму [out_channels]"
+            )
+
+        if numpy is not None:
+            x_array = numpy.asarray(input_data, dtype=float)
+            w_array = numpy.asarray(weight.data, dtype=float)
+            output = numpy.zeros(
+                (batches, out_channels, out_h, out_w), dtype=float
+            )
+            if bias_tensor is not None:
+                output += numpy.asarray(
+                    bias_tensor.data, dtype=float
+                )[None, :, None, None]
+            for iy in range(height):
+                for ix in range(width):
+                    input_slice = x_array[:, :, iy, ix]
+                    for kh in range(kernel_h):
+                        oy = iy * stride - padding + kh
+                        if oy < 0 or oy >= out_h:
+                            continue
+                        for kw in range(kernel_w):
+                            ox = ix * stride - padding + kw
+                            if ox < 0 or ox >= out_w:
+                                continue
+                            output[:, :, oy, ox] += numpy.einsum(
+                                "ni,io->no",
+                                input_slice,
+                                w_array[:, :, kh, kw],
+                            )
+            output_data = output.tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = numpy.zeros_like(x_array)
+                grad_weight = numpy.zeros_like(w_array)
+                grad_bias = (
+                    grad_array.sum(axis=(0, 2, 3))
+                    if bias_tensor is not None else None
+                )
+                for iy in range(height):
+                    for ix in range(width):
+                        input_slice = x_array[:, :, iy, ix]
+                        for kh in range(kernel_h):
+                            oy = iy * stride - padding + kh
+                            if oy < 0 or oy >= out_h:
+                                continue
+                            for kw in range(kernel_w):
+                                ox = ix * stride - padding + kw
+                                if ox < 0 or ox >= out_w:
+                                    continue
+                                grad_slice = grad_array[:, :, oy, ox]
+                                grad_input[:, :, iy, ix] += numpy.einsum(
+                                    "no,io->ni",
+                                    grad_slice,
+                                    w_array[:, :, kh, kw],
+                                )
+                                grad_weight[:, :, kh, kw] += numpy.einsum(
+                                    "ni,no->io", input_slice, grad_slice
+                                )
+                result = [
+                    grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
+                    grad_weight.tolist(),
+                ]
+                if bias_tensor is not None:
+                    result.append(grad_bias.tolist())
+                return tuple(result)
+        elif native is not None:
+            native_input = self._data
+            if squeeze_batch:
+                if isinstance(native_input, NativeTensorBuffer):
+                    native_input = native_input.reshape([1] + input_shape)
+                else:
+                    native_input = [native_input]
+            output_data, context = native.conv_transpose2d_forward(
+                native_input,
+                weight._data,
+                bias_tensor._data if bias_tensor is not None else None,
+                stride,
+                padding,
+                output_padding,
+                as_buffer=True,
+            )
+
+            def backward(grad):
+                if squeeze_batch and isinstance(grad, NativeTensorBuffer):
+                    grad_batches = grad.reshape([1] + list(grad.shape))
+                else:
+                    grad_batches = [grad] if squeeze_batch else grad
+                values = native.conv_transpose2d_backward(
+                    context, grad_batches, bias_tensor is not None,
+                    as_buffer=True,
+                )
+                grad_input = values[0]
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,) + values[1:]
+        else:
+            x_batches = [self.data] if squeeze_batch else self.data
+            output_data = [
+                [
+                    [[
+                        bias_tensor.data[out] if bias_tensor is not None else 0.0
+                        for _ in range(out_w)
+                    ] for _ in range(out_h)]
+                    for out in range(out_channels)
+                ]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for in_channel in range(in_channels):
+                    for iy in range(height):
+                        for ix in range(width):
+                            value = x_batches[batch][in_channel][iy][ix]
+                            for out_channel in range(out_channels):
+                                for kh in range(kernel_h):
+                                    oy = iy * stride - padding + kh
+                                    if oy < 0 or oy >= out_h:
+                                        continue
+                                    for kw in range(kernel_w):
+                                        ox = ix * stride - padding + kw
+                                        if ox < 0 or ox >= out_w:
+                                            continue
+                                        output_data[batch][out_channel][oy][ox] += (
+                                            value * weight.data[in_channel]
+                                            [out_channel][kh][kw]
+                                        )
+
+            def backward(grad):
+                grad_input = _zeros_like(x_batches)
+                grad_weight = _zeros_like(weight.data)
+                grad_bias = [0.0] * out_channels
+                grad_batches = [grad] if squeeze_batch else grad
+                for batch in range(batches):
+                    for out_channel in range(out_channels):
+                        for oy in range(out_h):
+                            for ox in range(out_w):
+                                grad_bias[out_channel] += (
+                                    grad_batches[batch][out_channel][oy][ox]
+                                )
+                    for in_channel in range(in_channels):
+                        for iy in range(height):
+                            for ix in range(width):
+                                input_value = x_batches[batch][in_channel][iy][ix]
+                                for out_channel in range(out_channels):
+                                    for kh in range(kernel_h):
+                                        oy = iy * stride - padding + kh
+                                        if oy < 0 or oy >= out_h:
+                                            continue
+                                        for kw in range(kernel_w):
+                                            ox = ix * stride - padding + kw
+                                            if ox < 0 or ox >= out_w:
+                                                continue
+                                            value = grad_batches[batch][out_channel][oy][ox]
+                                            grad_input[batch][in_channel][iy][ix] += (
+                                                value * weight.data[in_channel]
+                                                [out_channel][kh][kw]
+                                            )
+                                            grad_weight[in_channel][out_channel][kh][kw] += (
+                                                input_value * value
+                                            )
+                result = [
+                    grad_input[0] if squeeze_batch else grad_input,
+                    grad_weight,
+                ]
+                if bias_tensor is not None:
+                    result.append(grad_bias)
+                return tuple(result)
+
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, parents, backward)
+
     def conv2d(self, weight, bias=None, stride=1, padding=0, groups=1):
         weight = as_grad_tensor(weight)
         bias_tensor = as_grad_tensor(bias) if bias is not None else None

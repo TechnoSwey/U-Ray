@@ -838,6 +838,19 @@ padding пока отсутствует. Native C backend реализует for
 ./uray examples/pooling3d_volume.ur --backend=native
 ```
 
+Для decoder/generator-блоков доступен `nn.conv_transpose2d` и слой
+`nn.conv_transpose2d_layer(in_channels, out_channels, kernel, stride, padding,
+output_padding)`. Kernel — число или `[height, width]`; stride/padding и
+output_padding пока скалярные. Веса имеют форму `[in_channels, out_channels,
+kernel_h, kernel_w]`; output size следует формуле `(input-1)*stride - 2*padding
++ kernel + output_padding`. Нативный C backend реализует forward/backward.
+`output_padding` должен быть меньше stride. Groups, dilation и tuple-параметры
+stride/padding пока не поддерживаются.
+
+```
+./uray examples/conv_transpose2d.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

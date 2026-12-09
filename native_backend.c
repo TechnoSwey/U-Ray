@@ -4711,6 +4711,200 @@ int uray_conv2d_backward(
     return 0;
 }
 
+static int conv_transpose2d_dimensions(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t output_padding,
+    size_t *out_h, size_t *out_w, size_t *input_count,
+    size_t *weight_count, size_t *output_count
+) {
+    if (batches == 0 || in_channels == 0 || height == 0 || width == 0 ||
+        out_channels == 0 || kernel_h == 0 || kernel_w == 0 ||
+        stride == 0 || output_padding >= stride ||
+        (height - 1) > SIZE_MAX / stride ||
+        (width - 1) > SIZE_MAX / stride ||
+        padding > SIZE_MAX / 2) {
+        return 0;
+    }
+    size_t full_h = (height - 1) * stride;
+    size_t full_w = (width - 1) * stride;
+    if (full_h > SIZE_MAX - kernel_h ||
+        full_h + kernel_h > SIZE_MAX - output_padding ||
+        full_w > SIZE_MAX - kernel_w ||
+        full_w + kernel_w > SIZE_MAX - output_padding) {
+        return 0;
+    }
+    full_h += kernel_h + output_padding;
+    full_w += kernel_w + output_padding;
+    size_t crop = 2 * padding;
+    if (full_h <= crop || full_w <= crop) return 0;
+    *out_h = full_h - crop;
+    *out_w = full_w - crop;
+    return checked_product(batches, in_channels, input_count) &&
+        checked_product(*input_count, height, input_count) &&
+        checked_product(*input_count, width, input_count) &&
+        checked_product(in_channels, out_channels, weight_count) &&
+        checked_product(*weight_count, kernel_h, weight_count) &&
+        checked_product(*weight_count, kernel_w, weight_count) &&
+        checked_product(batches, out_channels, output_count) &&
+        checked_product(*output_count, *out_h, output_count) &&
+        checked_product(*output_count, *out_w, output_count) &&
+        *input_count <= SIZE_MAX / sizeof(double) &&
+        *weight_count <= SIZE_MAX / sizeof(double) &&
+        *output_count <= SIZE_MAX / sizeof(double);
+}
+
+int uray_conv_transpose2d_forward(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t output_padding,
+    const double *input, const double *weights, const double *bias,
+    double *output
+) {
+    size_t out_h, out_w, input_count, weight_count, output_count;
+    if (input == NULL || weights == NULL || output == NULL ||
+        !conv_transpose2d_dimensions(
+            batches, in_channels, height, width, out_channels,
+            kernel_h, kernel_w, stride, padding, output_padding,
+            &out_h, &out_w, &input_count, &weight_count, &output_count)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input) ||
+        !uray_all_finite(weight_count, weights) ||
+        (bias != NULL && !uray_all_finite(out_channels, bias))) {
+        return 2;
+    }
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out = 0; out < out_channels; ++out) {
+            double value = bias != NULL ? bias[out] : 0.0;
+            double *plane =
+                output + (batch * out_channels + out) * out_h * out_w;
+            for (size_t index = 0; index < out_h * out_w; ++index) {
+                plane[index] = value;
+            }
+        }
+    }
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t in = 0; in < in_channels; ++in) {
+            for (size_t iy = 0; iy < height; ++iy) {
+                size_t expanded_y = iy * stride;
+                for (size_t ix = 0; ix < width; ++ix) {
+                    size_t expanded_x = ix * stride;
+                    size_t input_index =
+                        ((batch * in_channels + in) * height + iy) * width + ix;
+                    double input_value = input[input_index];
+                    for (size_t out = 0; out < out_channels; ++out) {
+                        for (size_t ky = 0; ky < kernel_h; ++ky) {
+                            size_t padded_y = expanded_y + ky;
+                            if (padded_y < padding ||
+                                padded_y - padding >= out_h) {
+                                continue;
+                            }
+                            size_t oy = padded_y - padding;
+                            for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                size_t padded_x = expanded_x + kx;
+                                if (padded_x < padding ||
+                                    padded_x - padding >= out_w) {
+                                    continue;
+                                }
+                                size_t ox = padded_x - padding;
+                                size_t weight_index =
+                                    ((in * out_channels + out) * kernel_h + ky) *
+                                        kernel_w + kx;
+                                size_t output_index =
+                                    ((batch * out_channels + out) * out_h + oy) *
+                                        out_w + ox;
+                                output[output_index] +=
+                                    input_value * weights[weight_index];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_conv_transpose2d_backward(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t output_padding,
+    const double *input, const double *weights, const double *grad_output,
+    double *grad_input, double *grad_weights, double *grad_bias
+) {
+    size_t out_h, out_w, input_count, weight_count, output_count;
+    if (input == NULL || weights == NULL || grad_output == NULL ||
+        grad_input == NULL || grad_weights == NULL || grad_bias == NULL ||
+        !conv_transpose2d_dimensions(
+            batches, in_channels, height, width, out_channels,
+            kernel_h, kernel_w, stride, padding, output_padding,
+            &out_h, &out_w, &input_count, &weight_count, &output_count)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input) ||
+        !uray_all_finite(weight_count, weights) ||
+        !uray_all_finite(output_count, grad_output)) {
+        return 2;
+    }
+    memset(grad_input, 0, input_count * sizeof(double));
+    memset(grad_weights, 0, weight_count * sizeof(double));
+    memset(grad_bias, 0, out_channels * sizeof(double));
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out = 0; out < out_channels; ++out) {
+            for (size_t oy = 0; oy < out_h; ++oy) {
+                for (size_t ox = 0; ox < out_w; ++ox) {
+                    size_t output_index =
+                        ((batch * out_channels + out) * out_h + oy) * out_w + ox;
+                    grad_bias[out] += grad_output[output_index];
+                }
+            }
+        }
+        for (size_t in = 0; in < in_channels; ++in) {
+            for (size_t iy = 0; iy < height; ++iy) {
+                size_t expanded_y = iy * stride;
+                for (size_t ix = 0; ix < width; ++ix) {
+                    size_t expanded_x = ix * stride;
+                    size_t input_index =
+                        ((batch * in_channels + in) * height + iy) * width + ix;
+                    double input_value = input[input_index];
+                    for (size_t out = 0; out < out_channels; ++out) {
+                        for (size_t ky = 0; ky < kernel_h; ++ky) {
+                            size_t padded_y = expanded_y + ky;
+                            if (padded_y < padding ||
+                                padded_y - padding >= out_h) {
+                                continue;
+                            }
+                            size_t oy = padded_y - padding;
+                            for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                size_t padded_x = expanded_x + kx;
+                                if (padded_x < padding ||
+                                    padded_x - padding >= out_w) {
+                                    continue;
+                                }
+                                size_t ox = padded_x - padding;
+                                size_t weight_index =
+                                    ((in * out_channels + out) * kernel_h + ky) *
+                                        kernel_w + kx;
+                                size_t output_index =
+                                    ((batch * out_channels + out) * out_h + oy) *
+                                        out_w + ox;
+                                double value = grad_output[output_index];
+                                grad_input[input_index] +=
+                                    value * weights[weight_index];
+                                grad_weights[weight_index] += input_value * value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) &&
+        uray_all_finite(weight_count, grad_weights) &&
+        uray_all_finite(out_channels, grad_bias) ? 0 : 2;
+}
+
 static int grouped_conv2d_dimensions(
     size_t batches, size_t in_channels, size_t height, size_t width,
     size_t out_channels, size_t kernel_h, size_t kernel_w,
