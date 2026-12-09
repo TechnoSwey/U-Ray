@@ -78,9 +78,10 @@ python3 main.py examples/save_load.ur
 требует сторонних библиотек. `--backend=native` использует встроенные C-ядра
 для обучения, оценки и предсказания MLP, а также `matmul`, grouped/depthwise
 Conv2D, ReLU и
-pooling в CNN/autodiff-моделях. Conv1D/3D, ConvTranspose2D, AvgPool1D/2D/3D,
+pooling в CNN/autodiff-моделях. Conv1D/3D, ConvTranspose1D/2D,
+AvgPool1D/2D/3D,
 MaxPool1D/2D/3D и graph message passing доступны как дифференцируемые операции:
-Conv1D, Conv3D, ConvTranspose2D и pooling
+Conv1D, Conv3D, ConvTranspose1D/2D и pooling
 используют встроенные C forward/backward kernels, а graph message passing
 собирается из gather/scatter и linear слоёв.
 Native backend не импортирует NumPy и не зависит от сторонних ML-библиотек.

@@ -247,6 +247,20 @@ def _flat_4d_array(data):
     return result
 
 
+def _flat_3d_array(data):
+    from tensor import NativeTensorBuffer
+
+    if isinstance(data, NativeTensorBuffer):
+        if len(data.shape) != 3:
+            raise RuntimeErrorUray("Ожидался трёхмерный тензор")
+        return data.values
+    result = array.array("d")
+    for sample in data:
+        for channel in sample:
+            result.fromlist(channel)
+    return result
+
+
 def _flat_5d_array(data):
     from tensor import NativeTensorBuffer
 
@@ -637,6 +651,18 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_conv_transpose2d_backward.restype = ctypes.c_int
+        self.library.uray_conv_transpose1d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv_transpose1d_forward.restype = ctypes.c_int
+        self.library.uray_conv_transpose1d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv_transpose1d_backward.restype = ctypes.c_int
         self.library.uray_grouped_conv2d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
@@ -2685,6 +2711,156 @@ class NativeBackend:
             NativeTensorBuffer(grad_weights, weight_shape)
             if as_buffer
             else _nested_from_flat(grad_weights, weight_shape)
+        )
+        result = (input_gradient, weight_gradient)
+        if include_bias:
+            result += (
+                NativeTensorBuffer(grad_bias, [out_channels])
+                if as_buffer else list(grad_bias),
+            )
+        return result
+
+    def conv_transpose1d_forward(
+        self, x_data, weight_data, bias_data, stride, padding,
+        output_padding, as_buffer=False,
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        x_shape = Tensor._shape_list(x_data)
+        weight_shape = Tensor._shape_list(weight_data)
+        if len(x_shape) != 3 or len(weight_shape) != 3:
+            raise RuntimeErrorUray(
+                "Нативная conv_transpose1d ожидает NCL-вход и IOK-веса"
+            )
+        batches, in_channels, length = x_shape
+        weight_channels, out_channels, kernel = weight_shape
+        if (
+            in_channels != weight_channels
+            or min(batches, in_channels, length, out_channels, kernel) <= 0
+            or not isinstance(stride, int) or isinstance(stride, bool)
+            or stride <= 0
+            or not isinstance(padding, int) or isinstance(padding, bool)
+            or padding < 0
+            or not isinstance(output_padding, int)
+            or isinstance(output_padding, bool)
+            or output_padding < 0 or output_padding >= stride
+        ):
+            raise RuntimeErrorUray(
+                "conv_transpose1d: несовместимые формы или параметры"
+            )
+        output_length = (
+            (length - 1) * stride - 2 * padding + kernel + output_padding
+        )
+        if output_length <= 0:
+            raise RuntimeErrorUray("conv_transpose1d: размер выхода <= 0")
+        input_values = _flat_3d_array(x_data)
+        weight_values = _flat_3d_array(weight_data)
+        bias_values = (
+            self._flat_numeric_array(bias_data, "conv_transpose1d bias")
+            if bias_data is not None else None
+        )
+        if bias_values is not None and len(bias_values) != out_channels:
+            raise RuntimeErrorUray(
+                "conv_transpose1d: bias должен иметь форму [out_channels]"
+            )
+        output_values = array.array("d", [0.0]) * (
+            batches * out_channels * output_length
+        )
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        weight_pointer, weight_ref = _array_pointer(weight_values, ctypes.c_double)
+        bias_pointer, bias_ref = (
+            _array_pointer(bias_values, ctypes.c_double)
+            if bias_values is not None else (_VOID_P(), None)
+        )
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_conv_transpose1d_forward(
+            batches, in_channels, length, out_channels, kernel,
+            stride, padding, output_padding,
+            input_pointer, weight_pointer, bias_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Нативный conv_transpose1d завершился с кодом ошибки "
+                f"{status}"
+            )
+        context = {
+            "shape": tuple(x_shape),
+            "weight_shape": tuple(weight_shape),
+            "stride": stride,
+            "padding": padding,
+            "output_padding": output_padding,
+            "input_values": input_values,
+            "weight_values": weight_values,
+        }
+        output_shape = [batches, out_channels, output_length]
+        output = (
+            NativeTensorBuffer(output_values, output_shape)
+            if as_buffer else _nested_from_flat(output_values, output_shape)
+        )
+        return output, context
+
+    def conv_transpose1d_backward(
+        self, context, grad_output, include_bias, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer
+
+        batches, in_channels, length = context["shape"]
+        _, out_channels, kernel = context["weight_shape"]
+        stride = context["stride"]
+        padding = context["padding"]
+        output_padding = context["output_padding"]
+        output_length = (
+            (length - 1) * stride - 2 * padding + kernel + output_padding
+        )
+        grad_values = _flat_3d_array(grad_output)
+        expected_count = batches * out_channels * output_length
+        if len(grad_values) != expected_count:
+            raise RuntimeErrorUray(
+                "conv_transpose1d: неверная форма градиента"
+            )
+        grad_input = array.array("d", [0.0]) * (
+            batches * in_channels * length
+        )
+        grad_weights = array.array("d", [0.0]) * (
+            in_channels * out_channels * kernel
+        )
+        grad_bias = array.array("d", [0.0]) * out_channels
+        input_pointer, input_ref = _array_pointer(
+            context["input_values"], ctypes.c_double
+        )
+        weight_pointer, weight_ref = _array_pointer(
+            context["weight_values"], ctypes.c_double
+        )
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        input_grad_pointer, input_grad_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        weight_grad_pointer, weight_grad_ref = _array_pointer(
+            grad_weights, ctypes.c_double
+        )
+        bias_grad_pointer, bias_grad_ref = _array_pointer(
+            grad_bias, ctypes.c_double
+        )
+        status = self.library.uray_conv_transpose1d_backward(
+            batches, in_channels, length, out_channels, kernel,
+            stride, padding, output_padding,
+            input_pointer, weight_pointer, grad_pointer,
+            input_grad_pointer, weight_grad_pointer, bias_grad_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Обратный проход conv_transpose1d завершился с кодом ошибки "
+                f"{status}"
+            )
+        input_shape = [batches, in_channels, length]
+        weight_shape = [in_channels, out_channels, kernel]
+        input_gradient = (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer else _nested_from_flat(grad_input, input_shape)
+        )
+        weight_gradient = (
+            NativeTensorBuffer(grad_weights, weight_shape)
+            if as_buffer else _nested_from_flat(grad_weights, weight_shape)
         )
         result = (input_gradient, weight_gradient)
         if include_bias:

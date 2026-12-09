@@ -1263,6 +1263,134 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             source.conv_transpose2d(layer["W"], stride=2, output_padding=2)
 
+    def test_conv_transpose1d_matches_python_native_and_numpy(self):
+        image = [
+            [
+                [(batch + channel + position - 1) / 7.0
+                 for position in range(3)]
+                for channel in range(2)
+            ]
+            for batch in range(2)
+        ]
+        weights = [
+            [
+                [(source + out + offset + 1) / 9.0 for offset in range(3)]
+                for out in range(3)
+            ]
+            for source in range(2)
+        ]
+        bias_values = [0.1, -0.2, 0.3]
+        probe = [
+            [
+                [(batch + channel + position + 1) / 13.0
+                 for position in range(6)]
+                for channel in range(3)
+            ]
+            for batch in range(2)
+        ]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for backend in backends:
+            with self.subTest(backend=backend):
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray:
+                    continue
+                source = GradTensor(image, requires_grad=True)
+                weight = GradTensor(weights, requires_grad=True)
+                bias = GradTensor(bias_values, requires_grad=True)
+                output = source.conv_transpose1d(
+                    weight, bias, stride=2, padding=1, output_padding=1
+                )
+                self.assertEqual(output.shape(), [2, 3, 6])
+                output.mul(probe).sum_all().backward()
+                results.append((
+                    output.data, source.grad, weight.grad, bias.grad
+                ))
+        self.assertGreaterEqual(len(results), 2)
+        for candidate in results[1:]:
+            for reference_value, candidate_value in zip(results[0], candidate):
+                for left, right in zip(
+                    _flatten_nested(reference_value),
+                    _flatten_nested(candidate_value),
+                ):
+                    self.assertAlmostEqual(left, right, places=10)
+
+    def test_conv_transpose1d_gradients_match_finite_difference(self):
+        set_backend("python")
+        image = [[[0.2, -0.4, 0.7]]]
+        weights = [[[0.3, -0.2, 0.5]]]
+        bias_values = [0.25]
+
+        def input_objective(value):
+            return GradTensor(value).conv_transpose1d(
+                GradTensor(weights), GradTensor(bias_values), 2, 1, 1
+            ).mean().item()
+
+        def weight_objective(value):
+            return GradTensor(image).conv_transpose1d(
+                GradTensor(value), GradTensor(bias_values), 2, 1, 1
+            ).mean().item()
+
+        def bias_objective(value):
+            return GradTensor(image).conv_transpose1d(
+                GradTensor(weights), GradTensor(value), 2, 1, 1
+            ).mean().item()
+
+        source = GradTensor(image, requires_grad=True)
+        weight = GradTensor(weights, requires_grad=True)
+        bias = GradTensor(bias_values, requires_grad=True)
+        source.conv_transpose1d(weight, bias, 2, 1, 1).mean().backward()
+        self.assertAlmostEqual(
+            source.grad[0][0][1],
+            _finite_difference(input_objective, image, [0, 0, 1]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            weight.grad[0][0][1],
+            _finite_difference(weight_objective, weights, [0, 0, 1]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            bias.grad[0],
+            _finite_difference(bias_objective, bias_values, [0]),
+            places=6,
+        )
+
+    def test_conv_transpose1d_layer_functional_and_checkpoint(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[0.0, 1.0, -1.0]]
+        source = GradTensor(source_data, requires_grad=True)
+        layer = self.nn.members["conv_transpose1d_layer"].fn([
+            1, 2, 3, 2, 1, 1,
+        ])
+        model = self.nn.members["sequential"].fn([[layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [2, 6])
+        functional = self.nn.members["conv_transpose1d"].fn([
+            source, layer["W"], layer["b"], 2, 1, 1,
+        ])
+        self.assertEqual(functional.data, output.data)
+        output.mean().backward()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "conv_transpose1d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv_transpose1d(layer["W"], stride=2, output_padding=2)
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

@@ -851,6 +851,17 @@ stride/padding пока не поддерживаются.
 ./uray examples/conv_transpose2d.ur --backend=native
 ```
 
+Одномерный decoder-вариант доступен как `nn.conv_transpose1d` и
+`nn.conv_transpose1d_layer(in_channels, out_channels, kernel, stride, padding,
+output_padding)`. Формы — CL/NCL для входа и `[in_channels, out_channels,
+kernel]` для весов; длина выхода вычисляется по той же формуле. Native C backend
+поддерживает forward/backward, `output_padding < stride`; groups и dilation пока
+не реализованы.
+
+```
+./uray examples/conv_transpose1d.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и
