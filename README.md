@@ -80,7 +80,7 @@ python3 main.py examples/save_load.ur
 Conv2D, ReLU и
 pooling в CNN/autodiff-моделях. Conv1D/3D, ConvTranspose1D/2D/3D,
 AvgPool1D/2D/3D,
-MaxPool1D/2D/3D, nearest 1D/2D/3D upsampling и graph message passing доступны как дифференцируемые операции:
+MaxPool1D/2D/3D, nearest 1D/2D/3D upsampling, bilinear 2D resize и graph message passing доступны как дифференцируемые операции:
 Conv1D, Conv3D, ConvTranspose1D/2D/3D и pooling
 используют встроенные C forward/backward kernels, а graph message passing
 собирается из gather/scatter и linear слоёв.

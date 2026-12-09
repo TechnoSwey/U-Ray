@@ -3382,6 +3382,194 @@ class GradTensor(Tensor):
             output_data = output_data[0]
         return self._result_owned(output_data, (self,), backward)
 
+    def upsample_bilinear2d(self, scale_factor, align_corners=False):
+        numpy = get_numpy()
+        native = get_native()
+        input_shape = self.shape()
+        squeeze_batch = len(input_shape) == 3
+        if squeeze_batch:
+            batches, channels, height, width = (1,) + tuple(input_shape)
+            input_data = None if native is not None else [self.data]
+        elif len(input_shape) == 4:
+            batches, channels, height, width = input_shape
+            input_data = None if native is not None else self.data
+        else:
+            raise RuntimeErrorUray(
+                "upsample_bilinear2d ожидает вход [C,H,W] или [N,C,H,W]"
+            )
+        if isinstance(scale_factor, int) and not isinstance(scale_factor, bool):
+            scale_h = scale_w = scale_factor
+        elif (
+            isinstance(scale_factor, (list, tuple))
+            and len(scale_factor) == 2
+        ):
+            scale_h, scale_w = scale_factor
+        else:
+            raise RuntimeErrorUray(
+                "upsample_bilinear2d: scale_factor должен быть целым числом "
+                "или парой [scale_h, scale_w]"
+            )
+        if (
+            min(batches, channels, height, width) <= 0
+            or any(
+                not isinstance(scale, int) or isinstance(scale, bool)
+                or scale <= 0
+                for scale in (scale_h, scale_w)
+            )
+            or not isinstance(align_corners, bool)
+        ):
+            raise RuntimeErrorUray(
+                "upsample_bilinear2d: масштабы должны быть >0, "
+                "align_corners должен быть bool"
+            )
+        out_h, out_w = height * scale_h, width * scale_w
+
+        def coordinates(out_y, out_x):
+            if align_corners:
+                source_y = (
+                    0.0 if out_h <= 1 else
+                    out_y * (height - 1) / (out_h - 1)
+                )
+                source_x = (
+                    0.0 if out_w <= 1 else
+                    out_x * (width - 1) / (out_w - 1)
+                )
+            else:
+                source_y = max(
+                    0.0,
+                    min(
+                        (out_y + 0.5) * height / out_h - 0.5,
+                        float(height - 1),
+                    ),
+                )
+                source_x = max(
+                    0.0,
+                    min(
+                        (out_x + 0.5) * width / out_w - 0.5,
+                        float(width - 1),
+                    ),
+                )
+            y0, x0 = int(source_y), int(source_x)
+            y1, x1 = min(y0 + 1, height - 1), min(x0 + 1, width - 1)
+            return y0, y1, x0, x1, source_y - y0, source_x - x0
+
+        if numpy is not None:
+            x_array = numpy.asarray(input_data, dtype=float)
+            output = numpy.zeros(
+                (batches, channels, out_h, out_w), dtype=float
+            )
+            for out_y in range(out_h):
+                for out_x in range(out_w):
+                    y0, y1, x0, x1, wy, wx = coordinates(out_y, out_x)
+                    top = (
+                        x_array[:, :, y0, x0] * (1.0 - wx)
+                        + x_array[:, :, y0, x1] * wx
+                    )
+                    bottom = (
+                        x_array[:, :, y1, x0] * (1.0 - wx)
+                        + x_array[:, :, y1, x1] * wx
+                    )
+                    output[:, :, out_y, out_x] = (
+                        top * (1.0 - wy) + bottom * wy
+                    )
+            output_data = output.tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = numpy.zeros_like(x_array)
+                for out_y in range(out_h):
+                    for out_x in range(out_w):
+                        y0, y1, x0, x1, wy, wx = coordinates(out_y, out_x)
+                        value = grad_array[:, :, out_y, out_x]
+                        grad_input[:, :, y0, x0] += value * (1.0 - wy) * (1.0 - wx)
+                        grad_input[:, :, y0, x1] += value * (1.0 - wy) * wx
+                        grad_input[:, :, y1, x0] += value * wy * (1.0 - wx)
+                        grad_input[:, :, y1, x1] += value * wy * wx
+                values = (
+                    grad_input[0].tolist()
+                    if squeeze_batch else grad_input.tolist()
+                )
+                return (values,)
+        elif native is not None:
+            native_input = self._data
+            if squeeze_batch:
+                native_input = (
+                    native_input.reshape([1] + input_shape)
+                    if isinstance(native_input, NativeTensorBuffer)
+                    else [native_input]
+                )
+            output_data, context = native.upsample_bilinear2d_forward(
+                native_input, scale_h, scale_w, align_corners, as_buffer=True
+            )
+
+            def backward(grad):
+                grad_batches = (
+                    grad.reshape([1] + list(grad.shape))
+                    if squeeze_batch and isinstance(grad, NativeTensorBuffer)
+                    else [grad] if squeeze_batch else grad
+                )
+                grad_input = native.upsample_bilinear2d_backward(
+                    context, grad_batches, as_buffer=True
+                )
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,)
+        else:
+            x_batches = [self.data] if squeeze_batch else self.data
+            output_data = [
+                [
+                    [[0.0] * out_w for _ in range(out_h)]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for channel in range(channels):
+                    for out_y in range(out_h):
+                        for out_x in range(out_w):
+                            y0, y1, x0, x1, wy, wx = coordinates(out_y, out_x)
+                            top = (
+                                x_batches[batch][channel][y0][x0] * (1.0 - wx)
+                                + x_batches[batch][channel][y0][x1] * wx
+                            )
+                            bottom = (
+                                x_batches[batch][channel][y1][x0] * (1.0 - wx)
+                                + x_batches[batch][channel][y1][x1] * wx
+                            )
+                            output_data[batch][channel][out_y][out_x] = (
+                                top * (1.0 - wy) + bottom * wy
+                            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_batches)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for out_y in range(out_h):
+                            for out_x in range(out_w):
+                                y0, y1, x0, x1, wy, wx = coordinates(out_y, out_x)
+                                value = grad_batches[batch][channel][out_y][out_x]
+                                grad_input[batch][channel][y0][x0] += (
+                                    value * (1.0 - wy) * (1.0 - wx)
+                                )
+                                grad_input[batch][channel][y0][x1] += (
+                                    value * (1.0 - wy) * wx
+                                )
+                                grad_input[batch][channel][y1][x0] += (
+                                    value * wy * (1.0 - wx)
+                                )
+                                grad_input[batch][channel][y1][x1] += (
+                                    value * wy * wx
+                                )
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
     def upsample_nearest2d(self, scale_factor):
         numpy = get_numpy()
         native = get_native()

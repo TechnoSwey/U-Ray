@@ -468,6 +468,19 @@ class ModuleRegistry:
                 "upsample_nearest3d", args[0]
             ).upsample_nearest3d(args[1])
 
+        def grad_upsample_bilinear2d(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.upsample_bilinear2d ожидает input, scale_factor, "
+                    "align_corners?"
+                )
+            align_corners = args[2] if len(args) == 3 else False
+            if not isinstance(align_corners, bool):
+                raise R("nn.upsample_bilinear2d: align_corners должен быть bool")
+            return _grad_operand(
+                "upsample_bilinear2d", args[0]
+            ).upsample_bilinear2d(args[1], align_corners)
+
         def grad_max_pool3d(args):
             if len(args) not in (2, 3):
                 raise R("nn.max_pool3d ожидает input, kernel_size и stride?")
@@ -2351,6 +2364,36 @@ class ModuleRegistry:
             layer["scale_w"] = scale_w
             return layer
 
+        def upsample_bilinear2d_layer(args):
+            if len(args) not in (1, 2):
+                raise R(
+                    "nn.upsample_bilinear2d_layer ожидает scale_factor "
+                    "и align_corners?"
+                )
+            scale = args[0]
+            align_corners = args[1] if len(args) == 2 else False
+            if isinstance(scale, int) and not isinstance(scale, bool):
+                scale_h = scale_w = scale
+            elif isinstance(scale, list) and len(scale) == 2:
+                scale_h, scale_w = scale
+            else:
+                raise R(
+                    "nn.upsample_bilinear2d_layer: scale_factor должен быть "
+                    "целым числом или парой"
+                )
+            _positive_int("upsample_bilinear2d_layer scale_h", scale_h)
+            _positive_int("upsample_bilinear2d_layer scale_w", scale_w)
+            if not isinstance(align_corners, bool):
+                raise R(
+                    "nn.upsample_bilinear2d_layer: align_corners должен быть bool"
+                )
+            layer = DictValue()
+            layer["kind"] = "upsample_bilinear2d"
+            layer["scale_h"] = scale_h
+            layer["scale_w"] = scale_w
+            layer["align_corners"] = align_corners
+            return layer
+
         def pool3d_layer(args, kind):
             if len(args) not in (1, 2):
                 raise R(f"nn.{kind}_layer ожидает kernel_size и stride?")
@@ -3019,6 +3062,11 @@ class ModuleRegistry:
                             layer["scale_d"], layer["scale_h"],
                             layer["scale_w"],
                         ]
+                    )
+                elif kind == "upsample_bilinear2d":
+                    output = output.upsample_bilinear2d(
+                        [layer["scale_h"], layer["scale_w"]],
+                        layer["align_corners"],
                     )
                 elif kind == "max_pool3d":
                     output = output.max_pool3d(layer["kernel"], layer["stride"])
@@ -4933,6 +4981,10 @@ class ModuleRegistry:
                     plain["scale_d"] = layer["scale_d"]
                     plain["scale_h"] = layer["scale_h"]
                     plain["scale_w"] = layer["scale_w"]
+                elif kind == "upsample_bilinear2d":
+                    plain["scale_h"] = layer["scale_h"]
+                    plain["scale_w"] = layer["scale_w"]
+                    plain["align_corners"] = layer["align_corners"]
                 elif kind == "batch_norm":
                     plain["gamma"] = layer["gamma"].to_list()
                     plain["beta"] = layer["beta"].to_list()
@@ -5003,6 +5055,7 @@ class ModuleRegistry:
                     "gru", "flatten", "max_pool1d", "avg_pool1d",
                     "max_pool3d", "avg_pool3d", "upsample_nearest1d",
                     "upsample_nearest2d", "upsample_nearest3d",
+                    "upsample_bilinear2d",
                     "cross_attention",
                 ):
                     raise R(f"nn.save_layers: неизвестный тип слоя {kind!r}")
@@ -5313,6 +5366,19 @@ class ModuleRegistry:
                     layer["scale_d"] = scale_d
                     layer["scale_h"] = scale_h
                     layer["scale_w"] = scale_w
+                elif kind == "upsample_bilinear2d":
+                    scale_h = plain.get("scale_h")
+                    scale_w = plain.get("scale_w")
+                    align_corners = plain.get("align_corners", False)
+                    _positive_int("load_layers bilinear scale_h", scale_h)
+                    _positive_int("load_layers bilinear scale_w", scale_w)
+                    if not isinstance(align_corners, bool):
+                        raise R(
+                            "nn.load_layers: align_corners должен быть bool"
+                        )
+                    layer["scale_h"] = scale_h
+                    layer["scale_w"] = scale_w
+                    layer["align_corners"] = align_corners
                 elif kind == "max_pool3d":
                     kernel = plain.get("kernel")
                     stride = plain.get("stride")
@@ -5579,6 +5645,7 @@ class ModuleRegistry:
                     "positional_encoding", "rnn", "lstm", "gru", "flatten",
                     "max_pool3d", "avg_pool3d", "upsample_nearest1d",
                     "upsample_nearest2d", "upsample_nearest3d",
+                    "upsample_bilinear2d",
                 ):
                     raise R(f"nn.load_layers: неизвестный тип слоя {kind!r}")
                 return layer
@@ -5617,6 +5684,7 @@ class ModuleRegistry:
                     "conv_transpose1d", "conv_transpose2d",
                     "conv_transpose3d", "upsample_nearest1d",
                     "upsample_nearest2d", "upsample_nearest3d",
+                    "upsample_bilinear2d",
                 )
                 for layer in plain_layers
             ):
@@ -5624,7 +5692,7 @@ class ModuleRegistry:
                     "nn.export_pytorch: экспорт graph_conv/conv1d/conv3d/"
                     "conv_transpose1d/conv_transpose2d/conv_transpose3d/"
                     "upsample_nearest1d/upsample_nearest2d/"
-                    "upsample_nearest3d "
+                    "upsample_nearest3d/upsample_bilinear2d "
                     "пока не поддерживается"
                 )
             sizes = [len(plain_layers[0]["W"][0])]
@@ -6989,6 +7057,9 @@ class ModuleRegistry:
             "upsample_nearest3d": Builtin(
                 "upsample_nearest3d", grad_upsample_nearest3d
             ),
+            "upsample_bilinear2d": Builtin(
+                "upsample_bilinear2d", grad_upsample_bilinear2d
+            ),
             "avg_pool3d": Builtin("avg_pool3d", grad_avg_pool3d),
             "max_pool3d": Builtin("max_pool3d", grad_max_pool3d),
             "linear_layer": Builtin("linear_layer", linear_layer),
@@ -7026,6 +7097,9 @@ class ModuleRegistry:
             ),
             "upsample_nearest3d_layer": Builtin(
                 "upsample_nearest3d_layer", upsample_nearest3d_layer
+            ),
+            "upsample_bilinear2d_layer": Builtin(
+                "upsample_bilinear2d_layer", upsample_bilinear2d_layer
             ),
             "avg_pool3d_layer": Builtin("avg_pool3d_layer", avg_pool3d_layer),
             "max_pool3d_layer": Builtin("max_pool3d_layer", max_pool3d_layer),

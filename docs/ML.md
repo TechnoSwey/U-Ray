@@ -883,12 +883,18 @@ scale_w]`. Forward копирует значения ближайшего сос
 через `nn.upsample_nearest1d`/`nn.upsample_nearest1d_layer` с целым scale factor
 и для CDHW/NCDHW volume-тензоров через `nn.upsample_nearest3d`/
 `nn.upsample_nearest3d_layer` с целым scale factor или тройкой масштабов.
-Bilinear/trilinear, antialias и дробные коэффициенты пока не поддерживаются.
+Для bilinear 2D доступны `nn.upsample_bilinear2d(input, scale_factor,
+align_corners=false)` и `nn.upsample_bilinear2d_layer(scale_factor,
+align_corners=false)`. `align_corners=false` использует half-pixel
+координатную схему и граничное ограничение; `true` совмещает угловые пиксели.
+Backward распределяет градиент по четырём соседним пикселям. Trilinear,
+antialias и дробные коэффициенты пока не поддерживаются.
 
 ```
 ./uray examples/upsample_nearest2d.ur --backend=native
 ./uray examples/upsample_nearest1d.ur --backend=native
 ./uray examples/upsample_nearest3d.ur --backend=native
+./uray examples/upsample_bilinear2d.ur --backend=native
 ```
 
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.

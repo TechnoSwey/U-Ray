@@ -6495,6 +6495,144 @@ int uray_upsample_nearest2d_backward(
     return uray_all_finite(input_count, grad_input) ? 0 : 2;
 }
 
+static void bilinear_source_coordinates(
+    size_t out_y, size_t out_x, size_t height, size_t width,
+    size_t out_h, size_t out_w, int align_corners,
+    size_t *y0, size_t *y1, size_t *x0, size_t *x1,
+    double *wy, double *wx
+) {
+    double source_y;
+    double source_x;
+    if (align_corners) {
+        source_y = out_h <= 1 ? 0.0 :
+            (double)out_y * (double)(height - 1) / (double)(out_h - 1);
+        source_x = out_w <= 1 ? 0.0 :
+            (double)out_x * (double)(width - 1) / (double)(out_w - 1);
+    } else {
+        source_y =
+            ((double)out_y + 0.5) * (double)height / (double)out_h - 0.5;
+        source_x =
+            ((double)out_x + 0.5) * (double)width / (double)out_w - 0.5;
+        if (source_y < 0.0) source_y = 0.0;
+        if (source_x < 0.0) source_x = 0.0;
+        if (source_y > (double)(height - 1)) source_y = (double)(height - 1);
+        if (source_x > (double)(width - 1)) source_x = (double)(width - 1);
+    }
+    *y0 = (size_t)source_y;
+    *x0 = (size_t)source_x;
+    *y1 = *y0 + 1 < height ? *y0 + 1 : *y0;
+    *x1 = *x0 + 1 < width ? *x0 + 1 : *x0;
+    *wy = source_y - (double)(*y0);
+    *wx = source_x - (double)(*x0);
+}
+
+int uray_upsample_bilinear2d_forward(
+    size_t batches, size_t channels, size_t height, size_t width,
+    size_t scale_h, size_t scale_w, int align_corners,
+    const double *input, double *output
+) {
+    if (batches == 0 || channels == 0 || height == 0 || width == 0 ||
+        scale_h == 0 || scale_w == 0 || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || (align_corners != 0 && align_corners != 1) ||
+        input == NULL || output == NULL) {
+        return 1;
+    }
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t oh = 0; oh < out_h; ++oh) {
+                for (size_t ow = 0; ow < out_w; ++ow) {
+                    size_t y0, y1, x0, x1;
+                    double wy, wx;
+                    bilinear_source_coordinates(
+                        oh, ow, height, width, out_h, out_w, align_corners,
+                        &y0, &y1, &x0, &x1, &wy, &wx
+                    );
+                    size_t plane = (batch * channels + channel) * height * width;
+                    double top_left = input[plane + y0 * width + x0];
+                    double top_right = input[plane + y0 * width + x1];
+                    double bottom_left = input[plane + y1 * width + x0];
+                    double bottom_right = input[plane + y1 * width + x1];
+                    double top = top_left * (1.0 - wx) + top_right * wx;
+                    double bottom =
+                        bottom_left * (1.0 - wx) + bottom_right * wx;
+                    output[
+                        ((batch * channels + channel) * out_h + oh) * out_w + ow
+                    ] = top * (1.0 - wy) + bottom * wy;
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_upsample_bilinear2d_backward(
+    size_t batches, size_t channels, size_t height, size_t width,
+    size_t scale_h, size_t scale_w, int align_corners,
+    const double *grad_output, double *grad_input
+) {
+    if (batches == 0 || channels == 0 || height == 0 || width == 0 ||
+        scale_h == 0 || scale_w == 0 || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || (align_corners != 0 && align_corners != 1) ||
+        grad_output == NULL || grad_input == NULL) {
+        return 1;
+    }
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    memset(grad_input, 0, input_count * sizeof(double));
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            size_t input_plane = (batch * channels + channel) * height * width;
+            size_t output_plane = (batch * channels + channel) * out_h * out_w;
+            for (size_t oh = 0; oh < out_h; ++oh) {
+                for (size_t ow = 0; ow < out_w; ++ow) {
+                    size_t y0, y1, x0, x1;
+                    double wy, wx;
+                    bilinear_source_coordinates(
+                        oh, ow, height, width, out_h, out_w, align_corners,
+                        &y0, &y1, &x0, &x1, &wy, &wx
+                    );
+                    double value = grad_output[output_plane + oh * out_w + ow];
+                    grad_input[input_plane + y0 * width + x0] +=
+                        value * (1.0 - wy) * (1.0 - wx);
+                    grad_input[input_plane + y0 * width + x1] +=
+                        value * (1.0 - wy) * wx;
+                    grad_input[input_plane + y1 * width + x0] +=
+                        value * wy * (1.0 - wx);
+                    grad_input[input_plane + y1 * width + x1] +=
+                        value * wy * wx;
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
 int uray_upsample_nearest3d_forward(
     size_t batches, size_t channels, size_t depth, size_t height, size_t width,
     size_t scale_d, size_t scale_h, size_t scale_w,
