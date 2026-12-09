@@ -12,9 +12,17 @@
 | [`train_batch_example.ur`](train_batch_example.ur) | Создаёт синтетические данные, обучает MLP батчами с Adam и выводит метрики | `./uray examples/train_batch_example.ur` |
 | [`mnist.ur`](mnist.ur) | Загружает исходные IDX-архивы, обучает MLP-классификатор цифр без NumPy, оценивает его и сохраняет модель | `python3 examples/download_mnist.py && ./uray examples/mnist.ur --backend=native` |
 | [`mnist_cnn.ur`](mnist_cnn.ur) | Обучает сверточную MNIST-модель с native Conv2D, pooling и dense-слоями без NumPy | `python3 examples/download_mnist.py && ./uray examples/mnist_cnn.ur --backend=native` |
+| [`conv1d_sequence.ur`](conv1d_sequence.ur) | Обучает Conv1D на синтетической последовательности без внешних ML-зависимостей | `./uray examples/conv1d_sequence.ur --backend=native` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |
+| [`embedding_transformer.ur`](embedding_transformer.ur) | Обучает Transformer на token IDs с embeddings и sinusoidal positional encoding | `./uray examples/embedding_transformer.ur --backend=native` |
+| [`recurrent_sequence.ur`](recurrent_sequence.ur) | Обучает двухслойный bidirectional GRU с dropout и маскированием переменных длин | `./uray examples/recurrent_sequence.ur --backend=native` |
+| [`cross_attention.ur`](cross_attention.ur) | Выполняет и обучает один decoder cross-attention шаг с padding masks | `./uray examples/cross_attention.ur --backend=native` |
+| [`cross_attention_training.ur`](cross_attention_training.ur) | Обучает query/context-модель с раздельными key/query masks | `./uray examples/cross_attention_training.ur` |
+| [`graph_message_passing.ur`](graph_message_passing.ur) | Обучает переиспользуемый message-passing слой через встроенные graph-примитивы | `./uray examples/graph_message_passing.ur --backend=native` |
+| [`transformer_kv_cache.ur`](transformer_kv_cache.ur) | Показывает incremental inference со stacked causal decoder и отдельными K/V-cache | `./uray examples/transformer_kv_cache.ur` |
+| [`encoder_decoder_cache.ur`](encoder_decoder_cache.ur) | Пошагово декодирует с encoder context и отдельным self-attention cache на блок | `./uray examples/encoder_decoder_cache.ur` |
 | [`progress.ur`](progress.ur) | Показывает прогресс обучения и текущий loss по эпохам | `./uray examples/progress.ur` |
 | [`match_struct.ur`](match_struct.ur) | Деструктурирует вложенные структуры в `match` | `./uray examples/match_struct.ur` |
 | [`numpy_backend.ur`](numpy_backend.ur) | Считает матричное произведение через NumPy backend | `./uray examples/numpy_backend.ur --backend=numpy` |

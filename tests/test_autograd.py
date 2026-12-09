@@ -1,3 +1,4 @@
+import array
 import copy
 import math
 import tempfile
@@ -42,6 +43,9 @@ class AutogradTests(unittest.TestCase):
         self.nn = ModuleRegistry().get("nn")
 
     def tearDown(self):
+        engine = get_native()
+        if engine is not None:
+            engine.use_specialized_attention_head_gemm = False
         set_backend("python")
 
     def test_broadcast_graph_accumulates_gradients(self):
@@ -59,6 +63,24 @@ class AutogradTests(unittest.TestCase):
         loss.backward()
         self.assertAlmostEqual(loss.item(), 0.5)
         self.assertEqual(x.grad, [0.25, -1.25])
+
+    def test_tanh_gradient_matches_finite_difference_on_builtin_backends(self):
+        values = [[-0.4, 0.2], [0.6, -0.8]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                x = GradTensor(values, requires_grad=True)
+                x.tanh().mean().backward()
+
+                def objective(candidate):
+                    return GradTensor(candidate).tanh().mean().item()
+
+                for path in ([0, 0], [1, 1]):
+                    self.assertAlmostEqual(
+                        x.grad[path[0]][path[1]],
+                        _finite_difference(objective, values, path),
+                        places=7,
+                    )
 
     def test_backward_releases_computation_graph(self):
         x = GradTensor([1.0, 2.0], requires_grad=True)
@@ -133,6 +155,46 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(actual_value, expected_value, places=10)
 
+    def test_native_fused_linear_relu_matches_separate_outputs_and_gradients(self):
+        input_values = [
+            [[1.0, -1.0], [0.5, 2.0]],
+            [[-2.0, 1.0], [3.0, -0.5]],
+        ]
+        weight_values = [[1.0, -0.5], [-1.0, 1.0]]
+        bias_values = [0.1, -0.2]
+
+        set_backend("python")
+        expected_input = GradTensor(input_values, requires_grad=True)
+        expected_weight = GradTensor(weight_values, requires_grad=True)
+        expected_bias = GradTensor(bias_values, requires_grad=True)
+        expected_output = expected_input.linear(
+            expected_weight, expected_bias
+        ).relu()
+        expected_output.sum_all().backward()
+
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        actual_input = GradTensor(input_values, requires_grad=True)
+        actual_weight = GradTensor(weight_values, requires_grad=True)
+        actual_bias = GradTensor(bias_values, requires_grad=True)
+        actual_output = actual_input.linear(
+            actual_weight, actual_bias, fused_relu=True
+        )
+        actual_output.sum_all().backward()
+
+        for actual, expected in (
+            (actual_output.data, expected_output.data),
+            (actual_input.grad, expected_input.grad),
+            (actual_weight.grad, expected_weight.grad),
+            (actual_bias.grad, expected_bias.grad),
+        ):
+            for actual_value, expected_value in zip(
+                _flatten_nested(actual), _flatten_nested(expected)
+            ):
+                self.assertAlmostEqual(actual_value, expected_value, places=10)
+
     def test_native_autograd_matmul_preserves_buffers_and_gradients(self):
         try:
             set_backend("native")
@@ -158,6 +220,28 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(right.grad, [[5.0, 5.0], [7.0, 7.0], [9.0, 9.0]])
         self.assertIsInstance(left._data, NativeTensorBuffer)
         self.assertIsInstance(right._data, NativeTensorBuffer)
+
+    def test_native_elementwise_multiply_and_mean_keep_buffers(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        left_values = [[1.0, 2.0], [-3.0, 4.0]]
+        right_values = [[0.5, -2.0], [1.5, 3.0]]
+        left = GradTensor(left_values, requires_grad=True)
+        right = GradTensor(right_values, requires_grad=True)
+        product = left.mul(right)
+
+        self.assertIsInstance(product._data, NativeTensorBuffer)
+        loss = product.mean()
+        loss.backward()
+
+        self.assertAlmostEqual(loss.item(), 1.0)
+        self.assertEqual(left.grad, [[0.125, -0.5], [0.375, 0.75]])
+        self.assertEqual(right.grad, [[0.25, 0.5], [-0.75, 1.0]])
+        self.assertIsInstance(left._grad, NativeTensorBuffer)
+        self.assertIsInstance(right._grad, NativeTensorBuffer)
 
     def test_native_autograd_matmul_vector_matrix_gradients(self):
         try:
@@ -239,6 +323,163 @@ class AutogradTests(unittest.TestCase):
             for actual_row, expected_row in zip(result, expected):
                 for actual, expected_value in zip(actual_row, expected_row):
                     self.assertAlmostEqual(actual, expected_value, places=10)
+
+        # Exercise the AVX-512 direct-transpose kernel plus its row/column tails.
+        left_tail = [
+            [0.03 * (row + 1) - 0.01 * column for column in range(11)]
+            for row in range(13)
+        ]
+        right_tail = [
+            [0.02 * (row - column) for column in range(19)]
+            for row in range(13)
+        ]
+        result = backend.matmul(
+            left_tail, right_tail, transposed_left=True
+        )
+        expected = [
+            [
+                sum(
+                    left_tail[index][row] * right_tail[index][column]
+                    for index in range(13)
+                )
+                for column in range(19)
+            ]
+            for row in range(11)
+        ]
+        for actual_row, expected_row in zip(result, expected):
+            for actual, expected_value in zip(actual_row, expected_row):
+                self.assertAlmostEqual(actual, expected_value, places=10)
+
+        # Exercise the AVX-512 8-column tail (n=27 leaves only 3 scalars).
+        left_wide_tail = [
+            [0.04 * (row + 1) - 0.015 * column for column in range(13)]
+            for row in range(8)
+        ]
+        right_wide_tail = [
+            [0.025 * (row - column) for column in range(27)]
+            for row in range(13)
+        ]
+        result = backend.matmul(left_wide_tail, right_wide_tail)
+        expected = [
+            [
+                sum(
+                    left_wide_tail[row][index] * right_wide_tail[index][column]
+                    for index in range(13)
+                )
+                for column in range(27)
+            ]
+            for row in range(8)
+        ]
+        for actual_row, expected_row in zip(result, expected):
+            for actual, expected_value in zip(actual_row, expected_row):
+                self.assertAlmostEqual(actual, expected_value, places=10)
+
+        for width in (25, 31):
+            right_width_tail = [
+                [0.025 * (row - column) for column in range(width)]
+                for row in range(13)
+            ]
+            result = backend.matmul(left_wide_tail, right_width_tail)
+            expected = [
+                [
+                    sum(
+                        left_wide_tail[row][index]
+                        * right_width_tail[index][column]
+                        for index in range(13)
+                    )
+                    for column in range(width)
+                ]
+                for row in range(8)
+            ]
+            for actual_row, expected_row in zip(result, expected):
+                for actual, expected_value in zip(actual_row, expected_row):
+                    self.assertAlmostEqual(actual, expected_value, places=10)
+
+    def test_native_matmul_packs_long_transposed_left_tail(self):
+        from native_backend import load_native
+
+        try:
+            backend = load_native()
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        reduction = 8192
+        rows = 27
+        columns = 16
+        left = NativeTensorBuffer(
+            array.array(
+                "d", (float(index % rows + 1) for index in range(reduction * rows))
+            ),
+            [reduction, rows],
+        )
+        right = NativeTensorBuffer(
+            array.array(
+                "d",
+                (float(index % columns + 1)
+                 for index in range(reduction * columns)),
+            ),
+            [reduction, columns],
+        )
+        result = backend.matmul(
+            left,
+            right,
+            transposed_left=True,
+            as_buffer=True,
+            output_shape=[rows, columns],
+        )
+        for row in range(rows):
+            for column in range(columns):
+                self.assertEqual(
+                    result.values[row * columns + column],
+                    reduction * (row + 1) * (column + 1),
+                )
+
+    def test_native_matmul_large_n_blocked_kernel(self):
+        from native_backend import load_native
+
+        try:
+            backend = load_native()
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        rows = reduction = 128
+        columns = 1024
+        left = NativeTensorBuffer(
+            array.array(
+                "d",
+                (
+                    float(row == column)
+                    for row in range(rows)
+                    for column in range(reduction)
+                ),
+            ),
+            [rows, reduction],
+        )
+        right = NativeTensorBuffer(
+            array.array(
+                "d",
+                (
+                    float((row * 7 + column * 2) % 13 - 6)
+                    for row in range(reduction)
+                    for column in range(columns)
+                ),
+            ),
+            [reduction, columns],
+        )
+        result = backend.matmul(left, right, as_buffer=True)
+        for row in range(rows):
+            for column in range(columns):
+                expected = right.values[row * columns + column]
+                self.assertEqual(
+                    result.values[row * columns + column], expected
+                )
+
+    def test_native_self_multiply_gradient(self):
+        set_backend("native")
+        values = NativeTensorBuffer(array.array("d", [1.5, -2.0, 3.25]), [3])
+        tensor = GradTensor(values, requires_grad=True)
+        tensor.mul(tensor).sum_all().backward()
+        self.assertEqual(tensor.grad, [3.0, -4.0, 6.5])
 
     def test_native_adam_matches_python_state_and_parameter_updates(self):
         initial = [[0.5, -0.25], [0.75, -1.0]]
@@ -356,6 +597,13 @@ class AutogradTests(unittest.TestCase):
         cases = [
             ([2.0, 0.0, -1.0], 1),
             ([[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]], [0, 2]),
+            (
+                [
+                    [float((index * 3) % 17 - 8) for index in range(19)],
+                    [float((index * 5) % 23 - 11) for index in range(19)],
+                ],
+                [4, 17],
+            ),
         ]
         for backend in ("python", "native"):
             try:
@@ -398,6 +646,20 @@ class AutogradTests(unittest.TestCase):
             with self.subTest(labels=labels):
                 with self.assertRaises(RuntimeErrorUray):
                     logits.cross_entropy_indices(labels)
+
+    def test_native_cross_entropy_indices_rejects_nonfinite_logits(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.subTest(invalid=invalid):
+                logits = GradTensor(
+                    [[float(index) for index in range(18)] + [invalid]],
+                    requires_grad=True,
+                )
+                with self.assertRaises(RuntimeErrorUray):
+                    logits.cross_entropy_indices([0])
 
     def test_nn_cross_entropy_indices_builtin_backpropagates(self):
         try:
@@ -455,6 +717,180 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(y.data, [[[[4.0]]]])
         self.assertEqual(x.grad, [[[[0.0, 0.0], [0.0, 1.0]]]])
 
+    def test_avg_pool2d_accumulates_overlapping_gradients_on_both_backends(self):
+        expected_output = [[[[3.0, 4.0], [6.0, 7.0]]]]
+        expected_gradient = [[[
+            [0.25, 0.5, 0.25],
+            [0.5, 1.0, 0.5],
+            [0.25, 0.5, 0.25],
+        ]]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(
+                    [[[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0],
+                       [7.0, 8.0, 9.0]]]],
+                    requires_grad=True,
+                )
+                output = source.avg_pool2d(2, 1)
+                self.assertEqual(output.data, expected_output)
+                output.sum_all().backward()
+                self.assertEqual(source.grad, expected_gradient)
+
+    def test_avg_pool2d_layer_roundtrips(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["avg_pool2d_layer"].fn([2, 2])
+                model = self.nn.members["sequential"].fn([[layer]])
+                source = GradTensor(
+                    [[[[1.0, 2.0], [3.0, 4.0]]]], requires_grad=True
+                )
+                output = self.nn.members["forward_layers"].fn(
+                    [model, source, True]
+                )
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[[[0.25, 0.25], [0.25, 0.25]]]])
+                with tempfile.TemporaryDirectory() as directory:
+                    path = str(Path(directory) / "avg_pool2d.json")
+                    self.nn.members["save_layers"].fn([model, path])
+                    restored = self.nn.members["load_layers"].fn([path])
+                    prediction = self.nn.members["forward_layers"].fn(
+                        [restored, GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]])]
+                    )
+                    self.assertEqual(prediction.shape(), [1, 1, 1, 1])
+                    self.assertEqual(prediction.sum_all().item(), 2.5)
+
+    def test_avg_pool2d_rejects_invalid_inputs(self):
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[1.0, 2.0], [3.0, 4.0]]]).avg_pool2d(0)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[1.0, 2.0], [3.0, 4.0]]]).avg_pool2d(3)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]]).avg_pool2d(2, 0)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[]]]).avg_pool2d(1)
+
+    def test_max_pool1d_routes_gradient_on_both_backends(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(
+                    [[[2.0, 2.0, 1.0, 4.0, 0.0]]],
+                    requires_grad=True,
+                )
+                output = source.max_pool1d(2, 1)
+                self.assertEqual(output.shape(), [1, 1, 4])
+                self.assertEqual(output.data, [[[2.0, 2.0, 4.0, 4.0]]])
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[[1.0, 1.0, 0.0, 2.0, 0.0]]])
+                unbatched = GradTensor(
+                    [[1.0, 4.0, 2.0, 3.0]],
+                    requires_grad=True,
+                )
+                unbatched_output = unbatched.max_pool1d(2, 2)
+                self.assertEqual(unbatched_output.shape(), [1, 2])
+                self.assertEqual(unbatched_output.data, [[4.0, 3.0]])
+                unbatched_output.sum_all().backward()
+                self.assertEqual(unbatched.grad, [[0.0, 1.0, 0.0, 1.0]])
+
+    def test_max_pool1d_layer_serializes_and_trains(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["max_pool1d_layer"].fn([2, 2])
+                model = self.nn.members["sequential"].fn([[layer]])
+                source = GradTensor(
+                    [[[1.0, 3.0, 2.0, 4.0]]],
+                    requires_grad=True,
+                )
+                output = self.nn.members["forward_layers"].fn(
+                    [model, source, True]
+                )
+                self.assertEqual(output.shape(), [1, 1, 2])
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[[0.0, 1.0, 0.0, 1.0]]])
+
+                with tempfile.TemporaryDirectory() as directory:
+                    path = str(Path(directory) / "pool1d.json")
+                    self.nn.members["save_layers"].fn([model, path])
+                    restored = self.nn.members["load_layers"].fn([path])
+                    result = self.nn.members["forward_layers"].fn(
+                        [restored, GradTensor([[[1.0, 3.0, 2.0, 4.0]]])]
+                    )
+                    self.assertEqual(result.shape(), [1, 1, 2])
+                    self.assertEqual(result.sum_all().item(), 7.0)
+
+    def test_max_pool1d_rejects_invalid_inputs(self):
+        source = GradTensor([[1.0, 2.0, 3.0]])
+        with self.assertRaises(RuntimeErrorUray):
+            source.max_pool1d(0)
+        with self.assertRaises(RuntimeErrorUray):
+            source.max_pool1d(4)
+        with self.assertRaises(RuntimeErrorUray):
+            source.max_pool1d(2, stride=0)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[[1.0, 2.0]]]]).max_pool1d(2)
+
+    def test_avg_pool1d_routes_overlapping_gradients_on_both_backends(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(
+                    [[[1.0, 2.0, 3.0, 4.0, 5.0]]],
+                    requires_grad=True,
+                )
+                output = source.avg_pool1d(3, 1)
+                self.assertEqual(output.shape(), [1, 1, 3])
+                for actual, expected in zip(
+                    _flatten_nested(output.data), [2.0, 3.0, 4.0]
+                ):
+                    self.assertAlmostEqual(actual, expected, places=12)
+                output.sum_all().backward()
+                expected_gradient = [
+                    1.0 / 3.0,
+                    2.0 / 3.0,
+                    1.0,
+                    2.0 / 3.0,
+                    1.0 / 3.0,
+                ]
+                for actual, expected in zip(
+                    source.grad[0][0], expected_gradient
+                ):
+                    self.assertAlmostEqual(actual, expected, places=12)
+
+    def test_avg_pool1d_layer_roundtrips(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["avg_pool1d_layer"].fn([2, 2])
+                model = self.nn.members["sequential"].fn([[layer]])
+                source = GradTensor([[[1.0, 2.0, 3.0, 4.0]]], True)
+                output = self.nn.members["forward_layers"].fn(
+                    [model, source, True]
+                )
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[[0.5, 0.5, 0.5, 0.5]]])
+                with tempfile.TemporaryDirectory() as directory:
+                    path = str(Path(directory) / "avg_pool1d.json")
+                    self.nn.members["save_layers"].fn([model, path])
+                    restored = self.nn.members["load_layers"].fn([path])
+                    prediction = self.nn.members["forward_layers"].fn(
+                        [restored, GradTensor([[[1.0, 2.0, 3.0, 4.0]]])]
+                    )
+                    self.assertEqual(prediction.shape(), [1, 1, 2])
+                    self.assertEqual(prediction.sum_all().item(), 5.0)
+
+    def test_avg_pool1d_rejects_invalid_inputs(self):
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[1.0, 2.0, 3.0]]).avg_pool1d(0)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[1.0, 2.0, 3.0]]).avg_pool1d(4)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[[1.0, 2.0]]]).avg_pool1d(2, 0)
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([[]]).avg_pool1d(1)
+
     def test_sequential_layers_train_with_generic_autograd(self):
         self.nn.members["rand_seed"].fn([7])
         first = self.nn.members["linear_layer"].fn([2, 4])
@@ -476,6 +912,809 @@ class AutogradTests(unittest.TestCase):
         self.assertTrue(math.isfinite(before))
         self.assertTrue(math.isfinite(after))
         self.assertNotEqual(before, after)
+
+    def test_embedding_lookup_accumulates_duplicate_token_gradients(self):
+        table_values = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+        token_ids = [[2, 1], [2, 0]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                table = GradTensor(table_values, requires_grad=True)
+                output = table.embedding(token_ids)
+                self.assertEqual(output.shape(), [2, 2, 2])
+                self.assertEqual(
+                    output.data,
+                    [
+                        [[5.0, 6.0], [3.0, 4.0]],
+                        [[5.0, 6.0], [1.0, 2.0]],
+                    ],
+                )
+                output.sum_all().backward()
+                self.assertEqual(
+                    table.grad,
+                    [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0]],
+                )
+
+    def test_index_select_gathers_and_accumulates_duplicate_gradients(self):
+        values = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+        weights = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+        expected_gradient = [[3.0, 4.0], [0.0, 0.0], [6.0, 8.0]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(values, requires_grad=True)
+                selected = source.index_select([2, 0, 2], axis=0)
+                self.assertEqual(
+                    selected.data,
+                    [[5.0, 6.0], [1.0, 2.0], [5.0, 6.0]],
+                )
+                (selected.mul(weights).sum_all()).backward()
+                self.assertEqual(source.grad, expected_gradient)
+
+    def test_conv1d_padding_stride_and_gradients_on_both_backends(self):
+        input_values = [[[1.0, 2.0, 3.0, 4.0], [0.5, -1.0, 2.0, 1.0]]]
+        weight_values = [
+            [[0.2, -0.3, 0.4], [0.1, 0.5, -0.2]]
+        ]
+        bias_values = [0.1]
+        probe = [[[1.0, -2.0, 0.5, 3.0]]]
+
+        def input_objective(candidate):
+            return GradTensor(candidate).conv1d(
+                weight_values, bias_values, padding=1
+            ).mul(probe).sum_all().item()
+
+        def weight_objective(candidate):
+            return GradTensor(input_values).conv1d(
+                candidate, bias_values, padding=1
+            ).mul(probe).sum_all().item()
+
+        expected_input_gradient = _finite_difference(
+            input_objective, input_values, [0, 1, 2]
+        )
+        expected_weight_gradient = _finite_difference(
+            weight_objective, weight_values, [0, 0, 1]
+        )
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(input_values, requires_grad=True)
+                weights = GradTensor(weight_values, requires_grad=True)
+                bias = GradTensor(bias_values, requires_grad=True)
+                output = source.conv1d(weights, bias, padding=1)
+                self.assertEqual(output.shape(), [1, 1, 4])
+                (output.mul(probe).sum_all()).backward()
+                self.assertAlmostEqual(
+                    source.grad[0][1][2], expected_input_gradient, places=6
+                )
+                self.assertAlmostEqual(
+                    weights.grad[0][0][1],
+                    expected_weight_gradient,
+                    places=6,
+                )
+                self.assertAlmostEqual(
+                    bias.grad[0], sum(probe[0][0]), places=6
+                )
+
+                stride_output = GradTensor([[1.0, 2.0, 3.0, 4.0]]).conv1d(
+                    [[[1.0, 1.0]]], stride=2, padding=1
+                )
+                self.assertEqual(stride_output.shape(), [1, 3])
+                self.assertEqual(stride_output.data, [[1.0, 5.0, 4.0]])
+
+    def test_conv1d_dilation_forward_and_backward_on_both_backends(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(
+                    [[1.0, 2.0, 3.0, 4.0, 5.0]], requires_grad=True
+                )
+                weights = GradTensor([[[1.0, 1.0]]], requires_grad=True)
+                output = source.conv1d(weights, dilation=2)
+                self.assertEqual(output.shape(), [1, 3])
+                self.assertEqual(output.data, [[4.0, 6.0, 8.0]])
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[1.0, 1.0, 2.0, 1.0, 1.0]])
+                self.assertEqual(weights.grad, [[[6.0, 12.0]]])
+
+                padded_source = GradTensor(
+                    [[1.0, 2.0, 3.0, 4.0, 5.0]],
+                    requires_grad=True,
+                )
+                padded_weights = GradTensor(
+                    [[[1.0, 1.0]]], requires_grad=True
+                )
+                padded_output = padded_source.conv1d(
+                    padded_weights, padding=2, dilation=2
+                )
+                self.assertEqual(
+                    padded_output.data, [[1.0, 2.0, 4.0, 6.0, 8.0, 4.0, 5.0]]
+                )
+                padded_output.sum_all().backward()
+                self.assertEqual(padded_source.grad, [[2.0] * 5])
+                self.assertEqual(padded_weights.grad, [[[15.0, 15.0]]])
+
+    def test_conv1d_dilation_im2col_matches_python(self):
+        input_values = [[[float(index + 1) for index in range(100)]]]
+        kernel = [0.01 * (index + 1) for index in range(9)]
+        weight_values = [[kernel[:] for _ in range(1)] for _ in range(64)]
+        results = []
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(input_values, requires_grad=True)
+                weights = GradTensor(weight_values, requires_grad=True)
+                output = source.conv1d(weights, dilation=2)
+                output.sum_all().backward()
+                results.append(
+                    (output.data, source.grad, weights.grad)
+                )
+        for python_result, native_result in zip(*results):
+            python_values = _flatten_nested(python_result)
+            native_values = _flatten_nested(native_result)
+            self.assertEqual(len(python_values), len(native_values))
+            for actual, expected in zip(native_values, python_values):
+                self.assertAlmostEqual(actual, expected, places=8)
+
+    def test_conv1d_dilation_layer_roundtrips_without_dependencies(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["conv1d_layer"].fn(
+                    [1, 1, 2, 1, 0, 2]
+                )
+                model = self.nn.members["sequential"].fn([[layer]])
+                source = GradTensor([[[1.0, 2.0, 3.0, 4.0, 5.0]]])
+                expected = self.nn.members["forward_layers"].fn(
+                    [model, source]
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    path = str(Path(directory) / "dilated_conv1d.json")
+                    self.nn.members["save_layers"].fn([model, path])
+                    restored = self.nn.members["load_layers"].fn([path])
+                    self.assertEqual(restored["layers"][0]["dilation"], 2)
+                    actual = self.nn.members["forward_layers"].fn(
+                        [restored, source]
+                    )
+                    self.assertEqual(actual.data, expected.data)
+
+    def test_conv1d_rejects_invalid_dimensions_and_options(self):
+        source = GradTensor([[1.0, 2.0, 3.0]])
+        weights = [[[1.0, 1.0]]]
+        with self.assertRaises(RuntimeErrorUray):
+            GradTensor([1.0, 2.0]).conv1d(weights)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d([[[1.0], [2.0]]])
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d(weights, stride=0)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d(weights, padding=-1)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d(weights, dilation=0)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d(weights, dilation=True)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv1d([[[1.0, 1.0, 1.0, 1.0]]])
+
+    def test_conv1d_im2col_native_gradients(self):
+        input_values = [
+            [[float(index + 1) for index in range(100)]]
+        ]
+        kernel = [0.01 * (index + 1) for index in range(9)]
+        weight_values = [[kernel[:] for _ in range(1)] for _ in range(64)]
+        set_backend("native")
+        source = GradTensor(input_values, requires_grad=True)
+        weights = GradTensor(weight_values, requires_grad=True)
+
+        source.conv1d(weights, padding=4).sum_all().backward()
+
+        for kernel_index in range(9):
+            expected_weight_gradient = 0.0
+            for output_index in range(100):
+                input_index = output_index + kernel_index - 4
+                if 0 <= input_index < 100:
+                    expected_weight_gradient += input_index + 1
+            self.assertAlmostEqual(
+                weights.grad[0][0][kernel_index],
+                expected_weight_gradient,
+                places=9,
+            )
+            self.assertAlmostEqual(
+                weights.grad[63][0][kernel_index],
+                expected_weight_gradient,
+                places=9,
+            )
+
+        for input_index in range(100):
+            expected_input_gradient = sum(
+                64 * kernel[kernel_index]
+                for kernel_index in range(9)
+                if 0 <= input_index - kernel_index + 4 < 100
+            )
+            self.assertAlmostEqual(
+                source.grad[0][0][input_index],
+                expected_input_gradient,
+                places=9,
+            )
+
+    def test_conv1d_large_profile_matches_python(self):
+        input_values = [
+            [
+                [((batch * 3 + channel * 5 + position) % 17 - 8) / 19.0
+                 for position in range(80)]
+                for channel in range(4)
+            ]
+            for batch in range(2)
+        ]
+        weight_values = [
+            [
+                [((out + channel * 2 + kernel) % 11 - 5) / 31.0
+                 for kernel in range(3)]
+                for channel in range(4)
+            ]
+            for out in range(8)
+        ]
+        bias_values = [(index - 3) / 23.0 for index in range(8)]
+        results = []
+        for backend in ("python", "native"):
+            set_backend(backend)
+            source = GradTensor(input_values, requires_grad=True)
+            weights = GradTensor(weight_values, requires_grad=True)
+            bias = GradTensor(bias_values, requires_grad=True)
+            output = source.conv1d(weights, bias)
+            loss = output.mul(output).mean()
+            loss.backward()
+            results.append((
+                output.data,
+                loss.item(),
+                source.grad,
+                weights.grad,
+                bias.grad,
+            ))
+        for python_values, native_values in zip(
+            _flatten_nested(list(results[0])),
+            _flatten_nested(list(results[1])),
+        ):
+            self.assertAlmostEqual(python_values, native_values, places=8)
+
+    def test_conv1d_operator_is_exposed_in_nn_module(self):
+        source_data = [[[1.0, 2.0, 3.0, 4.0]]]
+        weight_data = [[[1.0, -1.0]]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = self.nn.members["tensor"].fn(
+                    [source_data, True]
+                )
+                weights = self.nn.members["tensor"].fn(
+                    [weight_data, True]
+                )
+                output = self.nn.members["conv1d"].fn(
+                    [source, weights, None, 1, 0]
+                )
+                self.assertEqual(output.shape(), [1, 1, 3])
+                self.assertEqual(output.data, [[[-1.0, -1.0, -1.0]]])
+                output.sum_all().backward()
+                self.assertEqual(source.grad, [[[1.0, 0.0, 0.0, -1.0]]])
+
+    def test_conv1d_layer_trains_and_roundtrips_without_dependencies(self):
+        input_values = [[[0.2, -0.4, 0.7, 0.1]]]
+        targets = [[[0.0, 0.0, 0.0, 0.0]]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([43])
+                layer = self.nn.members["conv1d_layer"].fn(
+                    [1, 1, 3, 1, 1]
+                )
+                model = self.nn.members["sequential"].fn([[layer]])
+                inputs = self.nn.members["tensor"].fn([input_values])
+                target = self.nn.members["tensor"].fn([targets])
+
+                def current_loss(training=False):
+                    prediction = self.nn.members["forward_layers"].fn(
+                        [model, inputs, training]
+                    )
+                    delta = prediction.sub(target)
+                    return delta.mul(delta).mean()
+
+                initial_loss = current_loss().item()
+                parameters = self.nn.members["parameters"].fn([model])
+                for _ in range(20):
+                    self.nn.members["zero_grad"].fn([model])
+                    loss = current_loss(training=True)
+                    self.nn.members["backward"].fn([loss])
+                    self.nn.members["sgd_update"].fn([parameters, 0.05])
+                final_loss = current_loss().item()
+                self.assertLess(final_loss, initial_loss)
+
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "conv1d.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                actual = self.nn.members["forward_layers"].fn(
+                    [model, inputs, False]
+                ).data
+                restored_output = self.nn.members["forward_layers"].fn(
+                    [restored, inputs, False]
+                ).data
+                self.assertEqual(restored_output, actual)
+
+    def test_index_select_supports_nonleading_axis(self):
+        values = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                source = GradTensor(values, requires_grad=True)
+                selected = source.index_select([2, 0], axis=1)
+                self.assertEqual(selected.data, [[3.0, 1.0], [6.0, 4.0]])
+                selected.sum_all().backward()
+                self.assertEqual(
+                    source.grad, [[1.0, 0.0, 1.0], [1.0, 0.0, 1.0]]
+                )
+
+    def test_index_add_scatter_adds_and_routes_gradients(self):
+        base_values = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+        update_values = [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]]
+        weights = [[2.0, 3.0], [4.0, 5.0], [6.0, 7.0]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                base = GradTensor(base_values, requires_grad=True)
+                updates = GradTensor(update_values, requires_grad=True)
+                output = base.index_add([2, 1, 2], updates, axis=0)
+                self.assertEqual(
+                    output.data, [[1.0, 2.0], [33.0, 44.0], [65.0, 86.0]]
+                )
+                (output.mul(weights).sum_all()).backward()
+                self.assertEqual(base.grad, weights)
+                self.assertEqual(
+                    updates.grad, [[6.0, 7.0], [4.0, 5.0], [6.0, 7.0]]
+                )
+
+    def test_index_add_supports_nonleading_axis(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                base = GradTensor(
+                    [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+                    requires_grad=True,
+                )
+                updates = GradTensor(
+                    [[10.0, 20.0], [30.0, 40.0]],
+                    requires_grad=True,
+                )
+                output = base.index_add([2, 0], updates, axis=1)
+                self.assertEqual(
+                    output.data,
+                    [[21.0, 2.0, 13.0], [44.0, 5.0, 36.0]],
+                )
+                output.sum_all().backward()
+                self.assertEqual(
+                    base.grad, [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
+                )
+                self.assertEqual(
+                    updates.grad, [[1.0, 1.0], [1.0, 1.0]]
+                )
+
+    def test_index_operations_reject_invalid_shapes_and_indices(self):
+        source = GradTensor([[1.0, 2.0], [3.0, 4.0]])
+        for indices in ([], [-1], [2], [True], [0.5], "0"):
+            with self.subTest(indices=indices):
+                with self.assertRaises(RuntimeErrorUray):
+                    source.index_select(indices)
+        with self.assertRaises(RuntimeErrorUray):
+            source.index_select([0], axis=2)
+        with self.assertRaises(RuntimeErrorUray):
+            source.index_add([0, 1], [[1.0, 2.0]], axis=0)
+
+    def test_index_operations_are_exposed_in_nn_module(self):
+        source = self.nn.members["tensor"].fn([[[1.0], [2.0], [3.0]]])
+        selected = self.nn.members["index_select"].fn([source, [2, 0], 0])
+        self.assertEqual(selected.data, [[3.0], [1.0]])
+        base = self.nn.members["tensor"].fn([[[0.0], [0.0], [0.0]]])
+        updates = self.nn.members["tensor"].fn([[[2.0], [5.0], [7.0]]])
+        added = self.nn.members["index_add"].fn([base, [1, 1, 2], updates])
+        self.assertEqual(added.data, [[0.0], [7.0], [7.0]])
+
+    def test_graph_conv_layer_trains_and_roundtrips_without_dependencies(self):
+        features_data = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        targets_data = [[0.4, 0.2], [0.2, 0.4], [0.4, 0.4]]
+        sources = [0, 1, 2, 0, 1, 2]
+        targets = [0, 1, 2, 1, 2, 0]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([71])
+                graph_layer = self.nn.members["graph_conv_layer"].fn(
+                    [2, 2, sources, targets]
+                )
+                model = self.nn.members["sequential"].fn([[graph_layer]])
+                features = self.nn.members["tensor"].fn([features_data])
+                target = self.nn.members["tensor"].fn([targets_data])
+
+                def current_loss(training=False):
+                    prediction = self.nn.members["forward_layers"].fn(
+                        [model, features, training]
+                    )
+                    difference = prediction.sub(target)
+                    return difference.mul(difference).mean()
+
+                initial_loss = current_loss().item()
+                parameters = self.nn.members["parameters"].fn([model])
+                for _ in range(20):
+                    self.nn.members["zero_grad"].fn([model])
+                    loss = current_loss(training=True)
+                    self.nn.members["backward"].fn([loss])
+                    self.nn.members["sgd_update"].fn([parameters, 0.05])
+                final_loss = current_loss().item()
+                self.assertLess(final_loss, initial_loss)
+
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "graph.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                before = self.nn.members["forward_layers"].fn(
+                    [model, features, False]
+                ).data
+                after = self.nn.members["forward_layers"].fn(
+                    [restored, features, False]
+                ).data
+                self.assertEqual(after, before)
+
+    def test_embedding_rejects_invalid_indices_and_preserves_model_roundtrip(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([13])
+                layer = self.nn.members["embedding_layer"].fn([5, 3])
+                model = self.nn.members["sequential"].fn([[layer]])
+                token_ids = [1, 4, 1]
+                before = self.nn.members["forward_layers"].fn(
+                    [model, token_ids]
+                ).data
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "embedding.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                after = self.nn.members["forward_layers"].fn(
+                    [restored, token_ids]
+                ).data
+                self.assertEqual(before, after)
+
+        set_backend("python")
+        table = GradTensor([[1.0], [2.0]], requires_grad=True)
+        for invalid in ([0.5], [-1], [2], []):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(RuntimeErrorUray):
+                    table.embedding(invalid)
+
+    def test_positional_encoding_broadcasts_and_preserves_input_gradients(self):
+        input_values = [
+            [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+        ]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["positional_encoding_layer"].fn([4, 3])
+                self.assertFalse(layer["W"].requires_grad)
+                model = self.nn.members["sequential"].fn([[layer]])
+                inputs = GradTensor(input_values, requires_grad=True)
+                output = self.nn.members["forward_layers"].fn(
+                    [model, inputs]
+                )
+                self.assertEqual(output.shape(), [2, 2, 3])
+                self.assertEqual(
+                    output.data[0][0], [1.0, 3.0, 3.0]
+                )
+                output.sum_all().backward()
+                self.assertEqual(
+                    inputs.grad,
+                    [
+                        [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+                        [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+                    ],
+                )
+                self.assertEqual(
+                    self.nn.members["parameters"].fn([model]), []
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "positional.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                restored_output = self.nn.members["forward_layers"].fn(
+                    [restored, input_values]
+                )
+                self.assertEqual(restored_output.data, output.data)
+
+        set_backend("python")
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["positional_encoding_layer"].fn([2, 3])
+        ]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["forward_layers"].fn(
+                [model, [[1.0, 2.0, 3.0]] * 3]
+            )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["forward_layers"].fn(
+                [model, [[1.0, 2.0]]]
+            )
+
+    def test_recurrent_layers_backpropagate_through_batched_sequences(self):
+        input_values = [
+            [[0.2, -0.1], [0.3, 0.4], [-0.2, 0.5]],
+            [[-0.3, 0.6], [0.1, -0.4], [0.7, 0.2]],
+        ]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                outputs = {}
+                configurations = [
+                    (kind, 1, False) for kind in ("rnn", "lstm", "gru")
+                ] + [
+                    ("rnn", 2, False),
+                    ("rnn", 1, True),
+                    ("lstm", 2, True),
+                    ("gru", 2, True),
+                ]
+                for kind, num_layers, bidirectional in configurations:
+                    with self.subTest(
+                        kind=kind,
+                        num_layers=num_layers,
+                        bidirectional=bidirectional,
+                    ):
+                        self.nn.members["rand_seed"].fn([71])
+                        layer = self.nn.members[f"{kind}_layer"].fn(
+                            [2, 3, num_layers, bidirectional]
+                        )
+                        model = self.nn.members["sequential"].fn([[layer]])
+                        inputs = GradTensor(input_values, requires_grad=True)
+                        output = self.nn.members["forward_layers"].fn(
+                            [model, inputs]
+                        )
+                        output_features = 3 * (2 if bidirectional else 1)
+                        self.assertEqual(
+                            output.shape(), [2, 3, output_features]
+                        )
+                        output_data = output.data
+                        loss = output.mul(output).mean()
+                        loss.backward()
+                        parameters = self.nn.members["parameters"].fn([model])
+                        self.assertTrue(parameters)
+                        self.assertTrue(
+                            all(parameter.grad is not None for parameter in parameters)
+                        )
+                        self.assertTrue(
+                            all(
+                                math.isfinite(value)
+                                for value in _flatten_nested(inputs.grad)
+                            )
+                        )
+
+                        def objective(candidate):
+                            prediction = self.nn.members["forward_layers"].fn(
+                                [model, candidate]
+                            )
+                            return prediction.mul(prediction).mean().item()
+
+                        numeric = _finite_difference(
+                            objective, input_values, [0, 0, 0]
+                        )
+                        self.assertAlmostEqual(
+                            inputs.grad[0][0][0], numeric, places=5
+                        )
+                        with tempfile.TemporaryDirectory() as directory:
+                            checkpoint = str(
+                                Path(directory)
+                                / f"{kind}-{num_layers}-{bidirectional}.json"
+                            )
+                            self.nn.members["save_layers"].fn(
+                                [model, checkpoint]
+                            )
+                            restored = self.nn.members["load_layers"].fn(
+                                [checkpoint]
+                            )
+                        restored_output = self.nn.members[
+                            "forward_layers"
+                        ].fn([restored, input_values])
+                        self.assertEqual(restored_output.data, output_data)
+                        single_sequence = self.nn.members[
+                            "forward_layers"
+                        ].fn([model, input_values[0]])
+                        self.assertEqual(
+                            single_sequence.shape(),
+                            [3, output_features],
+                        )
+
+    def test_recurrent_forward_carries_initial_states_between_chunks(self):
+        sequence = [[0.2, 0.1], [-0.3, 0.6], [0.7, -0.2]]
+        for backend in ("python", "native"):
+            for kind in ("rnn", "lstm", "gru"):
+                with self.subTest(backend=backend, kind=kind):
+                    set_backend(backend)
+                    self.nn.members["rand_seed"].fn([97])
+                    layer = self.nn.members[f"{kind}_layer"].fn([2, 3, 2])
+                    first_input = GradTensor(sequence[:2], requires_grad=True)
+                    first = self.nn.members["recurrent_forward"].fn(
+                        [layer, first_input]
+                    )
+                    second_input = GradTensor(sequence[2:], requires_grad=True)
+                    second = self.nn.members["recurrent_forward"].fn(
+                        [layer, second_input, first["states"]]
+                    )
+                    full = self.nn.members["recurrent_forward"].fn(
+                        [layer, sequence]
+                    )
+                    joined = (
+                        first["output"].data + second["output"].data
+                    )
+                    self.assertEqual(joined, full["output"].data)
+                    self.assertEqual(len(first["states"]), 2)
+                    second["output"].sum_all().backward()
+                    self.assertIsNotNone(first_input.grad)
+                    self.assertIsNotNone(second_input.grad)
+
+        set_backend("python")
+        layer = self.nn.members["rnn_layer"].fn([2, 3])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["recurrent_forward"].fn(
+                [layer, sequence, [[0.0, 0.0]]]
+            )
+
+    def test_recurrent_variable_lengths_mask_padding_and_gradients(self):
+        batch = [
+            [[0.2, -0.1], [0.3, 0.4], [-0.2, 0.5]],
+            [[-0.3, 0.6], [0.0, 0.0], [0.0, 0.0]],
+        ]
+        lengths = [3, 1]
+        for backend in ("python", "native"):
+            for kind, bidirectional in (
+                ("rnn", False),
+                ("lstm", True),
+                ("gru", True),
+            ):
+                with self.subTest(
+                    backend=backend, kind=kind, bidirectional=bidirectional
+                ):
+                    set_backend(backend)
+                    self.nn.members["rand_seed"].fn([121])
+                    layer = self.nn.members[f"{kind}_layer"].fn(
+                        [2, 3, 2, bidirectional]
+                    )
+                    model = self.nn.members["sequential"].fn([[layer]])
+                    inputs = GradTensor(batch, requires_grad=True)
+                    output = self.nn.members["forward_layers"].fn(
+                        [model, inputs, False, lengths]
+                    )
+                    output_features = 3 * (2 if bidirectional else 1)
+                    self.assertEqual(output.shape(), [2, 3, output_features])
+                    self.assertEqual(
+                        output.data[1][1:],
+                        [[0.0] * output_features, [0.0] * output_features],
+                    )
+                    unpadded = self.nn.members["forward_layers"].fn(
+                        [model, batch[1][:1]]
+                    )
+                    self.assertEqual(output.data[1][0], unpadded.data[0])
+                    output.sum_all().backward()
+                    self.assertEqual(inputs.grad[1][1:], [[0.0, 0.0], [0.0, 0.0]])
+
+                    result = self.nn.members["recurrent_forward"].fn(
+                        [layer, batch, lengths]
+                    )
+                    self.assertEqual(result["output"].data, output.data)
+                    self.assertEqual(
+                        len(result["states"]), 2 * (2 if bidirectional else 1)
+                    )
+
+        set_backend("python")
+        layer = self.nn.members["gru_layer"].fn([2, 3])
+        sequence_model = self.nn.members["sequential"].fn([[layer]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["forward_layers"].fn(
+                [sequence_model, batch, False, [3.0, 1]]
+            )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["recurrent_forward"].fn([layer, batch, [3]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["recurrent_forward"].fn([layer, batch, [3, 0]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["recurrent_forward"].fn([layer, batch, [3, 4]])
+
+    def test_recurrent_dropout_only_runs_between_stacked_training_layers(self):
+        input_values = [
+            [[0.2, -0.1], [0.3, 0.4], [-0.2, 0.5]],
+            [[-0.3, 0.6], [0.1, -0.4], [0.7, 0.2]],
+        ]
+        for invalid_dropout in (-0.1, 1.0, float("nan")):
+            with self.assertRaises(RuntimeErrorUray):
+                self.nn.members["gru_layer"].fn(
+                    [2, 3, 2, False, invalid_dropout]
+                )
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                layer = self.nn.members["gru_layer"].fn(
+                    [2, 3, 2, False, 0.5]
+                )
+                model = self.nn.members["sequential"].fn([[layer]])
+                self.nn.members["rand_seed"].fn([321])
+                training_a = self.nn.members["forward_layers"].fn(
+                    [model, input_values, True]
+                ).data
+                self.nn.members["rand_seed"].fn([321])
+                training_b = self.nn.members["forward_layers"].fn(
+                    [model, input_values, True]
+                ).data
+                self.assertEqual(training_a, training_b)
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "dropout-rnn.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                self.nn.members["rand_seed"].fn([321])
+                restored_training = self.nn.members["forward_layers"].fn(
+                    [restored, input_values, True]
+                ).data
+                self.assertEqual(training_a, restored_training)
+                self.nn.members["rand_seed"].fn([321])
+                eval_a = self.nn.members["forward_layers"].fn(
+                    [model, input_values, False]
+                ).data
+                self.nn.members["rand_seed"].fn([19])
+                eval_b = self.nn.members["forward_layers"].fn(
+                    [model, input_values, False]
+                ).data
+                self.assertEqual(eval_a, eval_b)
+                self.assertNotEqual(training_a, eval_a)
+
+                single_layer = self.nn.members["gru_layer"].fn(
+                    [2, 3, 1, False, 0.5]
+                )
+                single_model = self.nn.members["sequential"].fn(
+                    [[single_layer]]
+                )
+                self.nn.members["rand_seed"].fn([321])
+                single_training = self.nn.members["forward_layers"].fn(
+                    [single_model, input_values, True]
+                ).data
+                self.nn.members["rand_seed"].fn([19])
+                single_eval = self.nn.members["forward_layers"].fn(
+                    [single_model, input_values, False]
+                ).data
+                self.assertEqual(single_training, single_eval)
+
+    def test_recurrent_variable_lengths_train_and_evaluate_masked_steps(self):
+        set_backend("python")
+        self.nn.members["rand_seed"].fn([411])
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["gru_layer"].fn([2, 1]),
+        ]])
+        inputs = [
+            [[0.2, -0.1], [0.3, 0.4], [-0.2, 0.5]],
+            [[-0.3, 0.6], [0.0, 0.0], [0.0, 0.0]],
+        ]
+        targets = [
+            [[0.1], [0.2], [0.3]],
+            [[0.4], [0.0], [0.0]],
+        ]
+        lengths = [3, 1]
+        history = self.nn.members["train_sequence_layers"].fn([
+            model, inputs, targets, lengths, 1, 0.01, 2,
+            "mse", "sgd", False,
+        ])
+        self.assertEqual(len(history), 1)
+        self.assertTrue(math.isfinite(history[0]))
+        loss, accuracy = self.nn.members["evaluate_sequence_layers"].fn(
+            [model, inputs, targets, lengths, "mse"]
+        )
+        self.assertTrue(math.isfinite(loss))
+        self.assertGreaterEqual(accuracy, 0.0)
+        self.assertLessEqual(accuracy, 1.0)
+        predictions = self.nn.members["predict_sequence_layers"].fn(
+            [model, inputs, lengths]
+        )
+        self.assertEqual(predictions[1][1:], [[0.0], [0.0]])
 
     def test_cnn_layers_compose_and_backpropagate(self):
         self.nn.members["rand_seed"].fn([11])
@@ -756,6 +1995,276 @@ class AutogradTests(unittest.TestCase):
         changed_output = make_attention(changed_future).data
         self.assertEqual(causal_output[0], changed_output[0])
 
+    def test_cross_attention_and_padding_masks_backpropagate(self):
+        query_values = [
+            [0.1, 0.2, -0.1, 0.4],
+            [0.5, -0.2, 0.3, 0.7],
+        ]
+        context_values = [
+            [0.2, -0.1, 0.3],
+            [0.5, 0.6, -0.2],
+            [0.7, -0.3, 0.1],
+        ]
+        key_mask = [False, False, True]
+        query_mask = [False, True]
+        probe = [
+            [0.2, -0.4, 0.7, 0.1],
+            [-0.3, 0.5, 0.2, -0.8],
+        ]
+        results = []
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([211])
+                layer = self.nn.members["cross_attention_layer"].fn(
+                    [4, 3, 2]
+                )
+                model = self.nn.members["sequential"].fn([[layer]])
+                query = GradTensor(query_values, requires_grad=True)
+                context = GradTensor(context_values, requires_grad=True)
+                output = self.nn.members["forward_layers"].fn([
+                    model, query, False, context, key_mask, query_mask,
+                ])
+                direct_output = self.nn.members["cross_attention_forward"].fn([
+                    layer, query_values, context_values,
+                    key_mask, query_mask,
+                ])
+                self.assertEqual(output.shape(), [2, 4])
+                self.assertEqual(direct_output.data, output.data)
+                self.assertEqual(output.data[1], [0.0] * 4)
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["forward_layers"].fn([
+                        model, query_values, False, context_values,
+                        [True, True, True], query_mask,
+                    ])
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["cross_attention_forward"].fn([
+                        layer, query_values, context_values,
+                        [False, 0, False], query_mask,
+                    ])
+                output.mul(probe).sum_all().backward()
+                self.assertEqual(query.grad[1], [0.0] * 4)
+                self.assertEqual(context.grad[2], [0.0] * 3)
+                parameters = self.nn.members["parameters"].fn([model])
+                self.assertEqual(len(parameters), 8)
+                self.assertTrue(all(parameter.grad is not None for parameter in parameters))
+
+                def query_objective(candidate):
+                    result = self.nn.members["forward_layers"].fn([
+                        model, candidate, False, context_values,
+                        key_mask, query_mask,
+                    ])
+                    return result.mul(probe).sum_all().item()
+
+                numeric_query = _finite_difference(
+                    query_objective, query_values, [0, 1]
+                )
+                self.assertAlmostEqual(query.grad[0][1], numeric_query, places=5)
+
+                def context_objective(candidate):
+                    result = self.nn.members["forward_layers"].fn([
+                        model, query_values, False, candidate,
+                        key_mask, query_mask,
+                    ])
+                    return result.mul(probe).sum_all().item()
+
+                numeric_context = _finite_difference(
+                    context_objective, context_values, [1, 2]
+                )
+                self.assertAlmostEqual(
+                    context.grad[1][2], numeric_context, places=5
+                )
+
+                changed_context = [row[:] for row in context_values]
+                changed_context[2] = [100.0, -80.0, 70.0]
+                changed_output = self.nn.members["forward_layers"].fn([
+                    model, query_values, False, changed_context,
+                    key_mask, query_mask,
+                ])
+                self.assertEqual(changed_output.data[0], output.data[0])
+                results.append(output.data)
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "cross-attention.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                restored_output = self.nn.members["forward_layers"].fn([
+                    restored, query_values, False, context_values,
+                    key_mask, query_mask,
+                ])
+                self.assertEqual(restored_output.data, output.data)
+                batched_output = self.nn.members["forward_layers"].fn([
+                    model,
+                    [query_values, query_values],
+                    False,
+                    [context_values, context_values],
+                    [key_mask, [False, True, True]],
+                    [query_mask, query_mask],
+                ])
+                self.assertEqual(batched_output.shape(), [2, 2, 4])
+                self.assertEqual(batched_output.data[1][1], [0.0] * 4)
+        for expected, actual in zip(
+            _flatten_nested(results[0]), _flatten_nested(results[1])
+        ):
+            self.assertAlmostEqual(expected, actual, places=12)
+
+    def test_cross_attention_multi_input_train_evaluate_predict(self):
+        queries = [
+            [[0.1 + index * 0.03, 0.2, -0.1, 0.4],
+             [0.5, -0.2, 0.3, 0.7]]
+            for index in range(4)
+        ]
+        contexts = [
+            [[0.2, -0.1, 0.3], [0.5, 0.6, -0.2], [9.0, 9.0, 9.0]]
+            for _ in range(4)
+        ]
+        targets = [
+            [[1.0, 0.0], [0.0, 1.0]]
+            for _ in range(4)
+        ]
+        key_masks = [[False, False, True] for _ in range(4)]
+        query_masks = [[False, True] for _ in range(4)]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([41])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["transformer_decoder_block"].fn(
+                        [4, 3, 2, 8, 0.0, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 2]),
+                ]])
+                parameters = self.nn.members["parameters"].fn([model])
+                before = [copy.deepcopy(parameter.data) for parameter in parameters]
+                history = self.nn.members[
+                    "train_cross_attention_layers"
+                ].fn([
+                    model, queries, contexts, targets, 2, 0.01, 2,
+                    "cce", "sgd", False, key_masks, query_masks,
+                ])
+                self.assertEqual(len(history), 2)
+                self.assertTrue(all(math.isfinite(value) for value in history))
+                self.assertTrue(
+                    any(
+                        old != parameter.data
+                        for old, parameter in zip(before, parameters)
+                    )
+                )
+                loss, accuracy = self.nn.members[
+                    "evaluate_cross_attention_layers"
+                ].fn([model, queries, contexts, targets, "cce", key_masks, query_masks])
+                self.assertTrue(math.isfinite(loss))
+                self.assertGreaterEqual(accuracy, 0.0)
+                self.assertLessEqual(accuracy, 1.0)
+                predictions = self.nn.members[
+                    "predict_cross_attention_layers"
+                ].fn([model, queries, contexts, None, key_masks, query_masks])
+                self.assertEqual(len(predictions), 4)
+                self.assertEqual(predictions[0][1], [0.0, 0.0])
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["evaluate_cross_attention_layers"].fn([
+                        model, queries, contexts, targets, "cce",
+                        [[False, 0, True] for _ in range(4)], query_masks,
+                    ])
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["train_cross_attention_layers"].fn([
+                        model, queries, contexts, targets, 1, 0.01, 2,
+                        "cce", "sgd", False, key_masks,
+                        [[True, True] for _ in range(4)],
+                    ])
+
+    def test_transformer_decoder_block_masks_gradients_and_checkpoint(self):
+        queries = [
+            [0.1, 0.2, -0.1, 0.4],
+            [0.5, -0.2, 0.3, 0.7],
+        ]
+        contexts = [
+            [0.2, -0.1, 0.3],
+            [0.5, 0.6, -0.2],
+            [0.7, -0.3, 0.1],
+        ]
+        key_mask = [False, False, True]
+        query_mask = [False, True]
+        probe = [[0.2, -0.4, 0.7, 0.1], [-0.3, 0.5, 0.2, -0.8]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([821])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["transformer_decoder_block"].fn(
+                        [4, 3, 2, 8, 0.0, True]
+                    ),
+                ]])
+                output = self.nn.members["forward_layers"].fn([
+                    model, queries, False, contexts, key_mask, query_mask,
+                ])
+                self.assertEqual(output.shape(), [2, 4])
+                self.assertEqual(output.data[1], [0.0] * 4)
+                output.mul(probe).sum_all().backward()
+                parameters = self.nn.members["parameters"].fn([model])
+                self.assertTrue(parameters)
+                self.assertTrue(all(parameter.grad is not None for parameter in parameters))
+
+                changed_context = copy.deepcopy(contexts)
+                changed_context[2] = [100.0, -80.0, 70.0]
+                changed = self.nn.members["forward_layers"].fn([
+                    model, queries, False, changed_context,
+                    key_mask, query_mask,
+                ])
+                self.assertEqual(changed.data, output.data)
+
+                with tempfile.TemporaryDirectory() as directory:
+                    checkpoint = str(Path(directory) / "decoder-block.json")
+                    self.nn.members["save_layers"].fn([model, checkpoint])
+                    restored = self.nn.members["load_layers"].fn([checkpoint])
+                restored_output = self.nn.members["forward_layers"].fn([
+                    restored, queries, False, contexts, key_mask, query_mask,
+                ])
+                self.assertEqual(restored_output.data, output.data)
+
+        for backend in ("python", "native"):
+            set_backend(backend)
+            self.nn.members["rand_seed"].fn([219])
+            layer = self.nn.members["self_attention_layer"].fn([4, 2])
+            model = self.nn.members["sequential"].fn([[layer]])
+            padded_batch = [
+                [
+                    [0.1, 0.2, 0.3, 0.4],
+                    [0.5, -0.1, 0.2, 0.7],
+                    [9.0, 9.0, 9.0, 9.0],
+                ],
+                [
+                    [-0.2, 0.4, 0.1, 0.6],
+                    [8.0, 8.0, 8.0, 8.0],
+                    [7.0, 7.0, 7.0, 7.0],
+                ],
+            ]
+            padding_mask = [
+                [False, False, True],
+                [False, True, True],
+            ]
+            values = GradTensor(padded_batch, requires_grad=True)
+            masked = self.nn.members["forward_layers"].fn(
+                [model, values, False, padding_mask]
+            )
+            direct_masked = self.nn.members["self_attention_forward"].fn(
+                [layer, padded_batch, padding_mask]
+            )
+            self.assertEqual(direct_masked.data, masked.data)
+            self.assertEqual(masked.data[0][2], [0.0] * 4)
+            self.assertEqual(masked.data[1][1:], [[0.0] * 4, [0.0] * 4])
+            changed = copy.deepcopy(padded_batch)
+            changed[0][2] = [-50.0, 40.0, -30.0, 20.0]
+            changed[1][1] = [90.0, -80.0, 70.0, -60.0]
+            changed[1][2] = [-100.0, 80.0, -70.0, 60.0]
+            changed_output = self.nn.members["forward_layers"].fn(
+                [model, changed, False, padding_mask]
+            )
+            self.assertEqual(changed_output.data[0][:2], masked.data[0][:2])
+            self.assertEqual(changed_output.data[1][0], masked.data[1][0])
+            masked.sum_all().backward()
+            self.assertEqual(values.grad[0][2], [0.0] * 4)
+            self.assertEqual(values.grad[1][1:], [[0.0] * 4, [0.0] * 4])
+
     def test_attention_numpy_matches_python_and_batched_shape(self):
         try:
             import numpy  # noqa: F401
@@ -826,8 +2335,16 @@ class AutogradTests(unittest.TestCase):
         ]
         for values, causal, probe in cases:
             results = []
-            for backend in ("python", "native"):
+            for backend, specialized in (
+                ("python", False),
+                ("native", False),
+                ("native", True),
+            ):
                 set_backend(backend)
+                if backend == "native":
+                    get_native().use_specialized_attention_head_gemm = (
+                        specialized
+                    )
                 x = GradTensor(values, requires_grad=True)
                 weights = [
                     GradTensor(matrix, requires_grad=True) for _ in range(4)
@@ -853,11 +2370,150 @@ class AutogradTests(unittest.TestCase):
                     [weight.grad for weight in weights],
                     [bias.grad for bias in layer_biases],
                 ))
-            for expected, actual in zip(results[0], results[1]):
-                for left, right in zip(
-                    _flatten_nested(expected), _flatten_nested(actual)
-                ):
-                    self.assertAlmostEqual(left, right, places=10)
+            for result in results[1:]:
+                for expected, actual in zip(results[0], result):
+                    for left, right in zip(
+                        _flatten_nested(expected), _flatten_nested(actual)
+                    ):
+                        self.assertAlmostEqual(left, right, places=10)
+        get_native().use_specialized_attention_head_gemm = False
+
+    def test_causal_attention_triangular_backward_matches_python(self):
+        data = [
+            [
+                [
+                    float((batch * 17 + row * 7 + feature * 3) % 19 - 9) / 20
+                    for feature in range(16)
+                ]
+                for row in range(16)
+            ]
+            for batch in range(2)
+        ]
+        weights_data = [
+            [
+                [
+                    float((projection * 11 + row * 5 - column * 2) % 17 - 8)
+                    / 30
+                    for column in range(16)
+                ]
+                for row in range(16)
+            ]
+            for projection in range(4)
+        ]
+        bias_data = [
+            [float((projection + feature) % 7 - 3) / 40 for feature in range(16)]
+            for projection in range(4)
+        ]
+        probe = [
+            [
+                [
+                    float((batch + row * 2 + feature * 3) % 13 - 6) / 10
+                    for feature in range(16)
+                ]
+                for row in range(16)
+            ]
+            for batch in range(2)
+        ]
+        results = []
+        for backend, specialized in (("python", False), ("native", True)):
+            try:
+                set_backend(backend)
+            except RuntimeErrorUray as error:
+                self.skipTest(str(error))
+            if backend == "native":
+                get_native().use_specialized_attention_head_gemm = specialized
+            x = GradTensor(data, requires_grad=True)
+            weights = [
+                GradTensor(value, requires_grad=True) for value in weights_data
+            ]
+            biases = [
+                GradTensor(value, requires_grad=True) for value in bias_data
+            ]
+            output = x.multihead_attention(weights, biases, heads=2, causal=True)
+            output.mul(probe).sum_all().backward()
+            results.append((
+                output.data,
+                x.grad,
+                [weight.grad for weight in weights],
+                [bias.grad for bias in biases],
+            ))
+        for expected, actual in zip(results[0], results[1]):
+            for left, right in zip(
+                _flatten_nested(expected), _flatten_nested(actual)
+            ):
+                self.assertAlmostEqual(left, right, places=9)
+        get_native().use_specialized_attention_head_gemm = False
+
+    def test_specialized_attention_microkernel_handles_tail_rows(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        data = [
+            [
+                [
+                    0.01 * ((batch + 1) * (row + 2) - feature)
+                    for feature in range(16)
+                ]
+                for row in range(10)
+            ]
+            for batch in range(2)
+        ]
+        matrix = [
+            [
+                0.02 * (((row * 3 + column) % 7) - 3)
+                for column in range(16)
+            ]
+            for row in range(16)
+        ]
+        biases = [
+            [0.01 * (projection + 1) * (feature - 5) for feature in range(16)]
+            for projection in range(4)
+        ]
+        probe = [
+            [
+                [((batch + row + feature) % 9) / 9 for feature in range(16)]
+                for row in range(10)
+            ]
+            for batch in range(2)
+        ]
+        for causal in (False, True):
+            results = []
+            for backend, specialized in (
+                ("python", False),
+                ("native", False),
+                ("native", True),
+            ):
+                set_backend(backend)
+                if backend == "native":
+                    get_native().use_specialized_attention_head_gemm = (
+                        specialized
+                    )
+                x = GradTensor(data, requires_grad=True)
+                weights = [
+                    GradTensor(matrix, requires_grad=True) for _ in range(4)
+                ]
+                layer_biases = [
+                    GradTensor(value, requires_grad=True) for value in biases
+                ]
+                output = x.multihead_attention(
+                    weights, layer_biases, heads=1, causal=causal
+                )
+                output.mul(probe).sum_all().backward()
+                results.append((
+                    output.data,
+                    x.grad,
+                    [weight.grad for weight in weights],
+                    [bias.grad for bias in layer_biases],
+                ))
+            for actual in results[1:]:
+                for expected_group, actual_group in zip(results[0], actual):
+                    for expected, value in zip(
+                        _flatten_nested(expected_group),
+                        _flatten_nested(actual_group),
+                    ):
+                        self.assertAlmostEqual(expected, value, places=10)
+        get_native().use_specialized_attention_head_gemm = False
 
     def test_transformer_block_trains_and_roundtrips(self):
         self.nn.members["rand_seed"].fn([41])
@@ -898,6 +2554,254 @@ class AutogradTests(unittest.TestCase):
             [loaded, input_batch]
         ).data
         self.assertEqual(output_after, output_before)
+
+    def test_causal_attention_and_transformer_block_kv_cache_match_full_forward(self):
+        sequence = [
+            [0.1, 0.2, -0.1, 0.4],
+            [0.5, -0.2, 0.3, 0.7],
+            [-0.3, 0.6, 0.8, -0.4],
+        ]
+        batch = [
+            sequence,
+            [[-value for value in row] for row in sequence],
+        ]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([617])
+                attention = self.nn.members["self_attention_layer"].fn(
+                    [4, 2, True]
+                )
+                full_attention = self.nn.members[
+                    "self_attention_forward"
+                ].fn([attention, sequence])
+                cache = None
+                streamed = []
+                for token in sequence:
+                    result = self.nn.members["self_attention_step"].fn(
+                        [attention, token, cache]
+                        if cache is not None else [attention, token]
+                    )
+                    cache = result["cache"]
+                    streamed.append(result["output"].to_list())
+                for expected, actual in zip(full_attention.data, streamed):
+                    for left, right in zip(expected, actual):
+                        self.assertAlmostEqual(left, right, places=12)
+                self.assertEqual(len(cache["keys"][0]), len(sequence))
+
+                full_batch = self.nn.members["self_attention_forward"].fn(
+                    [attention, batch]
+                )
+                batch_cache = None
+                batch_streamed = [[] for _ in batch]
+                for time_index in range(len(sequence)):
+                    token_batch = [
+                        sample[time_index] for sample in batch
+                    ]
+                    result = self.nn.members["self_attention_step"].fn(
+                        [attention, token_batch, batch_cache]
+                        if batch_cache is not None
+                        else [attention, token_batch]
+                    )
+                    batch_cache = result["cache"]
+                    for batch_index, row in enumerate(result["output"].to_list()):
+                        batch_streamed[batch_index].append(row)
+                for sample_expected, sample_actual in zip(
+                    full_batch.data, batch_streamed
+                ):
+                    for expected, actual in zip(sample_expected, sample_actual):
+                        for left, right in zip(expected, actual):
+                            self.assertAlmostEqual(left, right, places=12)
+
+                block = self.nn.members["transformer_block"].fn(
+                    [4, 2, 8, 0.0, True]
+                )
+                block_model = self.nn.members["sequential"].fn([[block]])
+                full_block = self.nn.members["forward_layers"].fn(
+                    [block_model, sequence]
+                )
+                block_cache = None
+                block_streamed = []
+                for token in sequence:
+                    result = self.nn.members["transformer_block_step"].fn(
+                        [block, token, block_cache]
+                        if block_cache is not None
+                        else [block, token]
+                    )
+                    block_cache = result["cache"]
+                    block_streamed.append(result["output"].to_list())
+                for expected, actual in zip(full_block.data, block_streamed):
+                    for left, right in zip(expected, actual):
+                        self.assertAlmostEqual(left, right, places=10)
+
+                noncausal = self.nn.members["self_attention_layer"].fn(
+                    [4, 2, False]
+                )
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["self_attention_step"].fn(
+                        [noncausal, sequence[0]]
+                    )
+
+    def test_stacked_transformer_decoder_step_tracks_position_and_per_block_cache(self):
+        token_batches = [
+            [1, 3, 4, 0],
+            [2, 0, 5, 6],
+        ]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([719])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([8, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True]
+                    ),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 5]),
+                ]])
+                full = self.nn.members["forward_layers"].fn(
+                    [model, token_batches]
+                )
+                cache = None
+                streamed = [[], []]
+                first_cache = None
+                for time_index in range(len(token_batches[0])):
+                    token_batch = [
+                        sample[time_index] for sample in token_batches
+                    ]
+                    result = self.nn.members["transformer_decoder_step"].fn(
+                        [model, token_batch, cache]
+                        if cache is not None else [model, token_batch]
+                    )
+                    cache = result["cache"]
+                    if first_cache is None:
+                        first_cache = cache
+                    for batch_index, row in enumerate(
+                        result["output"].to_list()
+                    ):
+                        streamed[batch_index].append(row)
+                self.assertEqual(cache["position"], 4)
+                self.assertEqual(len(cache["attention_caches"]), 2)
+                self.assertEqual(
+                    [item["length"] for item in cache["attention_caches"]],
+                    [4, 4],
+                )
+                self.assertEqual(first_cache["position"], 1)
+                self.assertEqual(
+                    [item["length"] for item in first_cache["attention_caches"]],
+                    [1, 1],
+                )
+                for batch_index in range(2):
+                    for time_index in range(4):
+                        for expected, actual in zip(
+                            full.data[batch_index][time_index],
+                            streamed[batch_index][time_index],
+                        ):
+                            self.assertAlmostEqual(expected, actual, places=12)
+
+    def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
+        token_batches = [[1, 3, 4], [2, 0, 5]]
+        contexts = [
+            [[0.2, -0.1, 0.3], [0.5, 0.6, -0.2], [9.0, 9.0, 9.0]],
+            [[0.4, 0.2, -0.3], [-0.1, 0.5, 0.6], [8.0, 8.0, 8.0]],
+        ]
+        context_masks = [
+            [False, False, True],
+            [False, False, True],
+        ]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([813])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([9, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([6, 4]),
+                    self.nn.members["transformer_decoder_block"].fn(
+                        [4, 3, 2, 8, 0.0, True]
+                    ),
+                    self.nn.members["transformer_decoder_block"].fn(
+                        [4, 3, 2, 8, 0.0, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 5]),
+                ]])
+                full = self.nn.members["forward_layers"].fn([
+                    model, token_batches, False, contexts, context_masks,
+                ])
+                cache = None
+                first_cache = None
+                streamed = [[], []]
+                for time_index in range(len(token_batches[0])):
+                    token_batch = [
+                        sample[time_index] for sample in token_batches
+                    ]
+                    result = self.nn.members["encoder_decoder_step"].fn(
+                        [model, token_batch, contexts, context_masks, cache]
+                        if cache is not None
+                        else [model, token_batch, contexts, context_masks]
+                    )
+                    cache = result["cache"]
+                    if first_cache is None:
+                        first_cache = cache
+                    for batch_index, row in enumerate(
+                        result["output"].to_list()
+                    ):
+                        streamed[batch_index].append(row)
+                self.assertEqual(cache["position"], 3)
+                self.assertEqual(len(cache["block_caches"]), 2)
+                self.assertEqual(
+                    [item["length"] for item in cache["block_caches"]],
+                    [3, 3],
+                )
+                self.assertEqual(first_cache["position"], 1)
+                self.assertEqual(
+                    [item["length"] for item in first_cache["block_caches"]],
+                    [1, 1],
+                )
+                self.assertIs(
+                    first_cache["block_caches"][0]["cross_cache"]["keys"],
+                    cache["block_caches"][0]["cross_cache"]["keys"],
+                )
+                if backend == "native":
+                    final_block_cache = cache["block_caches"][0]
+                    initial_block_cache = first_cache["block_caches"][0]
+                    self.assertEqual(
+                        final_block_cache["self_cache"]["native_keys"].shape,
+                        (2, 3, 4),
+                    )
+                    self.assertEqual(
+                        initial_block_cache["self_cache"]["native_keys"].shape,
+                        (2, 1, 4),
+                    )
+                    self.assertEqual(
+                        final_block_cache["cross_cache"]["native_keys"].shape,
+                        (2, 3, 4),
+                    )
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["encoder_decoder_step"].fn([
+                        model,
+                        [sample[-1] for sample in token_batches],
+                        copy.deepcopy(contexts),
+                        context_masks,
+                        cache,
+                    ])
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["encoder_decoder_step"].fn([
+                        model,
+                        [sample[-1] for sample in token_batches],
+                        contexts,
+                        [[True, True, True], [True, True, True]],
+                        cache,
+                    ])
+                for batch_index in range(2):
+                    for time_index in range(3):
+                        for expected, actual in zip(
+                            full.data[batch_index][time_index],
+                            streamed[batch_index][time_index],
+                        ):
+                            self.assertAlmostEqual(expected, actual, places=11)
 
     def test_numpy_conv2d_matches_python_when_available(self):
         try:
@@ -981,6 +2885,56 @@ class AutogradTests(unittest.TestCase):
             ):
                 self.assertAlmostEqual(left, right, places=10)
 
+    def test_native_conv2d_3x3_interior_and_borders_match_python(self):
+        image = [
+            [
+                [[(n + channel + y - 2 * x) / 13.0 for x in range(6)]
+                 for y in range(5)]
+                for channel in range(2)
+            ]
+            for n in range(2)
+        ]
+        weights = [
+            [
+                [[(out + channel + 2 * y - x) / 17.0 for x in range(3)]
+                 for y in range(3)]
+                for channel in range(2)
+            ]
+            for out in range(3)
+        ]
+        bias_values = [0.05, -0.1, 0.15]
+        results = []
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        for backend in ("python", "native"):
+            set_backend(backend)
+            x = GradTensor(image, True)
+            w = GradTensor(weights, True)
+            bias = GradTensor(bias_values, True)
+            output = x.conv2d(w, bias, stride=1, padding=1)
+            probe = [
+                [
+                    [
+                        [((n + channel + y + x) % 7 - 3) / 11.0
+                         for x in range(output.shape()[3])]
+                        for y in range(output.shape()[2])
+                    ]
+                    for channel in range(output.shape()[1])
+                ]
+                for n in range(output.shape()[0])
+            ]
+            output.mul(probe).sum_all().backward()
+            results.append((output.data, x.grad, w.grad, bias.grad))
+
+        for left_group, right_group in zip(results[0], results[1]):
+            for left, right in zip(
+                _flatten_nested(left_group), _flatten_nested(right_group)
+            ):
+                self.assertAlmostEqual(left, right, places=10)
+
     def test_native_fused_conv_relu_pool_matches_separate_operations(self):
         try:
             set_backend("native")
@@ -1051,7 +3005,10 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(gradients[0], gradients[1])
 
     def test_native_relu_matches_python_for_forward_and_backward(self):
-        values = [[[[2.0, -1.0], [-3.0, 4.0]]]]
+        values = [
+            2.0, -1.0, -3.0, 4.0, 0.0, 8.0, -9.0, 1.0, 3.0, -2.0,
+            5.0, -7.0, 6.0, -4.0, 11.0, 12.0, -13.0, 0.5, -0.5,
+        ]
         outputs = []
         gradients = []
         for backend in ("python", "native"):

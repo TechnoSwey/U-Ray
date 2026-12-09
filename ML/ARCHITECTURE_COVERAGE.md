@@ -1,0 +1,89 @@
+# Карта поддержки нейросетевых архитектур U-Ray
+
+Этот документ фиксирует проверяемую базу и порядок расширения ML-примитивов.
+Каталог пользователя содержит **37 семейств и 870 перечисленных названий**;
+часть названий повторяется между областями. Это не 870 отдельных встроенных
+классов: как и в PyTorch, архитектуры должны собираться из слоёв, операций,
+автодифференцирования и пользовательского кода.
+
+## Что означает статус
+
+- **Частично** — есть общие слои или операции, но не хватает примитивов,
+  необходимых для заявленного семейства целиком.
+- **Основа есть** — базовые блоки доступны и могут комбинироваться, но
+  специализированные варианты не реализованы или не проверены.
+- **Пробел** — критического дифференцируемого примитива пока нет.
+
+Семейство считается поддержанным не по наличию имени в API, а когда есть
+запускаемый пример без сторонних ML-зависимостей, проверка forward/backward,
+обучение и сохранение/загрузка модели.
+
+## Начальная карта по списку
+
+| № | Семейство | Статус сейчас | Главный недостающий блок |
+|---:|---|---|---|
+| 1 | Классические сети | Основа есть | RBF, SOM и алгоритмы кластеризации |
+| 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
+| 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
+| 4 | Свёрточные сети | Частично | AvgPool3D, Conv3D, depthwise/grouped и transposed conv |
+| 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
+| 6 | Вариационные автоэнкодеры | Частично | Сэмплирование, reparameterization и KL-divergence |
+| 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
+| 8 | Диффузионные модели | Пробел | Noise schedules, сэмплеры и variance-preserving losses |
+| 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
+| 10 | Normalizing flows | Пробел | Invertible layers и log-determinant Jacobian |
+| 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
+| 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
+| 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
+| 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
+| 15 | State Space Models | Пробел | Быстрый scan, state update и селективные переходы |
+| 16 | Liquid-сети | Пробел | Непрерывное время и обучаемая динамика состояния |
+| 17 | Гибридные сети | Частично | Примитивы из соответствующих базовых семейств |
+| 18 | Модульные и динамические сети | Частично | Conditional routing, sparse experts и переменные пути |
+| 19 | Meta-learning | Частично | Дифференцируемые inner-loop оптимизаторы и второй порядок |
+| 20 | Сети с вниманием | Частично | Cross/local/sparse/linear attention и masking-варианты |
+| 21 | Нейросимвольные системы | Частично | Дифференцируемые логические и вероятностные операции |
+| 22 | Reinforcement learning | Частично | Автоматизированные policy/value loops и RL-объективы |
+| 23 | Мультимодальные сети | Частично | Embedding модальностей, fusion и cross-attention |
+| 24 | Компьютерное зрение | Частично | Detection, upsampling, RoI и специализированные backbone |
+| 25 | Аудио и речь | Частично | CTC, спектральные операции и streaming state |
+| 26 | Видео | Пробел | 3D-temporal operations и эффективные video attention blocks |
+| 27 | Временные ряды | Частично | Temporal convolution, patching и probabilistic forecasting |
+| 28 | Точки и 3D | Пробел | Point gather, neighborhood query и sparse 3D convolution |
+| 29 | Биологически вдохновлённые | Пробел | Событийные состояния и специализированные пластичности |
+| 30 | Оптимизация и поиск | Частично | Дифференцируемая сортировка и комбинаторные операции |
+| 31 | Энергетические модели | Частично | Sampler kernels и специализированные contrastive objectives |
+| 32 | Кластеризация и самоорганизация | Частично | Прототипы, online assignments и self-supervised losses |
+| 33 | Контрастивное/самообучение | Частично | Contrastive losses, batch negatives и stop-gradient варианты |
+| 34 | Научные вычисления | Частично | Derivatives, Fourier operators и PDE-специфичные kernels |
+| 35 | Специализированная математика | Пробел | Complex, tensor-network и implicit-function primitives |
+| 36 | Ограниченные ресурсы | Частично | Quantization, sparse tensors и pruning-aware kernels |
+| 37 | Агентные системы | Частично | State/memory APIs, rollout loops и multi-agent objectives |
+
+**Уже доступные основы:** дифференцируемые dense-слои, dilated/compositional Conv1D,
+Conv2D, AvgPool1D/2D, MaxPool1D/2D,
+BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
+Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное sinusoidal
+positional encoding, differentiable `nn.index_select`/`nn.index_add` для
+gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает
+целочисленные token IDs.
+
+## Очерёдность расширения
+
+1. **Последовательности и текст:** packed/variable-length recurrent sequences,
+   recurrent dropout, cross-attention, causal loss и sampling.
+2. **Полноценные свёртки:** Conv1D/3D, grouped/depthwise/transposed convolution,
+   upsampling и соответствующие градиенты.
+3. **Графы и разреженность:** gather/scatter-add, segment reductions, sparse
+   матричные операции и message passing.
+4. **Генеративные модели:** распределения, reparameterization, KL/log-prob,
+   нормализующие потоки, diffusion schedules и sampling.
+5. **Временные/научные модели:** scan и SSM kernels, ODE-интеграторы,
+   производные по входу и специализированные Fourier/3D-операции.
+6. **Архитектурные наборы:** собирать и проверять канонические модели
+   (ResNet/U-Net, GPT/BERT-подобные, GAN/VAE, GNN, SSM) поверх примитивов.
+
+Новый примитив должен иметь тесты формы, граничных случаев и градиентов на
+Python и native backend, а также хотя бы один работающий пример. Название
+архитектуры не получает статус «поддерживается» только за счёт совместимой
+сигнатуры API.

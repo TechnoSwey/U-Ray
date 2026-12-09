@@ -1,9 +1,9 @@
-# U-Ray vs NumPy: воспроизводимые бенчмарки
+# U-Ray performance benchmarks: NumPy and PyTorch
 
-Этот набор сравнивает встроенный `native` backend U-Ray с NumPy на одной
-машине и на одинаковых входных данных. Он измеряет отдельные численные ядра
-и полноценные ML-процессы; результаты разных задач нельзя сводить к заявлению
-«U-Ray быстрее NumPy вообще».
+Набор сравнивает встроенный `native` backend U-Ray с NumPy и, для отдельных
+сценариев, PyTorch на одной машине и одинаковых входных данных. Он измеряет
+численные ядра и полноценные ML-процессы; результаты разных задач нельзя
+сводить к заявлению «U-Ray быстрее вообще».
 
 ## Запуск
 
@@ -12,7 +12,10 @@
 ```bash
 python3 benchmarks/benchmark_matmul.py
 python3 benchmarks/benchmark_conv2d.py
+python3 benchmarks/benchmark_torch_kernels.py
 python3 benchmarks/benchmark_transformer.py
+python3 benchmarks/benchmark_cached_decode.py
+python3 benchmarks/benchmark_decoder_block_step.py
 python3 examples/download_mnist.py
 python3 benchmarks/benchmark_mnist.py --data-dir examples/data/mnist
 python3 benchmarks/benchmark_cnn.py --data-dir examples/data/mnist
@@ -25,15 +28,35 @@ MNIST-запуски дольше. Для MLP можно ограничить в
 результата, но увеличивают время обучения пропорционально. Чтение датасета и
 генерация синтетических входов не входят в измеряемый интервал.
 
+Для проверки крупных decoder widths benchmark поддерживает тот же CLI:
+
+```bash
+python3 benchmarks/benchmark_decoder_block_step.py \
+  --features 256 --heads 8 --hidden-dim 512 \
+  --batch-sizes 1,2 --block-counts 1,2 --cache-lengths 128,512
+python3 benchmarks/benchmark_decoder_block_step.py \
+  --features 512 --heads 8 --hidden-dim 1024 \
+  --batch-sizes 1,2 --block-counts 1,2 --cache-lengths 128,512
+```
+
 ## Что измеряется
 
 | Сценарий | Задача и контроль качества |
 | --- | --- |
 | `benchmark_matmul.py` | `Tensor.matmul` для квадратных и типичных dense-layer матриц; входные Tensor создаются до таймера, сравнивается весь выход |
 | `benchmark_conv2d.py` | Conv2D forward + backward на входах 28×28; сравниваются все выходы и градиенты |
+| `benchmark_torch_kernels.py` | PyTorch float64 против U-Ray native: autograd forward/backward для GEMM, Conv1D и Conv2D; сверяются выход, loss и все градиенты |
 | `benchmark_transformer.py` | Обучение и проверка Transformer на синтетической регрессии; проверяется снижение MSE на отложенных данных |
+| `benchmark_cached_decode.py` | Python против native для incremental self-attention на нескольких длинах фиксированного KV-cache; проверяются выходы, показываются медиана и MAD |
+| `benchmark_decoder_block_step.py` | Стек из 1/2/4 causal decoder blocks и batch 1/4; отдельно измеряются полный стек и фазы первого блока, сверяются выходы Python/native |
 | `benchmark_mnist.py` | Один цикл обучения и оценки MLP на полных MNIST train/test |
 | `benchmark_cnn.py` | Один цикл обучения и оценки CNN; по умолчанию 10 000 train/test примеров, `--full` использует весь набор |
+
+В `benchmark_decoder_block_step.py` полный стек и фазы первого блока измеряются
+независимо на одном cache. Из-за повторного прогрева и измерительного шума
+времена фаз не обязаны точно складываться во время полного стека; benchmark
+сверяет выходы и композицию одного блока, но не трактует разность как отдельное
+измерение.
 
 У MLP и CNN по умолчанию одна измеряемая итерация и нет дополнительного
 прогрева: это полные циклы обучения, поэтому повторы дорогие. Для проверки
@@ -105,10 +128,19 @@ benchmark нужно запускать на CUDA-хосте.
 decoder block с causal self-attention, FFN и LM head. Шаг включает forward,
 cross-entropy, backward и Adam. Перед замером harness сверяет logits и градиенты
 входа и всех параметров с PyTorch; при несовпадении прогон останавливается.
-U-Ray запускает native backend по умолчанию, PyTorch — CPU float32 с одним
-потоком. U-Ray использует Python float/native double. Это benchmark численного
-ядра, а не полного запуска `.ur`: токенизация, embedding lookup, загрузка
-данных и GPU не входят в замер.
+U-Ray запускает native backend по умолчанию и использует Python float/native
+double. PyTorch тоже работает в float64 по умолчанию, чтобы сравнение скорости
+было при одинаковой точности; число потоков PyTorch по умолчанию равно одному.
+Embedding batch и метки заранее преобразуются в backend-native buffers до
+таймера; стоимость подготовки каждого backend выводится отдельно.
+Проверка результатов использует views на native buffers без раскрытия больших
+тензоров во вложенные Python-списки.
+Опции `--torch-dtype float32 --uray-float32-matmul` проверяют встроенный
+float32 GEMM U-Ray против PyTorch float32; scalar/autograd операции U-Ray при
+этом остаются double, поэтому отчёт помечает режим как mixed precision.
+Float32 PyTorch без флага U-Ray — отдельное, несопоставимое сравнение.
+Это benchmark численного ядра, а не полного запуска `.ur`:
+токенизация, embedding lookup, загрузка данных и GPU не входят в замер.
 
 PyTorch нужен только для этого сравнения и не становится обязательной
 зависимостью U-Ray. Установи его в benchmark-среду отдельно, затем запускай:
@@ -126,3 +158,72 @@ FFN=256, vocab=256. Главный показатель — медиана от�
 только на этом workload и этой конфигурации. Сначала проверь корректность и
 разброс; один замер не доказывает преимущество на всех GPT-моделях или
 устройствах.
+
+По умолчанию каждый замер сбрасывает веса и создаёт новый Adam state — это
+сравнение первого шага. Для последовательного steady-state обучения используй
+`--persistent-optimizer`: веса и моменты Adam сохраняются между warmup и
+измеряемыми шагами. Результаты этих двух режимов не следует смешивать:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --persistent-optimizer --iterations 7 --warmups 2
+```
+
+Для моделей, не помещающихся в память при одновременном хранении двух наборов
+Adam moments, добавь `--sequential-backends`. Harness сначала полностью
+измерит один backend, затем освободит его модель, градиенты и optimizer state
+перед измерением второго. Он сообщает **отношение медиан**, а не парный ratio,
+поскольку два backend запускаются раздельными сериями. Для контрольного
+повтора поменяй порядок:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --persistent-optimizer --sequential-backends \
+  --sequential-order uray-first --iterations 7 --warmups 2
+```
+
+Повтори отдельно с `--sequential-order pytorch-first`; сравнивай медианы по
+обоим порядкам и не трактуй unpaired ratio как попарное измерение. Этот режим
+держит веса обоих моделей загруженными во время первой серии. Если сами модели
+создают давление на память, используй отдельные процессы с `--measure-backend
+uray` и `--measure-backend pytorch`; сравнивай их медианы и меняй порядок
+запуска процессов в контрольном повторе.
+
+Если нужен **попарный** замер при ограниченной памяти, но допустимо измерять
+сброшенный first step, используй `--memory-efficient-pairs`. Он восстанавливает
+начальные веса для каждой пары и очищает градиенты/Adam state перед запуском
+второго backend; метрика остаётся парной, но это не steady-state обучения:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --memory-efficient-pairs --iterations 7 --warmups 2
+```
+
+Если и эти режимы не помещаются в память, запусти backend’ы изолированно.
+Каждый запуск сначала проверит численную корректность обоих моделей, затем
+освободит модель, которую не измеряет:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --persistent-optimizer --measure-backend uray \
+  --iterations 7 --warmups 2 --json-out /tmp/uray.json
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend native --persistent-optimizer --measure-backend pytorch \
+  --iterations 7 --warmups 2 --json-out /tmp/pytorch.json
+```
+
+Эти запуски не парные; вычисляй ratio по их медианам и повторяй в
+противоположном порядке. `--torch-foreach off` может снизить временную память
+PyTorch, но меняет реализацию его optimizer и должен быть указан в отчёте
+отдельно от режима `auto`.
+
+`benchmark_torch_kernels.py` сравнивает отдельные GEMM и Conv2D шаги
+forward/backward с PyTorch float64. Данные создаются до таймера, backend-порядок
+чередуется, выводятся медиана и MAD, а перед измерением проверяются полные
+выходы, loss и градиенты. Это не сравнение полного обучения CNN или MLP:
+архитектуры, optimizer и data loader в эти ядра не входят.
+
+PyTorch нужен только для этих сравнений и не становится обязательной
+зависимостью U-Ray. Скрипт принимает `--matmul-shapes MxKxN,...`,
+`--conv-batch`, `--conv-size`, `--conv-channels`, `--iterations`,
+`--conv-in-channels`, `--warmups` и `--torch-threads`.

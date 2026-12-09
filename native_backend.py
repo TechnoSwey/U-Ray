@@ -482,7 +482,10 @@ class NativeMLPTrainer:
 class NativeBackend:
     def __init__(self, library):
         self.library = library
+        self.use_float32_matmul = False
+        self.use_fused_attention = True
         self.use_scaled_adam = True
+        self.use_specialized_attention_head_gemm = True
         self.library.uray_matmul.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
@@ -492,6 +495,11 @@ class NativeBackend:
             ctypes.c_int, ctypes.c_int, _VOID_P,
         ]
         self.library.uray_matmul_ex.restype = ctypes.c_int
+        self.library.uray_matmul_f32_ex.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P,
+            ctypes.c_int, ctypes.c_int, _VOID_P,
+        ]
+        self.library.uray_matmul_f32_ex.restype = ctypes.c_int
         self.library.uray_reduce_sum_rows.argtypes = [
             _SIZE_T, _SIZE_T, _VOID_P, _VOID_P,
         ]
@@ -501,22 +509,53 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, ctypes.c_int, _VOID_P,
         ]
         self.library.uray_matmul_bias.restype = ctypes.c_int
+        self.library.uray_matmul_bias_f32.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, ctypes.c_int, _VOID_P,
+        ]
+        self.library.uray_matmul_bias_f32.restype = ctypes.c_int
+        self.library.uray_embedding_lookup.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_embedding_lookup.restype = ctypes.c_int
+        self.library.uray_embedding_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_embedding_backward.restype = ctypes.c_int
+        self.library.uray_index_select.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_index_select.restype = ctypes.c_int
+        self.library.uray_index_add.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_index_add.restype = ctypes.c_int
         self.library.uray_add.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_add.restype = ctypes.c_int
+        self.library.uray_multiply.argtypes = [
+            _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_multiply.restype = ctypes.c_int
+        self.library.uray_scale.argtypes = [
+            _SIZE_T, _VOID_P, ctypes.c_double, _VOID_P,
+        ]
+        self.library.uray_scale.restype = ctypes.c_int
         self.library.uray_adam_update.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
             ctypes.c_double, ctypes.c_double, ctypes.c_double,
             ctypes.c_double, _SIZE_T,
         ]
+        self.library.uray_adam_update.restype = ctypes.c_int
         self.library.uray_adam_update_scaled.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
             ctypes.c_double, ctypes.c_double, ctypes.c_double,
             ctypes.c_double, _SIZE_T,
         ]
         self.library.uray_adam_update_scaled.restype = ctypes.c_int
-        self.library.uray_adam_update.restype = ctypes.c_int
         self.library.uray_all_finite.argtypes = [_SIZE_T, _VOID_P]
         self.library.uray_all_finite.restype = ctypes.c_int
         self.library.uray_sum_all.argtypes = [
@@ -570,6 +609,19 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_conv2d_backward.restype = ctypes.c_int
+        self.library.uray_conv1d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv1d_forward.restype = ctypes.c_int
+        self.library.uray_conv1d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv1d_backward.restype = ctypes.c_int
         self.library.uray_max_pool2d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _VOID_P, _VOID_P, _SIZE_T_P,
@@ -580,6 +632,36 @@ class NativeBackend:
             _VOID_P, _SIZE_T_P, _VOID_P,
         ]
         self.library.uray_max_pool2d_backward.restype = ctypes.c_int
+        self.library.uray_avg_pool2d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool2d_forward.restype = ctypes.c_int
+        self.library.uray_avg_pool2d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool2d_backward.restype = ctypes.c_int
+        self.library.uray_max_pool1d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _SIZE_T_P,
+        ]
+        self.library.uray_max_pool1d_forward.restype = ctypes.c_int
+        self.library.uray_max_pool1d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _SIZE_T_P, _VOID_P,
+        ]
+        self.library.uray_max_pool1d_backward.restype = ctypes.c_int
+        self.library.uray_avg_pool1d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool1d_forward.restype = ctypes.c_int
+        self.library.uray_avg_pool1d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool1d_backward.restype = ctypes.c_int
         self.library.uray_relu_forward.argtypes = [
             _SIZE_T, _VOID_P, _VOID_P,
         ]
@@ -590,12 +672,26 @@ class NativeBackend:
         self.library.uray_relu_backward.restype = None
         self.library.uray_attention_forward.argtypes = (
             [_SIZE_T] * 4 + [ctypes.c_int] + [_VOID_P] * 15
+            + [ctypes.c_int, ctypes.c_int]
         )
         self.library.uray_attention_forward.restype = ctypes.c_int
         self.library.uray_attention_backward.argtypes = (
             [_SIZE_T] * 4 + [ctypes.c_int] + [_VOID_P] * 20
+            + [ctypes.c_int, ctypes.c_int]
         )
         self.library.uray_attention_backward.restype = ctypes.c_int
+        self.library.uray_incremental_attention_forward.argtypes = (
+            [_SIZE_T] * 4 + [_VOID_P] * 7
+        )
+        self.library.uray_incremental_attention_forward.restype = ctypes.c_int
+        self.library.uray_linear_project_rows.argtypes = (
+            [_SIZE_T] * 4 + [_VOID_P] * 4
+        )
+        self.library.uray_linear_project_rows.restype = ctypes.c_int
+        self.library.uray_attention_cache_append.argtypes = (
+            [_SIZE_T] * 3 + [_VOID_P] * 3
+        )
+        self.library.uray_attention_cache_append.restype = ctypes.c_int
         self.library.uray_layer_norm_forward.argtypes = [
             _SIZE_T, _SIZE_T, _VOID_P, _VOID_P, _VOID_P,
             ctypes.c_double, _VOID_P, _VOID_P, _VOID_P,
@@ -615,12 +711,12 @@ class NativeBackend:
             self.library.uray_all_finite(len(values), pointer)
         )
 
-    def _flat_numeric_array(self, data, name):
+    def _flat_numeric_array(self, data, name, validate=True):
         from tensor import NativeTensorBuffer
 
         if isinstance(data, NativeTensorBuffer):
             values = data.values
-            if not self._array_is_finite(values):
+            if validate and not self._array_is_finite(values):
                 raise RuntimeErrorUray(
                     f"{name}: элементы должны быть конечными числами"
                 )
@@ -635,8 +731,8 @@ class NativeBackend:
         if Tensor._shape_list(right) != shape:
             raise RuntimeErrorUray("native add требует одинаковые формы")
         count = math.prod(shape)
-        left_values = self._flat_numeric_array(left, "add left")
-        right_values = self._flat_numeric_array(right, "add right")
+        left_values = self._flat_numeric_array(left, "add left", validate=False)
+        right_values = self._flat_numeric_array(right, "add right", validate=False)
         if len(left_values) != count or len(right_values) != count:
             raise RuntimeErrorUray("native add: неверная длина данных")
         if count == 0:
@@ -651,6 +747,63 @@ class NativeBackend:
         if status:
             raise RuntimeErrorUray(
                 f"Нативное сложение завершилось с кодом ошибки {status}"
+            )
+        return NativeTensorBuffer(result, shape)
+
+    def multiply(self, left, right):
+        """Multiply equal-shaped values in the native contiguous CPU kernel."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(left)
+        if Tensor._shape_list(right) != shape:
+            raise RuntimeErrorUray(
+                "native multiply требует одинаковые формы"
+            )
+        count = math.prod(shape)
+        left_values = self._flat_numeric_array(
+            left, "multiply left", validate=False
+        )
+        right_values = self._flat_numeric_array(
+            right, "multiply right", validate=False
+        )
+        if len(left_values) != count or len(right_values) != count:
+            raise RuntimeErrorUray("native multiply: неверная длина данных")
+        if count == 0:
+            return NativeTensorBuffer(array.array("d"), shape)
+        result = array.array("d", [0.0]) * count
+        left_pointer, left_ref = _array_pointer(left_values, ctypes.c_double)
+        right_pointer, right_ref = _array_pointer(right_values, ctypes.c_double)
+        result_pointer, result_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_multiply(
+            count, left_pointer, right_pointer, result_pointer
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативное умножение завершилось с кодом ошибки {status}"
+            )
+        return NativeTensorBuffer(result, shape)
+
+    def scale(self, data, scalar):
+        """Scale numeric values while preserving contiguous native storage."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(data)
+        count = math.prod(shape)
+        values = self._flat_numeric_array(data, "scale", validate=False)
+        if len(values) != count:
+            raise RuntimeErrorUray("native scale: неверная длина данных")
+        scalar = float(scalar)
+        if count == 0:
+            return NativeTensorBuffer(array.array("d"), shape)
+        result = array.array("d", [0.0]) * count
+        values_pointer, values_ref = _array_pointer(values, ctypes.c_double)
+        result_pointer, result_ref = _array_pointer(result, ctypes.c_double)
+        status = self.library.uray_scale(
+            count, values_pointer, scalar, result_pointer
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативное масштабирование завершилось с кодом ошибки {status}"
             )
         return NativeTensorBuffer(result, shape)
 
@@ -1030,10 +1183,14 @@ class NativeBackend:
 
     def full_like(self, data, scalar):
         """Build independent nested rows filled with one scalar."""
-        from tensor import Tensor
+        from tensor import NativeTensorBuffer, Tensor
 
         shape = Tensor._shape_list(data)
         scalar = float(scalar)
+        if isinstance(data, NativeTensorBuffer):
+            return NativeTensorBuffer(
+                array.array("d", [scalar]) * math.prod(shape), shape
+            )
 
         def build(dimensions):
             if not dimensions:
@@ -1152,6 +1309,215 @@ class NativeBackend:
             list(grad_bias),
         )
 
+    def embedding_lookup(self, weights, indices, as_buffer=False):
+        """Gather embedding rows for integer-valued token indices."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        weight_shape = Tensor._shape_list(weights)
+        index_shape = Tensor._shape_list(indices)
+        if (
+            len(weight_shape) != 2
+            or any(dimension <= 0 for dimension in weight_shape)
+            or any(dimension <= 0 for dimension in index_shape)
+        ):
+            raise RuntimeErrorUray(
+                "embedding ожидает таблицу [vocabulary, features] "
+                "и непустые индексы"
+            )
+        vocabulary_size, embedding_dim = weight_shape
+        index_count = math.prod(index_shape) if index_shape else 1
+        weight_values = self._flat_numeric_array(
+            weights, "embedding weights", validate=False
+        )
+        index_values = self._flat_numeric_array(
+            indices, "embedding indices", validate=False
+        )
+        if len(weight_values) != vocabulary_size * embedding_dim:
+            raise RuntimeErrorUray("embedding: неверная длина таблицы")
+        if len(index_values) != index_count:
+            raise RuntimeErrorUray("embedding: неверная длина индексов")
+        output_shape = index_shape + [embedding_dim]
+        output = array.array("d", [0.0]) * (index_count * embedding_dim)
+        weight_pointer, weight_ref = _array_pointer(
+            weight_values, ctypes.c_double
+        )
+        index_pointer, index_ref = _array_pointer(
+            index_values, ctypes.c_double
+        )
+        output_pointer, output_ref = _array_pointer(
+            output, ctypes.c_double
+        )
+        status = self.library.uray_embedding_lookup(
+            vocabulary_size,
+            embedding_dim,
+            index_count,
+            weight_pointer,
+            index_pointer,
+            output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "embedding: индексы должны быть целыми числами в диапазоне "
+                f"[0, {vocabulary_size}), а выбранные веса — конечными"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(output, output_shape)
+        return _nested_from_flat(output, output_shape)
+
+    def embedding_backward(
+        self, indices, output_gradient, vocabulary_size, embedding_dim,
+        as_buffer=False,
+    ):
+        """Scatter-add embedding gradients into a dense weight gradient."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        index_shape = Tensor._shape_list(indices)
+        gradient_shape = Tensor._shape_list(output_gradient)
+        expected_shape = index_shape + [embedding_dim]
+        if (
+            vocabulary_size <= 0
+            or embedding_dim <= 0
+            or any(dimension <= 0 for dimension in index_shape)
+            or gradient_shape != expected_shape
+        ):
+            raise RuntimeErrorUray("embedding backward: несовместимые формы")
+        index_count = math.prod(index_shape) if index_shape else 1
+        index_values = self._flat_numeric_array(
+            indices, "embedding indices", validate=False
+        )
+        gradient_values = self._flat_numeric_array(
+            output_gradient, "embedding output gradient", validate=False
+        )
+        if len(index_values) != index_count:
+            raise RuntimeErrorUray("embedding backward: неверная длина индексов")
+        if len(gradient_values) != index_count * embedding_dim:
+            raise RuntimeErrorUray(
+                "embedding backward: неверная длина градиента"
+            )
+        result = array.array(
+            "d", [0.0]
+        ) * (vocabulary_size * embedding_dim)
+        index_pointer, index_ref = _array_pointer(
+            index_values, ctypes.c_double
+        )
+        gradient_pointer, gradient_ref = _array_pointer(
+            gradient_values, ctypes.c_double
+        )
+        result_pointer, result_ref = _array_pointer(
+            result, ctypes.c_double
+        )
+        status = self.library.uray_embedding_backward(
+            vocabulary_size,
+            embedding_dim,
+            index_count,
+            index_pointer,
+            gradient_pointer,
+            result_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "embedding backward: invalid index or non-finite gradient"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(result, [vocabulary_size, embedding_dim])
+        return _nested_from_flat(result, [vocabulary_size, embedding_dim])
+
+    @staticmethod
+    def _index_arguments(shape, indices, axis, name):
+        if (
+            not isinstance(axis, int)
+            or isinstance(axis, bool)
+            or axis < 0
+            or axis >= len(shape)
+        ):
+            raise RuntimeErrorUray(f"{name}: ось вне диапазона")
+        if not isinstance(indices, (list, tuple)):
+            raise RuntimeErrorUray(f"{name}: индексы должны быть списком")
+        if not indices:
+            raise RuntimeErrorUray(f"{name}: список индексов не может быть пустым")
+        axis_size = shape[axis]
+        checked = []
+        for index in indices:
+            if (
+                not isinstance(index, int)
+                or isinstance(index, bool)
+                or index < 0
+                or index >= axis_size
+            ):
+                raise RuntimeErrorUray(f"{name}: индекс вне диапазона")
+            checked.append(index)
+        outer_count = math.prod(shape[:axis]) if axis else 1
+        inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
+        return outer_count, axis_size, inner_count, checked
+
+    def index_select(self, data, indices, axis=0, as_buffer=False):
+        """Select arbitrary positions along one axis using the built-in C kernel."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(data)
+        outer, axis_size, inner, checked = self._index_arguments(
+            shape, indices, axis, "index_select"
+        )
+        values = self._flat_numeric_array(data, "index_select input")
+        if len(values) != math.prod(shape):
+            raise RuntimeErrorUray("index_select: неверная длина тензора")
+        output_shape = list(shape)
+        output_shape[axis] = len(checked)
+        output = array.array("d", [0.0]) * math.prod(output_shape)
+        index_values = (_SIZE_T * len(checked))(*checked)
+        input_pointer, input_ref = _array_pointer(values, ctypes.c_double)
+        index_pointer = ctypes.cast(index_values, _VOID_P) if checked else _VOID_P()
+        index_ref = index_values
+        output_pointer, output_ref = _array_pointer(output, ctypes.c_double)
+        status = self.library.uray_index_select(
+            outer, axis_size, inner, len(checked),
+            input_pointer, index_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "index_select: неверные индексы или нечисловые данные"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(output, output_shape)
+        return _nested_from_flat(output, output_shape)
+
+    def index_add(self, base, indices, updates, axis=0, as_buffer=False):
+        """Add rows at indexed positions; repeated indices accumulate."""
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(base)
+        outer, axis_size, inner, checked = self._index_arguments(
+            shape, indices, axis, "index_add"
+        )
+        expected = list(shape)
+        expected[axis] = len(checked)
+        if Tensor._shape_list(updates) != expected:
+            raise RuntimeErrorUray(
+                f"index_add: updates должны иметь форму {expected}"
+            )
+        base_values = self._flat_numeric_array(base, "index_add base")
+        update_values = self._flat_numeric_array(updates, "index_add updates")
+        if len(base_values) != math.prod(shape) or len(update_values) != math.prod(expected):
+            raise RuntimeErrorUray("index_add: неверная длина данных")
+        output = array.array("d", [0.0]) * math.prod(shape)
+        index_values = (_SIZE_T * len(checked))(*checked)
+        base_pointer, base_ref = _array_pointer(base_values, ctypes.c_double)
+        index_pointer = ctypes.cast(index_values, _VOID_P) if checked else _VOID_P()
+        index_ref = index_values
+        update_pointer, update_ref = _array_pointer(update_values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(output, ctypes.c_double)
+        status = self.library.uray_index_add(
+            outer, axis_size, inner, len(checked),
+            base_pointer, index_pointer, update_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "index_add: неверные индексы или нечисловые данные"
+            )
+        if as_buffer:
+            return NativeTensorBuffer(output, shape)
+        return _nested_from_flat(output, shape)
+
     def matmul(
         self, left, right, validated=False, transposed_left=False,
         transposed_right=False, as_buffer=False, output_shape=None,
@@ -1205,15 +1571,19 @@ class NativeBackend:
             raise RuntimeErrorUray("Несовместимые размерности для matmul")
         if m <= 0 or k <= 0 or n <= 0:
             raise RuntimeErrorUray("matmul: ожидаются непустые матрицы")
-        a = self._flat_numeric_array(left, "matmul left")
-        b = self._flat_numeric_array(right, "matmul right")
+        a = self._flat_numeric_array(left, "matmul left", validate=False)
+        b = self._flat_numeric_array(right, "matmul right", validate=False)
         if len(a) != m * k or len(b) != k * n:
             raise RuntimeErrorUray("matmul: неверная длина матриц")
         c = array.array("d", [0.0]) * (m * n)
         ap, ar = _array_pointer(a, ctypes.c_double)
         bp, br = _array_pointer(b, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
-        status = self.library.uray_matmul_ex(
+        matmul_function = (
+            self.library.uray_matmul_f32_ex
+            if self.use_float32_matmul else self.library.uray_matmul_ex
+        )
+        status = matmul_function(
             m, k, n, ap, bp,
             int(transposed_left), int(transposed_right), cp,
         )
@@ -1281,18 +1651,30 @@ class NativeBackend:
             right_k, n = right_shape
         if k != right_k:
             raise RuntimeErrorUray("Несовместимые размерности для linear")
-        bias_values = self._flat_numeric_array(bias, "linear bias")
+        # The native entry point validates every value before writing output;
+        # avoid scanning these buffers once in Python and again in C.
+        bias_values = self._flat_numeric_array(
+            bias, "linear bias", validate=False
+        )
         if len(bias_values) != n:
             raise RuntimeErrorUray("linear bias должен иметь форму [output_size]")
 
-        a = self._flat_numeric_array(left_rows, "linear input")
-        b = self._flat_numeric_array(right_rows, "linear weight")
+        a = self._flat_numeric_array(
+            left_rows, "linear input", validate=False
+        )
+        b = self._flat_numeric_array(
+            right_rows, "linear weight", validate=False
+        )
         c = array.array("d", [0.0]) * (m * n)
         ap, ar = _array_pointer(a, ctypes.c_double)
         bp, br = _array_pointer(b, ctypes.c_double)
         bias_pointer, bias_ref = _array_pointer(bias_values, ctypes.c_double)
         cp, cr = _array_pointer(c, ctypes.c_double)
-        status = self.library.uray_matmul_bias(
+        matmul_bias_function = (
+            self.library.uray_matmul_bias_f32
+            if self.use_float32_matmul else self.library.uray_matmul_bias
+        )
+        status = matmul_bias_function(
             m, k, n, ap, bp, bias_pointer, int(transpose_right), cp
         )
         if status:
@@ -1306,6 +1688,233 @@ class NativeBackend:
                 c, output_shape if output_shape is not None else [m, n]
             )
         return [list(c[row * n:(row + 1) * n]) for row in range(m)]
+
+    def linear_project_rows(self, inputs, weights, bias):
+        from tensor import NativeTensorBuffer, Tensor
+
+        input_shape = Tensor._shape_list(inputs)
+        weight_shape = Tensor._shape_list(weights)
+        bias_shape = Tensor._shape_list(bias)
+        if len(input_shape) != 3:
+            raise RuntimeErrorUray(
+                "native linear_project_rows ожидает [batch, rows, features]"
+            )
+        batches, rows, input_features = input_shape
+        if (
+            batches <= 0
+            or rows <= 0
+            or input_features <= 0
+            or len(weight_shape) != 2
+            or weight_shape[0] != input_features
+            or weight_shape[1] <= 0
+            or bias_shape != [weight_shape[1]]
+        ):
+            raise RuntimeErrorUray(
+                "native linear_project_rows: несовместимые формы"
+            )
+        output_features = weight_shape[1]
+        input_values = self._flat_numeric_array(
+            inputs, "native projection input"
+        )
+        weight_values = self._flat_numeric_array(
+            weights, "native projection weight"
+        )
+        bias_values = self._flat_numeric_array(
+            bias, "native projection bias"
+        )
+        output_values = array.array(
+            "d", [0.0]
+        ) * (batches * rows * output_features)
+        buffers = [input_values, weight_values, bias_values, output_values]
+        pointer_refs = [
+            _array_pointer(buffer, ctypes.c_double) for buffer in buffers
+        ]
+        pointers = [pointer[0] for pointer in pointer_refs]
+        status = self.library.uray_linear_project_rows(
+            batches, rows, input_features, output_features, *pointers
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"native projection завершилась с кодом ошибки {status}"
+            )
+        return NativeTensorBuffer(
+            output_values, [batches, rows, output_features]
+        )
+
+    def append_attention_cache(
+        self, past, current_rows, batches, past_length, features
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        if (
+            not isinstance(batches, int)
+            or isinstance(batches, bool)
+            or batches <= 0
+            or not isinstance(past_length, int)
+            or isinstance(past_length, bool)
+            or past_length < 0
+            or not isinstance(features, int)
+            or isinstance(features, bool)
+            or features <= 0
+        ):
+            raise RuntimeErrorUray("native attention cache: неверные размеры")
+        current_shape = Tensor._shape_list(current_rows)
+        if current_shape != [batches, features]:
+            raise RuntimeErrorUray(
+                "native attention cache: current rows имеют неверную форму"
+            )
+        if past_length == 0:
+            if past is not None:
+                raise RuntimeErrorUray(
+                    "native attention cache: past должен отсутствовать при length=0"
+                )
+            past_values = None
+        else:
+            if past is None:
+                raise RuntimeErrorUray(
+                    "native attention cache: отсутствуют past keys/values"
+                )
+            if Tensor._shape_list(past) != [
+                batches, past_length, features
+            ]:
+                raise RuntimeErrorUray(
+                    "native attention cache: past имеет неверную форму"
+                )
+            past_values = self._flat_numeric_array(
+                past, "native attention cache past"
+            )
+        current_values = self._flat_numeric_array(
+            current_rows, "native attention cache current"
+        )
+        output_length = past_length + 1
+        output_values = array.array(
+            "d", [0.0]
+        ) * (batches * output_length * features)
+        if past_values is None:
+            past_pointer = _VOID_P()
+            past_reference = None
+        else:
+            past_pointer, past_reference = _array_pointer(
+                past_values, ctypes.c_double
+            )
+        current_pointer, current_reference = _array_pointer(
+            current_values, ctypes.c_double
+        )
+        output_pointer, output_reference = _array_pointer(
+            output_values, ctypes.c_double
+        )
+        status = self.library.uray_attention_cache_append(
+            batches, past_length, features,
+            past_pointer, current_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"native attention cache append завершился с кодом {status}"
+            )
+        return NativeTensorBuffer(
+            output_values, [batches, output_length, features]
+        )
+
+    def incremental_attention_forward(
+        self, queries, keys, values, key_padding_mask,
+        output_weight, output_bias, heads, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        query_shape = Tensor._shape_list(queries)
+        key_shape = Tensor._shape_list(keys)
+        value_shape = Tensor._shape_list(values)
+        if (
+            len(query_shape) != 2
+            or len(key_shape) != 3
+            or value_shape != key_shape
+        ):
+            raise RuntimeErrorUray(
+                "incremental attention ожидает query [batch, features] "
+                "и key/value [batch, sequence, features]"
+            )
+        batches, features = query_shape
+        key_batches, key_length, key_features = key_shape
+        if (
+            batches <= 0
+            or key_batches != batches
+            or key_length <= 0
+            or key_features != features
+            or heads <= 0
+            or features % heads
+        ):
+            raise RuntimeErrorUray(
+                "incremental attention: несовместимые batch/features/heads"
+            )
+        mask_shape = Tensor._shape_list(key_padding_mask)
+        if mask_shape != [batches, key_length] or any(
+            type(value) is not bool
+            for row in key_padding_mask for value in row
+        ):
+            raise RuntimeErrorUray(
+                "incremental attention: неверная форма key_padding_mask"
+            )
+        if Tensor._shape_list(output_weight) != [features, features]:
+            raise RuntimeErrorUray(
+                "incremental attention: output_weight должен иметь форму "
+                "[features, features]"
+            )
+        if Tensor._shape_list(output_bias) != [features]:
+            raise RuntimeErrorUray(
+                "incremental attention: output_bias должен иметь форму [features]"
+            )
+
+        query_values = self._flat_numeric_array(
+            queries, "incremental attention query"
+        )
+        key_values = self._flat_numeric_array(
+            keys, "incremental attention keys"
+        )
+        value_values = self._flat_numeric_array(
+            values, "incremental attention values"
+        )
+        weight_values = self._flat_numeric_array(
+            output_weight, "incremental attention output weight"
+        )
+        bias_values = self._flat_numeric_array(
+            output_bias, "incremental attention output bias"
+        )
+        mask_values = array.array(
+            "i",
+            (
+                1 if padded else 0
+                for row in key_padding_mask
+                for padded in row
+            ),
+        )
+        output_values = array.array("d", [0.0]) * (batches * features)
+        buffers = [
+            query_values, key_values, value_values, mask_values,
+            weight_values, bias_values, output_values,
+        ]
+        pointer_refs = [
+            _array_pointer(
+                buffer,
+                ctypes.c_int if buffer is mask_values else ctypes.c_double,
+            )
+            for buffer in buffers
+        ]
+        pointers = [pointer[0] for pointer in pointer_refs]
+        status = self.library.uray_incremental_attention_forward(
+            batches, features, key_length, heads, *pointers
+        )
+        if status == 3:
+            raise RuntimeErrorUray(
+                "incremental attention: для query нет доступного encoder key"
+            )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный incremental attention завершился с кодом ошибки {status}"
+            )
+        result_shape = [batches, features]
+        if as_buffer:
+            return NativeTensorBuffer(output_values, result_shape)
+        return _nested_from_flat(output_values, result_shape)
 
     def multihead_attention_forward(
         self, input_data, weights, biases, heads, causal, as_buffer=False
@@ -1356,8 +1965,13 @@ class NativeBackend:
             _array_pointer(buffer, ctypes.c_double) for buffer in buffers
         ]
         pointers = [pointer[0] for pointer in pointer_refs]
+        use_fused_attention = (
+            self.use_fused_attention and not self.use_float32_matmul
+        )
         status = self.library.uray_attention_forward(
-            batches, sequence, features, heads, int(causal), *pointers
+            batches, sequence, features, heads, int(causal), *pointers,
+            int(self.use_float32_matmul),
+            int(use_fused_attention),
         )
         if status:
             raise RuntimeErrorUray(
@@ -1372,6 +1986,7 @@ class NativeBackend:
             "squeeze_batch": squeeze_batch,
             "heads": heads,
             "causal": bool(causal),
+            "float32_matmul": bool(self.use_float32_matmul),
             "input": input_values,
             "weights": weight_values,
             "queries": queries,
@@ -1415,7 +2030,9 @@ class NativeBackend:
         pointers = [pointer[0] for pointer in pointer_refs]
         status = self.library.uray_attention_backward(
             batches, sequence, features, heads,
-            int(context["causal"]), *pointers
+            int(context["causal"]), *pointers,
+            int(context.get("float32_matmul", False)),
+            int(self.use_specialized_attention_head_gemm),
         )
         if status:
             raise RuntimeErrorUray(
@@ -1450,8 +2067,196 @@ class NativeBackend:
     def create_mlp_trainer(self, model, x_data, y_data, count, optimizer):
         return NativeMLPTrainer(self, model, x_data, y_data, count, optimizer)
 
-    def conv2d_forward(self, x_data, weight_data, bias_data, stride, padding):
-        from tensor import Tensor
+    def conv1d_forward(
+        self, x_data, weight_data, bias_data, stride, padding, dilation=1,
+        as_buffer=False,
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        x_shape = Tensor._shape_list(x_data)
+        weight_shape = Tensor._shape_list(weight_data)
+        if len(x_shape) != 3 or len(weight_shape) != 3:
+            raise RuntimeErrorUray(
+                "Нативная conv1d ожидает NCL-вход и OIK-веса"
+            )
+        batches, in_channels, length = x_shape
+        out_channels, weight_channels, kernel_size = weight_shape
+        if (
+            batches <= 0 or in_channels <= 0 or length <= 0
+            or out_channels <= 0 or kernel_size <= 0
+            or in_channels != weight_channels
+            or not isinstance(stride, int) or isinstance(stride, bool)
+            or stride <= 0
+            or not isinstance(padding, int) or isinstance(padding, bool)
+            or padding < 0
+            or not isinstance(dilation, int) or isinstance(dilation, bool)
+            or dilation <= 0
+        ):
+            raise RuntimeErrorUray("conv1d: некорректные размеры или параметры")
+        padded_length = length + 2 * padding
+        effective_kernel = dilation * (kernel_size - 1) + 1
+        output_length = (padded_length - effective_kernel) // stride + 1
+        if output_length <= 0:
+            raise RuntimeErrorUray("conv1d: ядро больше дополненного входа")
+        if bias_data is not None and Tensor._shape_list(bias_data) != [out_channels]:
+            raise RuntimeErrorUray("conv1d: неверная форма bias")
+
+        input_values = self._flat_numeric_array(
+            x_data, "conv1d input", validate=False
+        )
+        weight_values = self._flat_numeric_array(
+            weight_data, "conv1d weights", validate=False
+        )
+        bias_values = (
+            self._flat_numeric_array(
+                bias_data, "conv1d bias", validate=False
+            )
+            if bias_data is not None else None
+        )
+        output_values = array.array(
+            "d", [0.0]
+        ) * (batches * out_channels * output_length)
+        reduction = in_channels * kernel_size
+        use_im2col = (
+            reduction > 0
+            and batches * out_channels * output_length > 32768 // reduction
+        )
+        if use_im2col:
+            rows = batches * output_length
+            im2col_values = array.array("d", [0.0]) * (rows * reduction)
+            weights_col_values = array.array("d", [0.0]) * (
+                reduction * out_channels
+            )
+        else:
+            im2col_values = None
+            weights_col_values = None
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        weight_pointer, weight_ref = _array_pointer(weight_values, ctypes.c_double)
+        bias_pointer, bias_ref = (
+            _array_pointer(bias_values, ctypes.c_double)
+            if bias_values is not None else (_VOID_P(), None)
+        )
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        im2col_pointer, im2col_ref = (
+            _array_pointer(im2col_values, ctypes.c_double)
+            if im2col_values is not None else (_VOID_P(), None)
+        )
+        weights_col_pointer, weights_col_ref = (
+            _array_pointer(weights_col_values, ctypes.c_double)
+            if weights_col_values is not None else (_VOID_P(), None)
+        )
+        status = self.library.uray_conv1d_forward(
+            batches, in_channels, length, out_channels, kernel_size,
+            stride, padding, dilation, input_pointer, weight_pointer, bias_pointer,
+            output_pointer, im2col_pointer, weights_col_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативная conv1d завершилась с кодом ошибки {status}"
+            )
+        output_shape = [batches, out_channels, output_length]
+        output = (
+            NativeTensorBuffer(output_values, output_shape)
+            if as_buffer else _nested_from_flat(output_values, output_shape)
+        )
+        context = {
+            "shape": (batches, in_channels, length),
+            "weight_shape": (out_channels, in_channels, kernel_size),
+            "stride": stride,
+            "padding": padding,
+            "dilation": dilation,
+            "input": input_values,
+            "weights": weight_values,
+            "im2col": im2col_values,
+            "weights_col": weights_col_values,
+        }
+        return output, context
+
+    def conv1d_backward(
+        self, context, grad_output, include_bias, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer
+
+        batches, in_channels, length = context["shape"]
+        out_channels, _, kernel_size = context["weight_shape"]
+        stride = context["stride"]
+        padding = context["padding"]
+        dilation = context["dilation"]
+        effective_kernel = dilation * (kernel_size - 1) + 1
+        output_length = (length + 2 * padding - effective_kernel) // stride + 1
+        grad_values = self._flat_numeric_array(
+            grad_output, "conv1d gradient", validate=False
+        )
+        if len(grad_values) != batches * out_channels * output_length:
+            raise RuntimeErrorUray("conv1d: неверная форма градиента")
+        grad_input = array.array("d", [0.0]) * (
+            batches * in_channels * length
+        )
+        grad_weights = array.array("d", [0.0]) * (
+            out_channels * in_channels * kernel_size
+        )
+        grad_bias = (
+            array.array("d", [0.0]) * out_channels
+            if include_bias else None
+        )
+        input_pointer, input_ref = _array_pointer(
+            context["input"], ctypes.c_double
+        )
+        weight_pointer, weight_ref = _array_pointer(
+            context["weights"], ctypes.c_double
+        )
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        im2col_pointer, im2col_ref = (
+            _array_pointer(context["im2col"], ctypes.c_double)
+            if context["im2col"] is not None else (_VOID_P(), None)
+        )
+        weights_col_pointer, weights_col_ref = (
+            _array_pointer(context["weights_col"], ctypes.c_double)
+            if context["weights_col"] is not None else (_VOID_P(), None)
+        )
+        input_gradient_pointer, input_gradient_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        weight_gradient_pointer, weight_gradient_ref = _array_pointer(
+            grad_weights, ctypes.c_double
+        )
+        bias_gradient_pointer, bias_gradient_ref = (
+            _array_pointer(grad_bias, ctypes.c_double)
+            if grad_bias is not None else (_VOID_P(), None)
+        )
+        status = self.library.uray_conv1d_backward(
+            batches, in_channels, length, out_channels, kernel_size,
+            stride, padding, dilation, input_pointer, weight_pointer, grad_pointer,
+            im2col_pointer, weights_col_pointer,
+            input_gradient_pointer, weight_gradient_pointer,
+            bias_gradient_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход conv1d завершился с кодом ошибки {status}"
+            )
+        input_shape = [batches, in_channels, length]
+        weight_shape = [out_channels, in_channels, kernel_size]
+        input_result = (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer else _nested_from_flat(grad_input, input_shape)
+        )
+        weight_result = (
+            NativeTensorBuffer(grad_weights, weight_shape)
+            if as_buffer else _nested_from_flat(grad_weights, weight_shape)
+        )
+        result = (input_result, weight_result)
+        if grad_bias is not None:
+            result += (
+                NativeTensorBuffer(grad_bias, [out_channels])
+                if as_buffer else list(grad_bias),
+            )
+        return result
+
+    def conv2d_forward(
+        self, x_data, weight_data, bias_data, stride, padding, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer, Tensor
 
         x_shape = Tensor._shape_list(x_data)
         weight_shape = Tensor._shape_list(weight_data)
@@ -1509,10 +2314,13 @@ class NativeBackend:
             "im2col": im2col,
             "weights_col": weights_col,
         }
-        return (
-            _nested_from_flat(output_values, [batches, out_channels, out_h, out_w]),
-            context,
+        output_shape = [batches, out_channels, out_h, out_w]
+        output = (
+            NativeTensorBuffer(output_values, output_shape)
+            if as_buffer
+            else _nested_from_flat(output_values, output_shape)
         )
+        return output, context
 
     def conv2d_relu_max_pool2d_forward(
         self, x_data, weight_data, bias_data, stride, padding,
@@ -1654,12 +2462,18 @@ class NativeBackend:
             context, grad_conv, include_bias
         )
 
-    def conv2d_backward(self, context, grad_output, include_bias):
+    def conv2d_backward(
+        self, context, grad_output, include_bias, as_buffer=False
+    ):
         return self._conv2d_backward_flat(
-            context, _flat_4d_array(grad_output), include_bias
+            context, _flat_4d_array(grad_output), include_bias, as_buffer
         )
 
-    def _conv2d_backward_flat(self, context, grad_values, include_bias):
+    def _conv2d_backward_flat(
+        self, context, grad_values, include_bias, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer
+
         batches, in_channels, height, width = context["shape"]
         out_channels, _, kernel_h, kernel_w = context["weight_shape"]
         stride = context["stride"]
@@ -1693,15 +2507,24 @@ class NativeBackend:
             raise RuntimeErrorUray(
                 f"Обратный проход conv2d завершился с кодом ошибки {status}"
             )
-        input_gradient = _nested_from_flat(
-            grad_input, [batches, in_channels, height, width]
+        input_shape = [batches, in_channels, height, width]
+        weight_shape = [out_channels, in_channels, kernel_h, kernel_w]
+        input_gradient = (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer
+            else _nested_from_flat(grad_input, input_shape)
         )
-        weight_gradient = _nested_from_flat(
-            grad_weights, [out_channels, in_channels, kernel_h, kernel_w]
+        weight_gradient = (
+            NativeTensorBuffer(grad_weights, weight_shape)
+            if as_buffer
+            else _nested_from_flat(grad_weights, weight_shape)
         )
         result = (input_gradient, weight_gradient)
         if include_bias:
-            result += (list(grad_bias),)
+            result += (
+                NativeTensorBuffer(grad_bias, [out_channels])
+                if as_buffer else list(grad_bias),
+            )
         return result
 
     def max_pool2d_forward(self, x_data, kernel, stride):
@@ -1765,6 +2588,222 @@ class NativeBackend:
             grad_input, [batches, channels, height, width]
         )
 
+    def avg_pool2d_forward(self, x_data, kernel, stride):
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 4:
+            raise RuntimeErrorUray("Нативный avg_pool2d ожидает NCHW-вход")
+        batches, channels, height, width = shape
+        if (
+            not isinstance(kernel, int) or isinstance(kernel, bool)
+            or kernel <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+            or kernel > height or kernel > width
+        ):
+            raise RuntimeErrorUray("avg_pool2d: некорректные kernel/stride")
+        out_h = (height - kernel) // stride + 1
+        out_w = (width - kernel) // stride + 1
+        input_values = _flat_4d_array(x_data)
+        output_values = array.array(
+            "d", [0.0]
+        ) * (batches * channels * out_h * out_w)
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_avg_pool2d_forward(
+            batches, channels, height, width, kernel, stride,
+            input_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный avg_pool2d завершился с кодом ошибки {status}"
+            )
+        context = {
+            "shape": shape,
+            "kernel": kernel,
+            "stride": stride,
+            "out_h": out_h,
+            "out_w": out_w,
+        }
+        return (
+            _nested_from_flat(
+                output_values, [batches, channels, out_h, out_w]
+            ),
+            context,
+        )
+
+    def avg_pool2d_backward(self, context, grad_output):
+        batches, channels, height, width = context["shape"]
+        out_h = context["out_h"]
+        out_w = context["out_w"]
+        grad_values = _flat_4d_array(grad_output)
+        output_count = batches * channels * out_h * out_w
+        if len(grad_values) != output_count:
+            raise RuntimeErrorUray("avg_pool2d: неверная форма градиента")
+        grad_input = array.array(
+            "d", [0.0]
+        ) * (batches * channels * height * width)
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        input_pointer, input_ref = _array_pointer(grad_input, ctypes.c_double)
+        status = self.library.uray_avg_pool2d_backward(
+            batches, channels, height, width,
+            context["kernel"], context["stride"],
+            grad_pointer, input_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход avg_pool2d завершился с кодом ошибки {status}"
+            )
+        return _nested_from_flat(
+            grad_input, [batches, channels, height, width]
+        )
+
+    def max_pool1d_forward(self, x_data, kernel, stride):
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 3:
+            raise RuntimeErrorUray("Нативный max_pool1d ожидает NCL-вход")
+        batches, channels, length = shape
+        if (
+            not isinstance(kernel, int) or isinstance(kernel, bool)
+            or kernel <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+            or kernel > length
+        ):
+            raise RuntimeErrorUray("max_pool1d: некорректные kernel/stride")
+        output_length = (length - kernel) // stride + 1
+        input_values = self._flat_numeric_array(x_data, "max_pool1d input")
+        output_count = batches * channels * output_length
+        output_values = array.array("d", [0.0]) * output_count
+        indices = (ctypes.c_size_t * output_count)()
+        input_pointer, input_ref = _array_pointer(
+            input_values, ctypes.c_double
+        )
+        output_pointer, output_ref = _array_pointer(
+            output_values, ctypes.c_double
+        )
+        status = self.library.uray_max_pool1d_forward(
+            batches, channels, length, kernel, stride,
+            input_pointer, output_pointer, indices,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный max_pool1d завершился с кодом ошибки {status}"
+            )
+        context = {
+            "shape": shape,
+            "kernel": kernel,
+            "stride": stride,
+            "output_length": output_length,
+            "indices": indices,
+        }
+        return (
+            _nested_from_flat(output_values, [batches, channels, output_length]),
+            context,
+        )
+
+    def max_pool1d_backward(self, context, grad_output):
+        batches, channels, length = context["shape"]
+        output_length = context["output_length"]
+        grad_values = self._flat_numeric_array(
+            grad_output, "max_pool1d gradient"
+        )
+        output_count = batches * channels * output_length
+        if len(grad_values) != output_count:
+            raise RuntimeErrorUray("max_pool1d: неверная форма градиента")
+        grad_input = array.array("d", [0.0]) * (
+            batches * channels * length
+        )
+        grad_pointer, grad_ref = _array_pointer(
+            grad_values, ctypes.c_double
+        )
+        input_pointer, input_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        status = self.library.uray_max_pool1d_backward(
+            batches, channels, length, context["kernel"], context["stride"],
+            grad_pointer, context["indices"], input_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход max_pool1d завершился с кодом ошибки {status}"
+            )
+        return _nested_from_flat(grad_input, [batches, channels, length])
+
+    def avg_pool1d_forward(self, x_data, kernel, stride):
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 3:
+            raise RuntimeErrorUray("Нативный avg_pool1d ожидает NCL-вход")
+        batches, channels, length = shape
+        if (
+            not isinstance(kernel, int) or isinstance(kernel, bool)
+            or kernel <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+            or kernel > length
+        ):
+            raise RuntimeErrorUray("avg_pool1d: некорректные kernel/stride")
+        output_length = (length - kernel) // stride + 1
+        input_values = self._flat_numeric_array(
+            x_data, "avg_pool1d input", validate=False
+        )
+        output_count = batches * channels * output_length
+        output_values = array.array("d", [0.0]) * output_count
+        input_pointer, input_ref = _array_pointer(
+            input_values, ctypes.c_double
+        )
+        output_pointer, output_ref = _array_pointer(
+            output_values, ctypes.c_double
+        )
+        status = self.library.uray_avg_pool1d_forward(
+            batches, channels, length, kernel, stride,
+            input_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный avg_pool1d завершился с кодом ошибки {status}"
+            )
+        context = {
+            "shape": shape,
+            "kernel": kernel,
+            "stride": stride,
+            "output_length": output_length,
+        }
+        return (
+            _nested_from_flat(output_values, [batches, channels, output_length]),
+            context,
+        )
+
+    def avg_pool1d_backward(self, context, grad_output):
+        batches, channels, length = context["shape"]
+        output_length = context["output_length"]
+        grad_values = self._flat_numeric_array(
+            grad_output, "avg_pool1d gradient", validate=False
+        )
+        output_count = batches * channels * output_length
+        if len(grad_values) != output_count:
+            raise RuntimeErrorUray("avg_pool1d: неверная форма градиента")
+        grad_input = array.array("d", [0.0]) * (
+            batches * channels * length
+        )
+        grad_pointer, grad_ref = _array_pointer(
+            grad_values, ctypes.c_double
+        )
+        input_pointer, input_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        status = self.library.uray_avg_pool1d_backward(
+            batches, channels, length, context["kernel"], context["stride"],
+            grad_pointer, input_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход avg_pool1d завершился с кодом ошибки {status}"
+            )
+        return _nested_from_flat(grad_input, [batches, channels, length])
+
     def relu_forward(self, data, as_buffer=False):
         from tensor import NativeTensorBuffer, Tensor
 
@@ -1784,6 +2823,17 @@ class NativeBackend:
             if as_buffer else _nested_from_flat(output, shape)
         )
         return output_data, context
+
+    def relu_inplace(self, data):
+        """Apply ReLU in place to an owned native output buffer."""
+        from tensor import NativeTensorBuffer
+
+        if not isinstance(data, NativeTensorBuffer):
+            raise RuntimeErrorUray("ReLU in-place ожидает native output buffer")
+        values = data.values
+        pointer, reference = _array_pointer(values, ctypes.c_double)
+        self.library.uray_relu_forward(len(values), pointer, pointer)
+        return NativeTensorBuffer(values, data.shape)
 
     def relu_backward(self, context, grad_output, as_buffer=False):
         from tensor import NativeTensorBuffer

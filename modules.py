@@ -11,7 +11,7 @@ import values
 from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
 from data_loader import DataLoader, TransformedView
-from tensor import Tensor, get_numpy, get_native
+from tensor import NativeTensorBuffer, Tensor, get_numpy, get_native
 from autograd import GradTensor, as_grad_tensor
 from mnist import MNISTView, load_mnist_directory
 from datasets import download_mnist_directory, load_csv_dataset
@@ -244,6 +244,25 @@ class ModuleRegistry:
                 raise R("nn.reshape: shape должен быть списком")
             return _grad_operand("reshape", args[0]).reshape(args[1])
 
+        def grad_index_select(args):
+            if len(args) not in (2, 3):
+                raise R("nn.index_select ожидает tensor, indices и необязательную axis")
+            axis = args[2] if len(args) == 3 else 0
+            return _grad_operand("index_select", args[0]).index_select(
+                args[1], axis=axis
+            )
+
+        def grad_index_add(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.index_add ожидает tensor, indices, updates "
+                    "и необязательную axis"
+                )
+            axis = args[3] if len(args) == 4 else 0
+            return _grad_operand("index_add", args[0]).index_add(
+                args[1], args[2], axis=axis
+            )
+
         def grad_sum(args):
             if len(args) != 1: raise R("nn.reduce_sum ожидает 1 аргумент")
             return _grad_operand("reduce_sum", args[0]).sum_all()
@@ -335,11 +354,48 @@ class ModuleRegistry:
             padding = args[4] if len(args) >= 5 else 0
             return source.conv2d(args[1], bias, stride, padding)
 
+        def grad_conv1d(args):
+            if len(args) < 2 or len(args) > 6:
+                raise R(
+                    "nn.conv1d ожидает input, weight, bias?, stride?, "
+                    "padding?, dilation?"
+                )
+            source = _grad_operand("conv1d", args[0])
+            bias = args[2] if len(args) >= 3 else None
+            stride = args[3] if len(args) >= 4 else 1
+            padding = args[4] if len(args) >= 5 else 0
+            dilation = args[5] if len(args) >= 6 else 1
+            return source.conv1d(args[1], bias, stride, padding, dilation)
+
         def grad_max_pool2d(args):
             if len(args) not in (2, 3):
                 raise R("nn.max_pool2d ожидает input, kernel_size и stride?")
             stride = args[2] if len(args) == 3 else None
             return _grad_operand("max_pool2d", args[0]).max_pool2d(args[1], stride)
+
+        def grad_avg_pool2d(args):
+            if len(args) not in (2, 3):
+                raise R("nn.avg_pool2d ожидает input, kernel_size и stride?")
+            stride = args[2] if len(args) == 3 else None
+            return _grad_operand("avg_pool2d", args[0]).avg_pool2d(
+                args[1], stride
+            )
+
+        def grad_max_pool1d(args):
+            if len(args) not in (2, 3):
+                raise R("nn.max_pool1d ожидает input, kernel_size и stride?")
+            stride = args[2] if len(args) == 3 else None
+            return _grad_operand("max_pool1d", args[0]).max_pool1d(
+                args[1], stride
+            )
+
+        def grad_avg_pool1d(args):
+            if len(args) not in (2, 3):
+                raise R("nn.avg_pool1d ожидает input, kernel_size и stride?")
+            stride = args[2] if len(args) == 3 else None
+            return _grad_operand("avg_pool1d", args[0]).avg_pool1d(
+                args[1], stride
+            )
 
         def _positive_int(name, value):
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -357,6 +413,178 @@ class ModuleRegistry:
             layer["W"] = as_grad_tensor(initialized["W"], requires_grad=True)
             layer["b"] = as_grad_tensor(initialized["b"], requires_grad=True)
             return layer
+
+        def graph_conv_layer(args):
+            if len(args) != 4:
+                raise R(
+                    "nn.graph_conv_layer ожидает input_size, output_size, "
+                    "edge_sources и edge_targets"
+                )
+            in_dim, out_dim, edge_sources, edge_targets = args
+            _positive_int("graph_conv_layer input_size", in_dim)
+            _positive_int("graph_conv_layer output_size", out_dim)
+            if (
+                not isinstance(edge_sources, (list, tuple))
+                or not isinstance(edge_targets, (list, tuple))
+                or not edge_sources
+                or len(edge_sources) != len(edge_targets)
+            ):
+                raise R(
+                    "nn.graph_conv_layer: списки source/target рёбер "
+                    "должны быть непустыми и одинаковой длины"
+                )
+            for node in list(edge_sources) + list(edge_targets):
+                if (
+                    not isinstance(node, int)
+                    or isinstance(node, bool)
+                    or node < 0
+                ):
+                    raise R(
+                        "nn.graph_conv_layer: индексы узлов должны быть "
+                        "неотрицательными целыми"
+                    )
+            layer = linear_layer([in_dim, out_dim])
+            layer["kind"] = "graph_conv"
+            layer["edge_sources"] = list(edge_sources)
+            layer["edge_targets"] = list(edge_targets)
+            return layer
+
+        def embedding_layer(args):
+            if len(args) != 2:
+                raise R(
+                    "nn.embedding_layer ожидает vocabulary_size и embedding_dim"
+                )
+            vocabulary_size, embedding_dim = args
+            _positive_int("embedding_layer vocabulary_size", vocabulary_size)
+            _positive_int("embedding_layer embedding_dim", embedding_dim)
+            limit = _pymath.sqrt(3.0 / embedding_dim)
+            weights = [
+                [
+                    (_pyrandom.random() * 2.0 - 1.0) * limit
+                    for _ in range(embedding_dim)
+                ]
+                for _ in range(vocabulary_size)
+            ]
+            layer = DictValue()
+            layer["kind"] = "embedding"
+            layer["W"] = as_grad_tensor(weights, requires_grad=True)
+            return layer
+
+        def positional_encoding_layer(args):
+            if len(args) != 2:
+                raise R(
+                    "nn.positional_encoding_layer ожидает max_length и embedding_dim"
+                )
+            max_length, embedding_dim = args
+            _positive_int("positional_encoding_layer max_length", max_length)
+            _positive_int(
+                "positional_encoding_layer embedding_dim", embedding_dim
+            )
+            weights = []
+            for position in range(max_length):
+                row = []
+                for feature in range(embedding_dim):
+                    frequency = 10000.0 ** (
+                        2.0 * (feature // 2) / embedding_dim
+                    )
+                    angle = position / frequency
+                    row.append(
+                        _pymath.sin(angle)
+                        if feature % 2 == 0
+                        else _pymath.cos(angle)
+                    )
+                weights.append(row)
+            layer = DictValue()
+            layer["kind"] = "positional_encoding"
+            layer["W"] = as_grad_tensor(weights, requires_grad=False)
+            return layer
+
+        def _recurrent_parameter_names(kind):
+            if kind == "rnn":
+                return ("Wx", "Wh", "b")
+            gates = ("i", "f", "g", "o") if kind == "lstm" else ("r", "z", "n")
+            return tuple(
+                name
+                for gate in gates
+                for name in (f"Wx_{gate}", f"Wh_{gate}", f"b_{gate}")
+            )
+
+        def _make_recurrent_cell(kind, input_size, hidden_size):
+            layer = DictValue()
+            layer["kind"] = kind
+            layer["input_size"] = input_size
+            layer["hidden_size"] = hidden_size
+            gates = (None,) if kind == "rnn" else (
+                ("i", "f", "g", "o") if kind == "lstm" else ("r", "z", "n")
+            )
+            for gate in gates:
+                suffix = "" if gate is None else f"_{gate}"
+                input_weights = _init_layer_weights(
+                    input_size, hidden_size, "tanh"
+                )
+                recurrent_weights = _init_layer_weights(
+                    hidden_size, hidden_size, "tanh"
+                )
+                layer[f"Wx{suffix}"] = as_grad_tensor(
+                    input_weights["W"], requires_grad=True
+                )
+                layer[f"Wh{suffix}"] = as_grad_tensor(
+                    recurrent_weights["W"], requires_grad=True
+                )
+                bias = input_weights["b"].data
+                if kind == "lstm" and gate == "f":
+                    bias = [1.0] * hidden_size
+                layer[f"b{suffix}"] = as_grad_tensor(
+                    bias, requires_grad=True
+                )
+            return layer
+
+        def _make_recurrent_layer(args, kind):
+            if len(args) not in (2, 3, 4, 5):
+                raise R(
+                    f"nn.{kind}_layer ожидает input_size, hidden_size, "
+                    "num_layers?, bidirectional? и dropout?"
+                )
+            input_size, hidden_size = args[:2]
+            num_layers = args[2] if len(args) >= 3 else 1
+            bidirectional = args[3] if len(args) >= 4 else False
+            dropout = args[4] if len(args) == 5 else 0.0
+            _positive_int(f"{kind}_layer input_size", input_size)
+            _positive_int(f"{kind}_layer hidden_size", hidden_size)
+            _positive_int(f"{kind}_layer num_layers", num_layers)
+            if not isinstance(bidirectional, bool):
+                raise R(f"nn.{kind}_layer bidirectional должен быть bool")
+            ensure_number(f"{kind}_layer dropout", dropout)
+            if not _pymath.isfinite(float(dropout)) or dropout < 0.0 or dropout >= 1.0:
+                raise R(f"nn.{kind}_layer dropout должен быть в диапазоне [0, 1)")
+            direction_count = 2 if bidirectional else 1
+            layer = DictValue()
+            layer["kind"] = kind
+            layer["input_size"] = input_size
+            layer["hidden_size"] = hidden_size
+            layer["num_layers"] = num_layers
+            layer["bidirectional"] = bidirectional
+            layer["dropout"] = float(dropout)
+            layer["layers"] = []
+            current_size = input_size
+            for _ in range(num_layers):
+                stage = DictValue()
+                stage["directions"] = [
+                    _make_recurrent_cell(kind, current_size, hidden_size)
+                    for _ in range(direction_count)
+                ]
+                layer["layers"].append(stage)
+                current_size = hidden_size * direction_count
+            return layer
+
+        def rnn_layer(args):
+            return _make_recurrent_layer(args, "rnn")
+
+        def lstm_layer(args):
+            return _make_recurrent_layer(args, "lstm")
+
+        def gru_layer(args):
+            return _make_recurrent_layer(args, "gru")
 
         def conv2d_layer(args):
             if len(args) not in (3, 4, 5):
@@ -395,6 +623,45 @@ class ModuleRegistry:
             layer["b"] = as_grad_tensor([0.0] * out_channels, requires_grad=True)
             layer["stride"] = stride
             layer["padding"] = padding
+            return layer
+
+        def conv1d_layer(args):
+            if len(args) not in (3, 4, 5, 6):
+                raise R(
+                    "nn.conv1d_layer ожидает in_channels, out_channels, "
+                    "kernel, stride?, padding?, dilation?"
+                )
+            in_channels, out_channels, kernel_size = args[:3]
+            _positive_int("conv1d_layer in_channels", in_channels)
+            _positive_int("conv1d_layer out_channels", out_channels)
+            _positive_int("conv1d_layer kernel", kernel_size)
+            stride = args[3] if len(args) >= 4 else 1
+            padding = args[4] if len(args) >= 5 else 0
+            dilation = args[5] if len(args) >= 6 else 1
+            _positive_int("conv1d_layer stride", stride)
+            _positive_int("conv1d_layer dilation", dilation)
+            if (
+                not isinstance(padding, int) or isinstance(padding, bool)
+                or padding < 0
+            ):
+                raise R("nn.conv1d_layer: padding должен быть целым >= 0")
+            fan_in = in_channels * kernel_size
+            limit = _pymath.sqrt(6.0 / fan_in)
+            weights = [
+                [
+                    [(_pyrandom.random() * 2.0 - 1.0) * limit
+                     for _ in range(kernel_size)]
+                    for _ in range(in_channels)
+                ]
+                for _ in range(out_channels)
+            ]
+            layer = DictValue()
+            layer["kind"] = "conv1d"
+            layer["W"] = as_grad_tensor(weights, requires_grad=True)
+            layer["b"] = as_grad_tensor([0.0] * out_channels, requires_grad=True)
+            layer["stride"] = stride
+            layer["padding"] = padding
+            layer["dilation"] = dilation
             return layer
 
         def batch_norm_layer(args):
@@ -499,6 +766,1066 @@ class ModuleRegistry:
                 )
             return layer
 
+        def cross_attention_layer(args):
+            if len(args) not in (2, 3, 4):
+                raise R(
+                    "nn.cross_attention_layer ожидает query_dim, context_dim, "
+                    "heads?, causal?"
+                )
+            query_features, context_features = args[:2]
+            heads = args[2] if len(args) >= 3 else 1
+            causal = args[3] if len(args) >= 4 else False
+            _positive_int("cross_attention_layer query_dim", query_features)
+            _positive_int("cross_attention_layer context_dim", context_features)
+            _positive_int("cross_attention_layer heads", heads)
+            if query_features % heads:
+                raise R(
+                    "nn.cross_attention_layer: query_dim должен делиться на heads"
+                )
+            if not isinstance(causal, bool):
+                raise R("nn.cross_attention_layer: causal должен быть bool")
+            limit = _pymath.sqrt(3.0 / max(query_features, context_features))
+            layer = DictValue()
+            layer["kind"] = "cross_attention"
+            layer["query_dim"] = query_features
+            layer["context_dim"] = context_features
+            layer["heads"] = heads
+            layer["causal"] = causal
+            projection_shapes = {
+                "q": query_features,
+                "k": context_features,
+                "v": context_features,
+                "o": query_features,
+            }
+            for projection, input_features in projection_shapes.items():
+                layer[f"W{projection}"] = as_grad_tensor([
+                    [
+                        (_pyrandom.random() * 2.0 - 1.0) * limit
+                        for _ in range(query_features)
+                    ]
+                    for _ in range(input_features)
+                ], requires_grad=True)
+                layer[f"b{projection}"] = as_grad_tensor(
+                    [0.0] * query_features, requires_grad=True
+                )
+            return layer
+
+        def self_attention_forward(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.self_attention_forward ожидает layer, sequence, "
+                    "padding_mask?"
+                )
+            layer, source = args[:2]
+            if (
+                not isinstance(layer, DictValue)
+                or "kind" not in layer
+                or layer["kind"] != "self_attention"
+            ):
+                raise R("nn.self_attention_forward ожидает self-attention layer")
+            sequence = _grad_operand("self_attention_forward", source)
+            padding_mask = args[2] if len(args) == 3 else None
+            weights = [layer[f"W{name}"] for name in ("q", "k", "v", "o")]
+            biases = [layer[f"b{name}"] for name in ("q", "k", "v", "o")]
+            if padding_mask is None:
+                return sequence.multihead_attention(
+                    weights, biases, layer["heads"], layer["causal"]
+                )
+            return sequence.multihead_attention(
+                weights,
+                biases,
+                layer["heads"],
+                layer["causal"],
+                key_padding_mask=padding_mask,
+                query_padding_mask=padding_mask,
+            )
+
+        def cross_attention_forward(args):
+            if len(args) < 3 or len(args) > 5:
+                raise R(
+                    "nn.cross_attention_forward ожидает layer, query, context, "
+                    "key_padding_mask?, query_padding_mask?"
+                )
+            layer, query_source, context_source = args[:3]
+            if (
+                not isinstance(layer, DictValue)
+                or "kind" not in layer
+                or layer["kind"] != "cross_attention"
+            ):
+                raise R("nn.cross_attention_forward ожидает cross-attention layer")
+            query = _grad_operand("cross_attention_forward", query_source)
+            context = _grad_operand("cross_attention_forward", context_source)
+            key_padding_mask = args[3] if len(args) >= 4 else None
+            query_padding_mask = args[4] if len(args) >= 5 else None
+            weights = [layer[f"W{name}"] for name in ("q", "k", "v", "o")]
+            biases = [layer[f"b{name}"] for name in ("q", "k", "v", "o")]
+            if query.shape()[-1] != layer["query_dim"]:
+                raise R(
+                    "nn.cross_attention_forward: query feature size не совпадает"
+                )
+            if context.shape()[-1] != layer["context_dim"]:
+                raise R(
+                    "nn.cross_attention_forward: context feature size не совпадает"
+                )
+            return query.multihead_cross_attention(
+                context,
+                weights,
+                biases,
+                heads=layer["heads"],
+                key_padding_mask=key_padding_mask,
+                query_padding_mask=query_padding_mask,
+                causal=layer["causal"],
+            )
+
+        def _self_attention_step(layer, token, cache=None):
+            if (
+                not isinstance(layer, DictValue)
+                or "kind" not in layer
+                or layer["kind"] != "self_attention"
+                or not layer["causal"]
+            ):
+                raise R(
+                    "KV-cache требует causal self-attention layer"
+                )
+            value = _grad_operand("self_attention_step", token)
+            shape = value.shape()
+            if len(shape) == 1:
+                batch_size = 1
+                input_rank = 1
+                token_rows = [value.data]
+            elif len(shape) == 2:
+                batch_size, features = shape
+                input_rank = 2
+                token_rows = value.data
+            elif len(shape) == 3 and shape[1] == 1:
+                batch_size, _, features = shape
+                input_rank = 3
+                token_rows = [row[0] for row in value.data]
+            else:
+                raise R(
+                    "nn.self_attention_step ожидает [features], [batch, features] "
+                    "или [batch, 1, features]"
+                )
+            features = len(token_rows[0]) if token_rows else 0
+            heads = layer["heads"]
+            if (
+                not token_rows
+                or features <= 0
+                or features % heads
+                or layer["Wq"].shape() != [features, features]
+            ):
+                raise R(
+                    "nn.self_attention_step: размер token не совпадает с "
+                    "embed_dim attention layer"
+                )
+            if any(
+                layer[f"W{name}"].shape() != [features, features]
+                or layer[f"b{name}"].shape() != [features]
+                for name in ("q", "k", "v", "o")
+            ):
+                raise R("nn.self_attention_step: некорректные проекции attention")
+            if cache is None:
+                key_sequences = [[] for _ in range(batch_size)]
+                value_sequences = [[] for _ in range(batch_size)]
+                previous_native_keys = None
+                previous_native_values = None
+            else:
+                if (
+                    not isinstance(cache, DictValue)
+                    or any(
+                        key not in cache
+                        for key in (
+                            "kind", "layer_id", "heads", "features",
+                            "batch_size", "length", "keys", "values",
+                        )
+                    )
+                    or cache["kind"] != "uray-kv-cache-v1"
+                    or cache["layer_id"] != id(layer)
+                    or cache["heads"] != heads
+                    or cache["features"] != features
+                    or cache["batch_size"] != batch_size
+                    or not isinstance(cache["length"], int)
+                    or isinstance(cache["length"], bool)
+                    or cache["length"] <= 0
+                ):
+                    raise R(
+                        "nn.self_attention_step: cache несовместим с layer/token"
+                    )
+                key_sequences = [sequence[:] for sequence in cache["keys"]]
+                value_sequences = [sequence[:] for sequence in cache["values"]]
+                previous_native_keys = (
+                    cache["native_keys"] if "native_keys" in cache else None
+                )
+                previous_native_values = (
+                    cache["native_values"] if "native_values" in cache else None
+                )
+                if len(key_sequences) != batch_size or len(value_sequences) != batch_size:
+                    raise R("nn.self_attention_step: повреждён KV-cache")
+                for batch_index in range(batch_size):
+                    key_shape = Tensor._shape_list(key_sequences[batch_index])
+                    value_shape = Tensor._shape_list(value_sequences[batch_index])
+                    expected = [len(key_sequences[batch_index]), features]
+                    if (
+                        len(expected) != 2
+                        or key_shape != expected
+                        or value_shape != expected
+                        or len(key_sequences[batch_index])
+                        != len(value_sequences[batch_index])
+                        or len(key_sequences[batch_index]) != cache["length"]
+                    ):
+                        raise R("nn.self_attention_step: повреждён KV-cache")
+
+            native = get_native()
+            projected = {}
+            if native is not None:
+                projection_input = [
+                    [token_rows[batch_index]]
+                    for batch_index in range(batch_size)
+                ]
+                for name in ("q", "k", "v"):
+                    projected_buffer = native.linear_project_rows(
+                        projection_input,
+                        layer[f"W{name}"].data,
+                        layer[f"b{name}"].data,
+                    )
+                    projected[name] = [
+                        batch[0] for batch in projected_buffer.to_nested()
+                    ]
+            else:
+                for name in ("q", "k", "v"):
+                    weights = layer[f"W{name}"].data
+                    biases = layer[f"b{name}"].data
+                    projected[name] = [
+                        [
+                            sum(token_rows[batch_index][row]
+                                * weights[row][column]
+                                for row in range(features))
+                            + biases[column]
+                            for column in range(features)
+                        ]
+                        for batch_index in range(batch_size)
+                    ]
+            past_key_sequences = key_sequences
+            past_value_sequences = value_sequences
+            old_length = len(past_key_sequences[0])
+            key_sequences = [
+                sequence + [projected["k"][batch_index]]
+                for batch_index, sequence in enumerate(past_key_sequences)
+            ]
+            value_sequences = [
+                sequence + [projected["v"][batch_index]]
+                for batch_index, sequence in enumerate(past_value_sequences)
+            ]
+            depth = features // heads
+            scale = 1.0 / _pymath.sqrt(depth)
+            sequence_length = len(key_sequences[0])
+            native_keys = None
+            native_values = None
+            if native is not None:
+                past_native_keys = (
+                    previous_native_keys
+                    if isinstance(previous_native_keys, NativeTensorBuffer)
+                    and previous_native_keys.shape
+                    == (batch_size, old_length, features)
+                    else past_key_sequences if old_length else None
+                )
+                past_native_values = (
+                    previous_native_values
+                    if isinstance(previous_native_values, NativeTensorBuffer)
+                    and previous_native_values.shape
+                    == (batch_size, old_length, features)
+                    else past_value_sequences if old_length else None
+                )
+                native_keys = native.append_attention_cache(
+                    past_native_keys,
+                    projected["k"],
+                    batch_size,
+                    old_length,
+                    features,
+                )
+                native_values = native.append_attention_cache(
+                    past_native_values,
+                    projected["v"],
+                    batch_size,
+                    old_length,
+                    features,
+                )
+                output_rows = native.incremental_attention_forward(
+                    projected["q"],
+                    native_keys,
+                    native_values,
+                    [[False] * sequence_length for _ in range(batch_size)],
+                    layer["Wo"].data,
+                    layer["bo"].data,
+                    heads,
+                )
+            else:
+                output_rows = []
+                for batch_index in range(batch_size):
+                    context_row = [0.0] * features
+                    for head in range(heads):
+                        start = head * depth
+                        query_head = projected["q"][batch_index][start:start + depth]
+                        key_heads = [
+                            key[start:start + depth]
+                            for key in key_sequences[batch_index]
+                        ]
+                        value_heads = [
+                            row[start:start + depth]
+                            for row in value_sequences[batch_index]
+                        ]
+                        scores = [
+                            sum(query_head[index] * key[index] for index in range(depth))
+                            * scale
+                            for key in key_heads
+                        ]
+                        maximum = max(scores)
+                        probabilities = [
+                            _pymath.exp(score - maximum) for score in scores
+                        ]
+                        probability_sum = sum(probabilities)
+                        if not probability_sum or not _pymath.isfinite(probability_sum):
+                            raise R("nn.self_attention_step: softmax стал неустойчивым")
+                        probabilities = [
+                            probability / probability_sum
+                            for probability in probabilities
+                        ]
+                        for feature_index in range(depth):
+                            context_row[start + feature_index] = sum(
+                                probabilities[position]
+                                * value_heads[position][feature_index]
+                                for position in range(len(probabilities))
+                            )
+                    output_weights = layer["Wo"].data
+                    output_bias = layer["bo"].data
+                    output_rows.append([
+                        sum(
+                            context_row[row] * output_weights[row][column]
+                            for row in range(features)
+                        ) + output_bias[column]
+                        for column in range(features)
+                    ])
+
+            new_cache = DictValue()
+            new_cache["kind"] = "uray-kv-cache-v1"
+            new_cache["layer_id"] = id(layer)
+            new_cache["heads"] = heads
+            new_cache["features"] = features
+            new_cache["batch_size"] = batch_size
+            new_cache["length"] = len(key_sequences[0])
+            new_cache["keys"] = key_sequences
+            new_cache["values"] = value_sequences
+            if native_keys is not None:
+                new_cache["native_keys"] = native_keys
+                new_cache["native_values"] = native_values
+            if input_rank == 1:
+                output_data = output_rows[0]
+            elif input_rank == 2:
+                output_data = output_rows
+            else:
+                output_data = [[row] for row in output_rows]
+            return Tensor(output_data), new_cache
+
+        def self_attention_step(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.self_attention_step ожидает layer, token и cache?"
+                )
+            output, cache = _self_attention_step(
+                args[0], args[1], args[2] if len(args) == 3 else None
+            )
+            result = DictValue()
+            result["output"] = output
+            result["cache"] = cache
+            return result
+
+        def transformer_block_step(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.transformer_block_step ожидает block, token и cache?"
+                )
+            block = args[0]
+            if (
+                not isinstance(block, DictValue)
+                or "kind" not in block
+                or block["kind"] != "transformer_block"
+            ):
+                raise R("nn.transformer_block_step ожидает transformer_block")
+            if not block["attention"]["causal"]:
+                raise R(
+                    "nn.transformer_block_step требует causal=true"
+                )
+            token = _grad_operand("transformer_block_step", args[1])
+            normalized = token.layer_norm(
+                block["norm1"]["gamma"],
+                block["norm1"]["beta"],
+                block["norm1"]["epsilon"],
+            )
+            attended, cache = _self_attention_step(
+                block["attention"],
+                normalized,
+                args[2] if len(args) == 3 else None,
+            )
+            residual = token.add(as_grad_tensor(attended))
+            normalized = residual.layer_norm(
+                block["norm2"]["gamma"],
+                block["norm2"]["beta"],
+                block["norm2"]["epsilon"],
+            )
+            feed_forward = _forward_layer_list(
+                block["ff_layers"], normalized, training=False
+            )
+            output = residual.add(feed_forward)
+            result = DictValue()
+            result["output"] = Tensor(output.data)
+            result["cache"] = cache
+            return result
+
+        def _cross_attention_step(
+            layer, query_sequence, context_source, key_padding_mask=None,
+            cache=None,
+        ):
+            if (
+                not isinstance(layer, DictValue)
+                or "kind" not in layer
+                or layer["kind"] != "cross_attention"
+            ):
+                raise R("cross-attention step ожидает cross_attention layer")
+            query = _grad_operand("cross_attention_step query", query_sequence)
+            context = _grad_operand(
+                "cross_attention_step context", context_source
+            )
+            query_shape = query.shape()
+            context_shape = context.shape()
+            if len(query_shape) not in (2, 3) or len(context_shape) not in (2, 3):
+                raise R(
+                    "cross_attention_step ожидает query/context ранга 2 или 3"
+                )
+            if (len(query_shape) == 3) != (len(context_shape) == 3):
+                raise R(
+                    "cross_attention_step требует одинаковый batch rank"
+                )
+            if len(query_shape) == 2:
+                query_length, query_dim = query_shape
+                batch_size = 1
+                query_batches = [query.data]
+                context_length, context_dim = context_shape
+                context_batches = [context.data]
+                output_rank = 2
+            else:
+                batch_size, query_length, query_dim = query_shape
+                context_batch, context_length, context_dim = context_shape
+                if batch_size != context_batch:
+                    raise R(
+                        "cross_attention_step: batch query/context не совпадают"
+                    )
+                query_batches = query.data
+                context_batches = context.data
+                output_rank = 3
+            if (
+                query_length != 1
+                or query_dim != layer["query_dim"]
+                or context_dim != layer["context_dim"]
+                or context_length <= 0
+            ):
+                raise R(
+                    "cross_attention_step: размер token/context не совпадает "
+                    "с cross-attention layer"
+                )
+            heads = layer["heads"]
+            if query_dim % heads:
+                raise R("cross_attention_step: query_dim не делится на heads")
+            for name, input_dim in (
+                ("q", query_dim), ("k", context_dim), ("v", context_dim),
+                ("o", query_dim),
+            ):
+                if (
+                    layer[f"W{name}"].shape() != [input_dim, query_dim]
+                    or layer[f"b{name}"].shape() != [query_dim]
+                ):
+                    raise R(
+                        f"cross_attention_step: некорректные проекции {name}"
+                    )
+
+            native = get_native()
+            if cache is None:
+                key_sequences = [[] for _ in range(batch_size)]
+                value_sequences = [[] for _ in range(batch_size)]
+                native_keys = None
+                native_values = None
+                if native is not None:
+                    native_keys = native.linear_project_rows(
+                        context_batches, layer["Wk"].data, layer["bk"].data
+                    )
+                    native_values = native.linear_project_rows(
+                        context_batches, layer["Wv"].data, layer["bv"].data
+                    )
+                    key_sequences = native_keys.to_nested()
+                    value_sequences = native_values.to_nested()
+                else:
+                    for batch_index in range(batch_size):
+                        for name, sequences in (
+                            ("k", key_sequences), ("v", value_sequences)
+                        ):
+                            weight = layer[f"W{name}"].data
+                            bias = layer[f"b{name}"].data
+                            sequences[batch_index] = [
+                                [
+                                    sum(
+                                        context_batches[batch_index][row][feature]
+                                        * weight[feature][column]
+                                        for feature in range(context_dim)
+                                    ) + bias[column]
+                                    for column in range(query_dim)
+                                ]
+                                for row in range(context_length)
+                            ]
+            else:
+                if (
+                    not isinstance(cache, DictValue)
+                    or any(
+                        key not in cache
+                        for key in (
+                            "kind", "layer_id", "context_ref", "heads",
+                            "query_dim", "context_dim", "batch_size",
+                            "length", "keys", "values",
+                        )
+                    )
+                    or cache["kind"] != "uray-cross-kv-cache-v1"
+                    or cache["layer_id"] != id(layer)
+                    or cache["context_ref"] is not context_source
+                    or cache["heads"] != heads
+                    or cache["query_dim"] != query_dim
+                    or cache["context_dim"] != context_dim
+                    or cache["batch_size"] != batch_size
+                    or not isinstance(cache["length"], int)
+                    or isinstance(cache["length"], bool)
+                    or cache["length"] != context_length
+                ):
+                    raise R(
+                        "cross_attention_step: cache несовместим с layer/context"
+                    )
+                # Cached encoder projections are immutable across decoder steps.
+                key_sequences = cache["keys"]
+                value_sequences = cache["values"]
+                native_keys = (
+                    cache["native_keys"] if "native_keys" in cache else None
+                )
+                native_values = (
+                    cache["native_values"] if "native_values" in cache else None
+                )
+                if (
+                    len(key_sequences) != batch_size
+                    or len(value_sequences) != batch_size
+                    or any(
+                        Tensor._shape_list(key_sequences[index])
+                        != [context_length, query_dim]
+                        or Tensor._shape_list(value_sequences[index])
+                        != [context_length, query_dim]
+                        for index in range(batch_size)
+                    )
+                ):
+                    raise R("cross_attention_step: повреждён K/V cache")
+
+            mask_rows = _padding_mask_rows(
+                key_padding_mask,
+                batch_size,
+                context_length,
+                "context_key_padding_mask",
+            )
+            if mask_rows is None:
+                mask_rows = [
+                    [False] * context_length for _ in range(batch_size)
+                ]
+            depth = query_dim // heads
+            scale = 1.0 / _pymath.sqrt(depth)
+            q_weight = layer["Wq"].data
+            q_bias = layer["bq"].data
+            output_weight = layer["Wo"].data
+            output_bias = layer["bo"].data
+            if native is not None:
+                query_buffer = native.linear_project_rows(
+                    [
+                        [query_batches[batch_index][0]]
+                        for batch_index in range(batch_size)
+                    ],
+                    q_weight,
+                    q_bias,
+                )
+                projected_queries = [
+                    rows[0] for rows in query_buffer.to_nested()
+                ]
+                if native_keys is None:
+                    native_keys = NativeTensorBuffer.from_nested(
+                        key_sequences,
+                        [batch_size, context_length, query_dim],
+                    )
+                if native_values is None:
+                    native_values = NativeTensorBuffer.from_nested(
+                        value_sequences,
+                        [batch_size, context_length, query_dim],
+                    )
+                output_batches = native.incremental_attention_forward(
+                    projected_queries,
+                    native_keys,
+                    native_values,
+                    mask_rows,
+                    output_weight,
+                    output_bias,
+                    heads,
+                )
+            else:
+                projected_queries = []
+                for batch_index in range(batch_size):
+                    projected_queries.append([
+                        sum(
+                            query_batches[batch_index][0][feature]
+                            * q_weight[feature][column]
+                            for feature in range(query_dim)
+                        ) + q_bias[column]
+                        for column in range(query_dim)
+                    ])
+                output_batches = []
+                for batch_index in range(batch_size):
+                    projected_query = projected_queries[batch_index]
+                    merged = [0.0] * query_dim
+                    for head in range(heads):
+                        offset = head * depth
+                        scores = [
+                            sum(
+                                projected_query[offset + feature]
+                                * key[offset + feature]
+                                for feature in range(depth)
+                            ) * scale
+                            for key in key_sequences[batch_index]
+                        ]
+                        allowed = [
+                            not mask_rows[batch_index][key_index]
+                            for key_index in range(context_length)
+                        ]
+                        if not any(allowed):
+                            raise R(
+                                "cross_attention_step: для query нет доступных key"
+                            )
+                        for key_index, is_allowed in enumerate(allowed):
+                            if not is_allowed:
+                                scores[key_index] = -1e30
+                        maximum = max(scores)
+                        probabilities = [
+                            _pymath.exp(score - maximum) for score in scores
+                        ]
+                        total = sum(probabilities)
+                        if not total or not _pymath.isfinite(total):
+                            raise R(
+                                "cross_attention_step: softmax стал неустойчивым"
+                            )
+                        probabilities = [
+                            value / total for value in probabilities
+                        ]
+                        for feature in range(depth):
+                            merged[offset + feature] = sum(
+                                probabilities[key_index]
+                                * value_sequences[batch_index][key_index][offset + feature]
+                                for key_index in range(context_length)
+                            )
+                    output_batches.append([
+                        sum(
+                            merged[row] * output_weight[row][column]
+                            for row in range(query_dim)
+                        ) + output_bias[column]
+                        for column in range(query_dim)
+                    ])
+
+            new_cache = DictValue()
+            new_cache["kind"] = "uray-cross-kv-cache-v1"
+            new_cache["layer_id"] = id(layer)
+            new_cache["context_ref"] = context_source
+            new_cache["heads"] = heads
+            new_cache["query_dim"] = query_dim
+            new_cache["context_dim"] = context_dim
+            new_cache["batch_size"] = batch_size
+            new_cache["length"] = context_length
+            new_cache["keys"] = key_sequences
+            new_cache["values"] = value_sequences
+            if native_keys is not None:
+                new_cache["native_keys"] = native_keys
+                new_cache["native_values"] = native_values
+            output_data = (
+                [output_batches[0]]
+                if output_rank == 2 else [[row] for row in output_batches]
+            )
+            return Tensor(output_data), new_cache
+
+        def _run_transformer_decoder_block_step(
+            block, token, context, context_key_padding_mask=None, cache=None
+        ):
+            if (
+                not isinstance(block, DictValue)
+                or "kind" not in block
+                or block["kind"] != "transformer_decoder_block"
+            ):
+                raise R(
+                    "transformer_decoder_block_step ожидает "
+                    "transformer_decoder_block"
+                )
+            if not block["self_attention"]["causal"]:
+                raise R(
+                    "transformer_decoder_block_step требует causal=true"
+                )
+            source = _grad_operand("transformer_decoder_block_step", token)
+            shape = source.shape()
+            if len(shape) == 1:
+                input_rank = 1
+                token_sequence = source.reshape([1, shape[0]])
+            elif len(shape) == 2:
+                input_rank = 2
+                token_sequence = source.reshape([shape[0], 1, shape[1]])
+            elif len(shape) == 3 and shape[1] == 1:
+                input_rank = 3
+                token_sequence = source
+            else:
+                raise R(
+                    "transformer_decoder_block_step ожидает token [features], "
+                    "[batch, features] или [batch, 1, features]"
+                )
+
+            normalized = token_sequence.layer_norm(
+                block["norm1"]["gamma"],
+                block["norm1"]["beta"],
+                block["norm1"]["epsilon"],
+            )
+            self_cache = None
+            cross_cache = None
+            if cache is not None:
+                if (
+                    not isinstance(cache, DictValue)
+                    or any(
+                        key not in cache
+                        for key in (
+                            "kind", "layer_id", "length",
+                            "self_cache", "cross_cache",
+                        )
+                    )
+                    or cache["kind"] != "uray-encoder-decoder-block-cache-v1"
+                    or cache["layer_id"] != id(block)
+                ):
+                    raise R(
+                        "transformer_decoder_block_step: cache несовместим с block"
+                    )
+                self_cache = cache["self_cache"]
+                cross_cache = cache["cross_cache"]
+            self_attended, next_cache = _self_attention_step(
+                block["self_attention"], normalized, self_cache
+            )
+            residual = token_sequence.add(as_grad_tensor(self_attended))
+            normalized = residual.layer_norm(
+                block["norm2"]["gamma"],
+                block["norm2"]["beta"],
+                block["norm2"]["epsilon"],
+            )
+            cross_attended, next_cross_cache = _cross_attention_step(
+                block["cross_attention"],
+                normalized,
+                context,
+                context_key_padding_mask,
+                cross_cache,
+            )
+            residual = residual.add(as_grad_tensor(cross_attended))
+            normalized = residual.layer_norm(
+                block["norm3"]["gamma"],
+                block["norm3"]["beta"],
+                block["norm3"]["epsilon"],
+            )
+            feed_forward = _forward_layer_list(
+                block["ff_layers"], normalized, training=False
+            )
+            output = residual.add(feed_forward)
+            if input_rank == 1:
+                output_data = output.select(0, axis=0).data
+            elif input_rank == 2:
+                output_data = output.select(0, axis=1).data
+            else:
+                output_data = output.data
+            block_cache = DictValue()
+            block_cache["kind"] = "uray-encoder-decoder-block-cache-v1"
+            block_cache["layer_id"] = id(block)
+            block_cache["length"] = next_cache["length"]
+            block_cache["self_cache"] = next_cache
+            block_cache["cross_cache"] = next_cross_cache
+            return Tensor(output_data), block_cache
+
+        def transformer_decoder_block_step(args):
+            if len(args) < 3 or len(args) > 5:
+                raise R(
+                    "nn.transformer_decoder_block_step ожидает block, token, "
+                    "context, context_key_padding_mask? и cache?"
+                )
+            block, token, context = args[:3]
+            context_mask = None
+            cache = None
+            for optional in args[3:]:
+                if isinstance(optional, DictValue):
+                    if cache is not None:
+                        raise R("decoder block step: cache передан дважды")
+                    cache = optional
+                elif context_mask is None:
+                    context_mask = optional
+                else:
+                    raise R("decoder block step: context mask передан дважды")
+            output, next_cache = _run_transformer_decoder_block_step(
+                block, token, context, context_mask, cache
+            )
+            result = DictValue()
+            result["output"] = output
+            result["cache"] = next_cache
+            return result
+
+        def encoder_decoder_step(args):
+            if len(args) < 3 or len(args) > 5:
+                raise R(
+                    "nn.encoder_decoder_step ожидает model, token, context, "
+                    "context_key_padding_mask? и cache?"
+                )
+            model, token_source, context = args[:3]
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+                or not isinstance(model["layers"], list)
+            ):
+                raise R("nn.encoder_decoder_step ожидает nn.sequential модель")
+            context_mask = None
+            cache = None
+            for optional in args[3:]:
+                if isinstance(optional, DictValue):
+                    if cache is not None:
+                        raise R("nn.encoder_decoder_step: cache передан дважды")
+                    cache = optional
+                elif context_mask is None:
+                    context_mask = optional
+                else:
+                    raise R("nn.encoder_decoder_step: mask передан дважды")
+            layers = model["layers"]
+            block_count = 0
+            for layer in layers:
+                if not isinstance(layer, DictValue) or "kind" not in layer:
+                    raise R("nn.encoder_decoder_step: некорректный слой")
+                kind = layer["kind"]
+                if kind == "transformer_decoder_block":
+                    if not layer["self_attention"]["causal"]:
+                        raise R(
+                            "nn.encoder_decoder_step требует causal decoder blocks"
+                        )
+                    block_count += 1
+                elif kind not in (
+                    "embedding", "positional_encoding", "linear",
+                    "activation", "layer_norm", "dropout",
+                ):
+                    raise R(
+                        "nn.encoder_decoder_step не поддерживает "
+                        f"layer kind {kind!r}"
+                    )
+            if block_count == 0:
+                raise R(
+                    "nn.encoder_decoder_step требует хотя бы один "
+                    "transformer_decoder_block"
+                )
+            if cache is None:
+                position = 0
+                block_caches = [None] * block_count
+            else:
+                if (
+                    not isinstance(cache, DictValue)
+                    or any(
+                        key not in cache
+                        for key in (
+                            "kind", "model_id", "position", "block_caches"
+                        )
+                    )
+                    or cache["kind"] != "uray-encoder-decoder-cache-v1"
+                    or cache["model_id"] != id(model)
+                    or not isinstance(cache["position"], int)
+                    or isinstance(cache["position"], bool)
+                    or cache["position"] < 0
+                    or not isinstance(cache["block_caches"], list)
+                    or len(cache["block_caches"]) != block_count
+                ):
+                    raise R(
+                        "nn.encoder_decoder_step: cache несовместим с model"
+                    )
+                position = cache["position"]
+                block_caches = cache["block_caches"]
+
+            output = _grad_operand("encoder_decoder_step", token_source)
+            updated_caches = []
+            block_index = 0
+            for layer in layers:
+                kind = layer["kind"]
+                if kind == "embedding":
+                    output = layer["W"].embedding(output)
+                elif kind == "positional_encoding":
+                    table = layer["W"]
+                    if position >= table.shape()[0]:
+                        raise R(
+                            "nn.encoder_decoder_step: position превысила "
+                            "max_length positional_encoding"
+                        )
+                    output = output.add(table.select(position, axis=0))
+                elif kind == "transformer_decoder_block":
+                    block_cache = block_caches[block_index]
+                    block_output, next_cache = _run_transformer_decoder_block_step(
+                        layer,
+                        output,
+                        context,
+                        context_mask,
+                        block_cache,
+                    )
+                    block_index += 1
+                    updated_caches.append(next_cache)
+                    output = as_grad_tensor(block_output)
+                else:
+                    output = _forward_layer_list(
+                        [layer], output, training=False
+                    )
+            new_cache = DictValue()
+            new_cache["kind"] = "uray-encoder-decoder-cache-v1"
+            new_cache["model_id"] = id(model)
+            new_cache["position"] = position + 1
+            new_cache["block_caches"] = updated_caches
+            result = DictValue()
+            result["output"] = Tensor(output.data)
+            result["cache"] = new_cache
+            return result
+
+        def transformer_decoder_step(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.transformer_decoder_step ожидает model, token и cache?"
+                )
+            model, token_source = args[:2]
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+                or not isinstance(model["layers"], list)
+            ):
+                raise R(
+                    "nn.transformer_decoder_step ожидает nn.sequential модель"
+                )
+            layers = model["layers"]
+            attention_count = 0
+            for layer in layers:
+                if not isinstance(layer, DictValue) or "kind" not in layer:
+                    raise R("nn.transformer_decoder_step: некорректный слой")
+                kind = layer["kind"]
+                if kind == "self_attention":
+                    if not layer["causal"]:
+                        raise R(
+                            "transformer_decoder_step требует causal "
+                            "self-attention"
+                        )
+                    attention_count += 1
+                elif kind == "transformer_block":
+                    if not layer["attention"]["causal"]:
+                        raise R(
+                            "transformer_decoder_step требует causal "
+                            "Transformer-блоки"
+                        )
+                    attention_count += 1
+                elif kind == "transformer_decoder_block":
+                    raise R(
+                        "transformer_decoder_step пока не поддерживает "
+                        "encoder-decoder block с context; используй "
+                        "nn.forward_layers или multi-input trainer"
+                    )
+                elif kind not in (
+                    "embedding", "positional_encoding", "linear",
+                    "activation", "layer_norm", "dropout",
+                ):
+                    raise R(
+                        "nn.transformer_decoder_step пока не поддерживает "
+                        f"layer kind {kind!r}"
+                    )
+            if attention_count == 0:
+                raise R(
+                    "nn.transformer_decoder_step требует хотя бы один "
+                    "causal attention layer"
+                )
+
+            if len(args) == 2:
+                position = 0
+                attention_caches = [None] * attention_count
+            else:
+                cache = args[2]
+                if (
+                    not isinstance(cache, DictValue)
+                    or any(
+                        key not in cache
+                        for key in (
+                            "kind", "model_id", "position", "attention_caches"
+                        )
+                    )
+                    or cache["kind"] != "uray-transformer-cache-v1"
+                    or cache["model_id"] != id(model)
+                    or not isinstance(cache["position"], int)
+                    or isinstance(cache["position"], bool)
+                    or cache["position"] < 0
+                    or not isinstance(cache["attention_caches"], list)
+                    or len(cache["attention_caches"]) != attention_count
+                ):
+                    raise R(
+                        "nn.transformer_decoder_step: cache несовместим с model"
+                    )
+                position = cache["position"]
+                attention_caches = cache["attention_caches"]
+
+            output = _grad_operand("transformer_decoder_step", token_source)
+            updated_caches = []
+            attention_index = 0
+            for layer in layers:
+                kind = layer["kind"]
+                if kind == "embedding":
+                    output = layer["W"].embedding(output)
+                elif kind == "positional_encoding":
+                    table = layer["W"]
+                    if position >= table.shape()[0]:
+                        raise R(
+                            "nn.transformer_decoder_step: position превысила "
+                            "max_length positional_encoding"
+                        )
+                    output = output.add(table.select(position, axis=0))
+                elif kind == "self_attention":
+                    result, next_cache = _self_attention_step(
+                        layer, output, attention_caches[attention_index]
+                    )
+                    attention_index += 1
+                    updated_caches.append(next_cache)
+                    output = as_grad_tensor(result)
+                elif kind == "transformer_block":
+                    block_cache = attention_caches[attention_index]
+                    step_result = transformer_block_step(
+                        [layer, output, block_cache]
+                        if block_cache is not None
+                        else [layer, output]
+                    )
+                    attention_index += 1
+                    updated_caches.append(step_result["cache"])
+                    output = as_grad_tensor(step_result["output"])
+                else:
+                    output = _forward_layer_list(
+                        [layer], output, training=False
+                    )
+
+            new_cache = DictValue()
+            new_cache["kind"] = "uray-transformer-cache-v1"
+            new_cache["model_id"] = id(model)
+            new_cache["position"] = position + 1
+            new_cache["attention_caches"] = updated_caches
+            result = DictValue()
+            result["output"] = Tensor(output.data)
+            result["cache"] = new_cache
+            return result
+
         def transformer_block_layer(args):
             if len(args) < 3 or len(args) > 5:
                 raise R(
@@ -533,6 +1860,50 @@ class ModuleRegistry:
             layer["dropout"] = float(dropout_rate)
             return layer
 
+        def transformer_decoder_block(args):
+            if len(args) < 4 or len(args) > 6:
+                raise R(
+                    "nn.transformer_decoder_block ожидает query_dim, "
+                    "context_dim, heads, hidden_dim, dropout?, causal?"
+                )
+            query_dim, context_dim, heads, hidden_dim = args[:4]
+            dropout_rate = args[4] if len(args) >= 5 else 0.1
+            causal = args[5] if len(args) >= 6 else True
+            _positive_int("transformer_decoder_block query_dim", query_dim)
+            _positive_int("transformer_decoder_block context_dim", context_dim)
+            _positive_int("transformer_decoder_block heads", heads)
+            _positive_int("transformer_decoder_block hidden_dim", hidden_dim)
+            if query_dim % heads:
+                raise R(
+                    "nn.transformer_decoder_block: query_dim должен делиться на heads"
+                )
+            ensure_number("transformer_decoder_block dropout", dropout_rate)
+            if not 0.0 <= dropout_rate < 1.0:
+                raise R(
+                    "nn.transformer_decoder_block: dropout должен быть "
+                    "в диапазоне [0, 1)"
+                )
+            if not isinstance(causal, bool):
+                raise R("nn.transformer_decoder_block: causal должен быть bool")
+            layer = DictValue()
+            layer["kind"] = "transformer_decoder_block"
+            layer["norm1"] = layer_norm_layer([query_dim])
+            layer["self_attention"] = self_attention_layer(
+                [query_dim, heads, causal]
+            )
+            layer["norm2"] = layer_norm_layer([query_dim])
+            layer["cross_attention"] = cross_attention_layer(
+                [query_dim, context_dim, heads, False]
+            )
+            layer["norm3"] = layer_norm_layer([query_dim])
+            layer["ff_layers"] = [
+                linear_layer([query_dim, hidden_dim]),
+                activation_layer(["relu"]),
+                linear_layer([hidden_dim, query_dim]),
+            ]
+            layer["dropout"] = float(dropout_rate)
+            return layer
+
         def activation_layer(args):
             if len(args) != 1 or args[0] not in ("relu", "sigmoid", "tanh", "softmax"):
                 raise R("nn.activation_layer ожидает relu, sigmoid, tanh или softmax")
@@ -550,6 +1921,45 @@ class ModuleRegistry:
             _positive_int("max_pool2d_layer", stride)
             layer = DictValue()
             layer["kind"] = "max_pool2d"
+            layer["kernel"] = kernel
+            layer["stride"] = stride
+            return layer
+
+        def avg_pool2d_layer(args):
+            if len(args) not in (1, 2):
+                raise R("nn.avg_pool2d_layer ожидает kernel_size и stride?")
+            kernel = args[0]
+            stride = args[1] if len(args) == 2 else kernel
+            _positive_int("avg_pool2d_layer", kernel)
+            _positive_int("avg_pool2d_layer", stride)
+            layer = DictValue()
+            layer["kind"] = "avg_pool2d"
+            layer["kernel"] = kernel
+            layer["stride"] = stride
+            return layer
+
+        def pool1d_layer(args):
+            if len(args) not in (1, 2):
+                raise R("nn.max_pool1d_layer ожидает kernel_size и stride?")
+            kernel = args[0]
+            stride = args[1] if len(args) == 2 else kernel
+            _positive_int("max_pool1d_layer", kernel)
+            _positive_int("max_pool1d_layer", stride)
+            layer = DictValue()
+            layer["kind"] = "max_pool1d"
+            layer["kernel"] = kernel
+            layer["stride"] = stride
+            return layer
+
+        def avg_pool1d_layer(args):
+            if len(args) not in (1, 2):
+                raise R("nn.avg_pool1d_layer ожидает kernel_size и stride?")
+            kernel = args[0]
+            stride = args[1] if len(args) == 2 else kernel
+            _positive_int("avg_pool1d_layer", kernel)
+            _positive_int("avg_pool1d_layer", stride)
+            layer = DictValue()
+            layer["kind"] = "avg_pool1d"
             layer["kernel"] = kernel
             layer["stride"] = stride
             return layer
@@ -581,7 +1991,424 @@ class ModuleRegistry:
 
             return output.mul(as_grad_tensor(make_mask(output.data)))
 
-        def _forward_layer_list(layers, output, training):
+        def _run_recurrent_cell(
+            layer, sequence, reverse=False,
+            initial_hidden=None, initial_cell=None,
+        ):
+            shape = sequence.shape()
+            if (
+                len(shape) not in (2, 3)
+                or any(dimension <= 0 for dimension in shape)
+                or shape[-1] != layer["input_size"]
+            ):
+                raise R(
+                    f"nn.{layer['kind']}_layer ожидает [sequence, input_size] "
+                    "или [batch, sequence, input_size] с совместимым input_size"
+                )
+            sequence_axis = 0 if len(shape) == 2 else 1
+            sequence_length = shape[sequence_axis]
+            hidden_size = layer["hidden_size"]
+            state_shape = (
+                [hidden_size]
+                if len(shape) == 2
+                else [shape[0], hidden_size]
+            )
+            zero_state = (
+                [0.0] * hidden_size
+                if len(shape) == 2
+                else [[0.0] * hidden_size for _ in range(shape[0])]
+            )
+            hidden = (
+                as_grad_tensor(zero_state)
+                if initial_hidden is None
+                else as_grad_tensor(initial_hidden)
+            )
+            if hidden.shape() != state_shape:
+                raise R(
+                    f"nn.{layer['kind']}: initial hidden должен иметь форму "
+                    f"{state_shape}"
+                )
+            if layer["kind"] == "lstm":
+                cell = (
+                    as_grad_tensor(zero_state)
+                    if initial_cell is None
+                    else as_grad_tensor(initial_cell)
+                )
+                if cell.shape() != state_shape:
+                    raise R(
+                        "nn.lstm: initial cell должен иметь форму "
+                        f"{state_shape}"
+                    )
+            else:
+                if initial_cell is not None:
+                    raise R("initial cell поддерживается только для LSTM")
+                cell = None
+            kind = layer["kind"]
+            gates = (
+                ("i", "f", "g", "o") if kind == "lstm"
+                else ("r", "z", "n") if kind == "gru"
+                else ()
+            )
+            transposed_recurrent = {
+                gate: layer[f"Wh_{gate}"].transpose() for gate in gates
+            }
+            if kind == "rnn":
+                transposed_recurrent[""] = layer["Wh"].transpose()
+            states = [None] * sequence_length
+            time_indices = (
+                range(sequence_length - 1, -1, -1)
+                if reverse else range(sequence_length)
+            )
+            for time_index in time_indices:
+                current = sequence.select(time_index, axis=sequence_axis)
+                if kind == "rnn":
+                    hidden = current.linear(layer["Wx"], layer["b"]).add(
+                        hidden.matmul(transposed_recurrent[""])
+                    ).tanh()
+                elif kind == "lstm":
+                    gate_values = {}
+                    for gate in gates:
+                        gate_values[gate] = current.linear(
+                            layer[f"Wx_{gate}"], layer[f"b_{gate}"]
+                        ).add(
+                            hidden.matmul(transposed_recurrent[gate])
+                        )
+                    input_gate = gate_values["i"].sigmoid()
+                    forget_gate = gate_values["f"].sigmoid()
+                    candidate = gate_values["g"].tanh()
+                    output_gate = gate_values["o"].sigmoid()
+                    cell = forget_gate.mul(cell).add(
+                        input_gate.mul(candidate)
+                    )
+                    hidden = output_gate.mul(cell.tanh())
+                else:
+                    reset = current.linear(
+                        layer["Wx_r"], layer["b_r"]
+                    ).add(hidden.matmul(transposed_recurrent["r"])).sigmoid()
+                    update = current.linear(
+                        layer["Wx_z"], layer["b_z"]
+                    ).add(hidden.matmul(transposed_recurrent["z"])).sigmoid()
+                    candidate = current.linear(
+                        layer["Wx_n"], layer["b_n"]
+                    ).add(
+                        reset.mul(
+                            hidden.matmul(transposed_recurrent["n"])
+                        )
+                    ).tanh()
+                    hidden = update.mul(hidden).add(
+                        update.scalar_mul(-1.0).add(1.0).mul(candidate)
+                    )
+                states[time_index] = hidden
+            output = GradTensor.stack(states, axis=sequence_axis)
+            if kind == "lstm":
+                final_state = DictValue()
+                final_state["hidden"] = hidden
+                final_state["cell"] = cell
+            else:
+                final_state = hidden
+            return output, final_state
+
+        def _run_recurrent_layer(
+            layer, sequence, initial_states=None, return_states=False,
+            training=False, lengths=None,
+        ):
+            if "layers" not in layer:
+                raise R("nn.recurrent_forward ожидает recurrent layer")
+            expected_state_count = sum(
+                len(stage["directions"]) for stage in layer["layers"]
+            )
+            if isinstance(initial_states, list) and not initial_states:
+                initial_states = None
+            if initial_states is None:
+                initial_states = [None] * expected_state_count
+            elif (
+                not isinstance(initial_states, list)
+                or len(initial_states) != expected_state_count
+            ):
+                raise R(
+                    "nn.recurrent_forward: нужно передать по одному "
+                    "initial state на каждое направление и слой"
+                )
+            if lengths is not None:
+                sequence_shape = sequence.shape()
+                if len(sequence_shape) == 2:
+                    if (
+                        not isinstance(lengths, int)
+                        or isinstance(lengths, bool)
+                        or lengths <= 0
+                        or lengths > sequence_shape[0]
+                    ):
+                        raise R(
+                            "nn.recurrent_forward: unbatched length должен "
+                            "быть целым в диапазоне [1, sequence_length]"
+                        )
+                    valid_steps = [
+                        sequence.select(index, axis=0)
+                        for index in range(lengths)
+                    ]
+                    valid_sequence = GradTensor.stack(valid_steps, axis=0)
+                    valid_output, final_states = _run_recurrent_layer(
+                        layer,
+                        valid_sequence,
+                        initial_states,
+                        return_states=True,
+                        training=training,
+                    )
+                    output_features = layer["hidden_size"] * (
+                        2 if layer["bidirectional"] else 1
+                    )
+                    padded_steps = [
+                        valid_output.select(index, axis=0)
+                        for index in range(lengths)
+                    ]
+                    padded_steps.extend(
+                        as_grad_tensor([0.0] * output_features)
+                        for _ in range(sequence_shape[0] - lengths)
+                    )
+                    padded_output = GradTensor.stack(padded_steps, axis=0)
+                    if return_states:
+                        return padded_output, final_states
+                    return padded_output
+                if len(sequence_shape) != 3 or not isinstance(lengths, list):
+                    raise R(
+                        "nn.recurrent_forward: lengths должны быть одним "
+                        "целым или списком длин для batch"
+                    )
+                if len(lengths) != sequence_shape[0]:
+                    raise R(
+                        "nn.recurrent_forward: число lengths должно совпадать "
+                        "с размером batch"
+                    )
+                if any(
+                    not isinstance(length, int)
+                    or isinstance(length, bool)
+                    or length <= 0
+                    or length > sequence_shape[1]
+                    for length in lengths
+                ):
+                    raise R(
+                        "nn.recurrent_forward: каждая длина должна быть "
+                        "целым числом в диапазоне [1, sequence_length]"
+                    )
+                sample_outputs = []
+                sample_states = [
+                    [] for _ in range(expected_state_count)
+                ]
+                output_features = layer["hidden_size"] * (
+                    2 if layer["bidirectional"] else 1
+                )
+                for batch_index, length in enumerate(lengths):
+                    sample_sequence = sequence.select(batch_index, axis=0)
+                    valid_steps = [
+                        sample_sequence.select(index, axis=0)
+                        for index in range(length)
+                    ]
+                    valid_sequence = GradTensor.stack(valid_steps, axis=0)
+                    sample_initial_states = []
+                    for state in initial_states:
+                        if state is None:
+                            sample_initial_states.append(None)
+                        elif layer["kind"] == "lstm":
+                            if not isinstance(state, (dict, DictValue)):
+                                raise R(
+                                    "LSTM initial state должен быть "
+                                    "{hidden, cell}"
+                                )
+                            hidden_state = as_grad_tensor(state["hidden"])
+                            cell_state = as_grad_tensor(state["cell"])
+                            expected_shape = [
+                                sequence_shape[0], layer["hidden_size"]
+                            ]
+                            if (
+                                hidden_state.shape() != expected_shape
+                                or cell_state.shape() != expected_shape
+                            ):
+                                raise R(
+                                    "LSTM batch initial states должны иметь "
+                                    f"форму {expected_shape}"
+                                )
+                            sample_state = DictValue()
+                            sample_state["hidden"] = hidden_state.select(
+                                batch_index, axis=0
+                            )
+                            sample_state["cell"] = cell_state.select(
+                                batch_index, axis=0
+                            )
+                            sample_initial_states.append(sample_state)
+                        else:
+                            hidden_state = as_grad_tensor(state)
+                            expected_shape = [
+                                sequence_shape[0], layer["hidden_size"]
+                            ]
+                            if hidden_state.shape() != expected_shape:
+                                raise R(
+                                    "Batch initial states должны иметь "
+                                    f"форму {expected_shape}"
+                                )
+                            sample_initial_states.append(
+                                hidden_state.select(batch_index, axis=0)
+                            )
+                    valid_output, final = _run_recurrent_layer(
+                        layer,
+                        valid_sequence,
+                        sample_initial_states,
+                        return_states=True,
+                        training=training,
+                    )
+                    padded_steps = [
+                        valid_output.select(index, axis=0)
+                        for index in range(length)
+                    ]
+                    padded_steps.extend(
+                        as_grad_tensor([0.0] * output_features)
+                        for _ in range(sequence_shape[1] - length)
+                    )
+                    sample_outputs.append(
+                        GradTensor.stack(padded_steps, axis=0)
+                    )
+                    for state_index, state in enumerate(final):
+                        sample_states[state_index].append(state)
+                output = GradTensor.stack(sample_outputs, axis=0)
+                combined_states = []
+                for states in sample_states:
+                    if layer["kind"] == "lstm":
+                        combined_state = DictValue()
+                        combined_state["hidden"] = GradTensor.stack(
+                            [state["hidden"] for state in states], axis=0
+                        )
+                        combined_state["cell"] = GradTensor.stack(
+                            [state["cell"] for state in states], axis=0
+                        )
+                        combined_states.append(combined_state)
+                    else:
+                        combined_states.append(GradTensor.stack(states, axis=0))
+                if return_states:
+                    return output, combined_states
+                return output
+            output = sequence
+            final_states = []
+            state_index = 0
+            for stage_index, stage in enumerate(layer["layers"]):
+                directions = stage["directions"]
+                direction_outputs = []
+                for direction_index, cell_layer in enumerate(directions):
+                    initial_state = initial_states[state_index]
+                    state_index += 1
+                    if layer["kind"] == "lstm":
+                        if initial_state is None:
+                            initial_hidden = initial_cell = None
+                        elif isinstance(initial_state, (dict, DictValue)):
+                            if (
+                                "hidden" not in initial_state
+                                or "cell" not in initial_state
+                            ):
+                                raise R(
+                                    "LSTM initial state должен содержать "
+                                    "hidden и cell"
+                                )
+                            initial_hidden = initial_state["hidden"]
+                            initial_cell = initial_state["cell"]
+                        else:
+                            raise R(
+                                "LSTM initial state должен быть "
+                                "{hidden, cell}"
+                            )
+                    else:
+                        initial_hidden = initial_state
+                        initial_cell = None
+                    direction_output, final_state = _run_recurrent_cell(
+                        cell_layer,
+                        output,
+                        reverse=(direction_index == 1),
+                        initial_hidden=initial_hidden,
+                        initial_cell=initial_cell,
+                    )
+                    direction_outputs.append(direction_output)
+                    final_states.append(final_state)
+                if len(direction_outputs) == 1:
+                    output = direction_outputs[0]
+                else:
+                    sequence_shape = output.shape()
+                    direction_axis = len(sequence_shape) - 1
+                    merged = GradTensor.stack(
+                        direction_outputs, axis=direction_axis
+                    )
+                    output = merged.reshape(
+                        sequence_shape[:-1] + [layer["hidden_size"] * 2]
+                    )
+                if (
+                    len(layer["layers"]) > 1
+                    and layer["dropout"] > 0.0
+                    and training
+                    and stage_index < len(layer["layers"]) - 1
+                ):
+                    output = _apply_dropout(
+                        output, layer["dropout"], training=True
+                    )
+            if return_states:
+                return output, final_states
+            return output
+
+        def recurrent_forward(args):
+            if len(args) < 2 or len(args) > 5:
+                raise R(
+                    "nn.recurrent_forward ожидает layer, sequence, "
+                    "initial_states?, lengths?, training?"
+                )
+            layer, source = args[:2]
+            if (
+                not isinstance(layer, DictValue)
+                or "kind" not in layer
+                or layer["kind"] not in ("rnn", "lstm", "gru")
+            ):
+                raise R("nn.recurrent_forward ожидает RNN/LSTM/GRU layer")
+            sequence = _grad_operand("recurrent_forward", source)
+            initial_states = None
+            lengths = None
+            if len(args) == 3:
+                optional = args[2]
+                shape = sequence.shape()
+                if (
+                    len(shape) == 2
+                    and isinstance(optional, (int, float))
+                    and not isinstance(optional, bool)
+                ) or (
+                    len(shape) == 3
+                    and isinstance(optional, list)
+                    and len(optional) == shape[0]
+                    and all(
+                        not isinstance(value, (list, tuple, dict, DictValue,
+                                                Tensor, GradTensor))
+                        for value in optional
+                    )
+                ):
+                    lengths = optional
+                else:
+                    initial_states = optional
+            elif len(args) >= 4:
+                initial_states = args[2]
+                lengths = args[3]
+            training = args[4] if len(args) >= 5 else False
+            if not isinstance(training, bool):
+                raise R("nn.recurrent_forward: training должен быть bool")
+            output, states = _run_recurrent_layer(
+                layer, sequence, initial_states,
+                return_states=True, training=training, lengths=lengths
+            )
+            result = DictValue()
+            result["output"] = output
+            result["states"] = states
+            return result
+
+        def _forward_layer_list(
+            layers,
+            output,
+            training,
+            sequence_lengths=None,
+            attention_context=None,
+            key_padding_mask=None,
+            query_padding_mask=None,
+        ):
             skip_until = 0
             for index, layer in enumerate(layers):
                 if index < skip_until:
@@ -609,10 +2436,58 @@ class ModuleRegistry:
                     )
                     skip_until = index + 3
                     continue
-                if kind == "linear":
+                if kind == "graph_conv":
+                    shape = output.shape()
+                    if (
+                        len(shape) != 2
+                        or shape[0] <= 0
+                        or shape[1] != layer["W"].shape()[1]
+                    ):
+                        raise R(
+                            "graph_conv ожидает узловые признаки формы "
+                            "[num_nodes, input_size]"
+                        )
+                    messages = output.index_select(
+                        layer["edge_sources"], axis=0
+                    )
+                    zero_nodes = as_grad_tensor(
+                        [[0.0] * shape[1] for _ in range(shape[0])]
+                    )
+                    aggregated = zero_nodes.index_add(
+                        layer["edge_targets"], messages, axis=0
+                    )
+                    degrees = [0] * shape[0]
+                    for target in layer["edge_targets"]:
+                        if target >= shape[0]:
+                            raise R(
+                                "graph_conv: target node вне диапазона входных узлов"
+                            )
+                        degrees[target] += 1
+                    normalization = as_grad_tensor(
+                        [
+                            [1.0 / max(1, degree)] * shape[1]
+                            for degree in degrees
+                        ]
+                    )
+                    output = aggregated.mul(normalization).linear(
+                        layer["W"], layer["b"]
+                    )
+                elif kind == "linear":
                     weights = layer["W"]
                     if get_native() is not None:
-                        output = output.linear(weights, layer["b"])
+                        fuse_relu = (
+                            index + 1 < len(layers)
+                            and isinstance(layers[index + 1], DictValue)
+                            and "kind" in layers[index + 1]
+                            and layers[index + 1]["kind"] == "activation"
+                            and "name" in layers[index + 1]
+                            and layers[index + 1]["name"] == "relu"
+                        )
+                        output = output.linear(
+                            weights, layer["b"], fused_relu=fuse_relu
+                        )
+                        if fuse_relu:
+                            skip_until = index + 2
                     else:
                         if len(output.shape()) == 1:
                             output = weights.matmul(output)
@@ -631,9 +2506,41 @@ class ModuleRegistry:
                                 "с последней осью признаков"
                             )
                         output = output.add(layer["b"])
+                elif kind == "embedding":
+                    output = layer["W"].embedding(output)
+                elif kind == "positional_encoding":
+                    shape = output.shape()
+                    table_shape = layer["W"].shape()
+                    if (
+                        len(shape) not in (2, 3)
+                        or any(dimension <= 0 for dimension in shape)
+                        or shape[-1] != table_shape[1]
+                        or shape[-2] > table_shape[0]
+                    ):
+                        raise R(
+                            "positional_encoding ожидает [sequence, features] "
+                            "или [batch, sequence, features], sequence не "
+                            "длиннее max_length и features равный embedding_dim"
+                        )
+                    positions = list(range(shape[-2]))
+                    if len(shape) == 3:
+                        positions = [
+                            list(positions) for _ in range(shape[0])
+                        ]
+                    output = output.add(layer["W"].embedding(positions))
+                elif kind in ("rnn", "lstm", "gru"):
+                    output = _run_recurrent_layer(
+                        layer, output, training=training,
+                        lengths=sequence_lengths,
+                    )
                 elif kind == "conv2d":
                     output = output.conv2d(
                         layer["W"], layer["b"], layer["stride"], layer["padding"]
+                    )
+                elif kind == "conv1d":
+                    output = output.conv1d(
+                        layer["W"], layer["b"], layer["stride"], layer["padding"],
+                        layer["dilation"],
                     )
                 elif kind == "activation":
                     name = layer["name"]
@@ -645,6 +2552,12 @@ class ModuleRegistry:
                     }[name]()
                 elif kind == "max_pool2d":
                     output = output.max_pool2d(layer["kernel"], layer["stride"])
+                elif kind == "avg_pool2d":
+                    output = output.avg_pool2d(layer["kernel"], layer["stride"])
+                elif kind == "max_pool1d":
+                    output = output.max_pool1d(layer["kernel"], layer["stride"])
+                elif kind == "avg_pool1d":
+                    output = output.avg_pool1d(layer["kernel"], layer["stride"])
                 elif kind == "flatten":
                     output = output.flatten()
                 elif kind == "batch_norm":
@@ -666,7 +2579,11 @@ class ModuleRegistry:
                     output = _apply_dropout(output, layer["rate"], training)
                 elif kind == "residual":
                     branch = _forward_layer_list(
-                        layer["layers"], output, training
+                        layer["layers"], output, training,
+                        sequence_lengths=sequence_lengths,
+                        attention_context=attention_context,
+                        key_padding_mask=key_padding_mask,
+                        query_padding_mask=query_padding_mask,
                     )
                     output = output.add(branch)
                 elif kind == "self_attention":
@@ -677,13 +2594,40 @@ class ModuleRegistry:
                         [layer["bq"], layer["bk"], layer["bv"], layer["bo"]],
                         layer["heads"],
                         layer["causal"],
+                        key_padding_mask=key_padding_mask,
+                        query_padding_mask=query_padding_mask,
+                    )
+                elif kind == "cross_attention":
+                    if attention_context is None:
+                        raise R(
+                            "cross_attention требует context: "
+                            "передайте его четвёртым аргументом nn.forward_layers"
+                        )
+                    output = output.multihead_cross_attention(
+                        attention_context,
+                        [
+                            layer["Wq"], layer["Wk"],
+                            layer["Wv"], layer["Wo"],
+                        ],
+                        [
+                            layer["bq"], layer["bk"],
+                            layer["bv"], layer["bo"],
+                        ],
+                        heads=layer["heads"],
+                        key_padding_mask=key_padding_mask,
+                        query_padding_mask=query_padding_mask,
+                        causal=layer["causal"],
                     )
                 elif kind == "transformer_block":
                     normalized = _forward_layer_list(
                         [layer["norm1"]], output, training
                     )
                     attended = _forward_layer_list(
-                        [layer["attention"]], normalized, training
+                        [layer["attention"]],
+                        normalized,
+                        training,
+                        key_padding_mask=key_padding_mask,
+                        query_padding_mask=query_padding_mask,
                     )
                     attended = _apply_dropout(
                         attended, layer["dropout"], training
@@ -699,23 +2643,188 @@ class ModuleRegistry:
                         feed_forward, layer["dropout"], training
                     )
                     output = residual.add(feed_forward)
+                elif kind == "transformer_decoder_block":
+                    if attention_context is None:
+                        raise R(
+                            "transformer_decoder_block требует encoder context; "
+                            "передай его четвёртым аргументом nn.forward_layers"
+                        )
+                    normalized = _forward_layer_list(
+                        [layer["norm1"]], output, training
+                    )
+                    self_attended = _forward_layer_list(
+                        [layer["self_attention"]],
+                        normalized,
+                        training,
+                        key_padding_mask=query_padding_mask,
+                        query_padding_mask=query_padding_mask,
+                    )
+                    self_attended = _apply_dropout(
+                        self_attended, layer["dropout"], training
+                    )
+                    residual = output.add(self_attended)
+                    normalized = _forward_layer_list(
+                        [layer["norm2"]], residual, training
+                    )
+                    cross_attended = _forward_layer_list(
+                        [layer["cross_attention"]],
+                        normalized,
+                        training,
+                        attention_context=attention_context,
+                        key_padding_mask=key_padding_mask,
+                        query_padding_mask=query_padding_mask,
+                    )
+                    cross_attended = _apply_dropout(
+                        cross_attended, layer["dropout"], training
+                    )
+                    residual = residual.add(cross_attended)
+                    normalized = _forward_layer_list(
+                        [layer["norm3"]], residual, training
+                    )
+                    feed_forward = _forward_layer_list(
+                        layer["ff_layers"], normalized, training
+                    )
+                    feed_forward = _apply_dropout(
+                        feed_forward, layer["dropout"], training
+                    )
+                    output = residual.add(feed_forward)
                 else:
                     raise R(f"nn.forward_layers: неизвестный тип слоя {kind!r}")
             return output
 
+        def _zero_padding_queries(output, padding_mask):
+            if padding_mask is None:
+                return output
+            shape = output.shape()
+            if len(shape) not in (2, 3):
+                raise R(
+                    "padding mask ожидает выход [sequence, features] "
+                    "или [batch, sequence, features]"
+                )
+            if isinstance(padding_mask, GradTensor):
+                mask_data = padding_mask.data
+            elif isinstance(padding_mask, Tensor):
+                mask_data = padding_mask.to_list()
+            else:
+                mask_data = padding_mask
+            try:
+                mask_shape = Tensor._shape_list(mask_data)
+            except (TypeError, ValueError, R) as error:
+                raise R("padding mask должна быть логическим вектором/матрицей") from error
+            sequence_length = shape[-2]
+            if len(shape) == 2:
+                if mask_shape == [sequence_length]:
+                    rows = [mask_data]
+                elif mask_shape == [1, sequence_length]:
+                    rows = mask_data
+                else:
+                    raise R("padding mask не совпадает с размером sequence")
+            elif mask_shape == [sequence_length]:
+                rows = [mask_data for _ in range(shape[0])]
+            elif mask_shape == [shape[0], sequence_length]:
+                rows = mask_data
+            else:
+                raise R("padding mask не совпадает с batch/sequence размерами")
+            if any(type(value) is not bool for row in rows for value in row):
+                raise R("padding mask: True означает padded query; нужны bool")
+            if len(shape) == 2:
+                gates = [
+                    [0.0 if padded else 1.0] * shape[-1]
+                    for padded in rows[0]
+                ]
+            else:
+                gates = [
+                    [
+                        [0.0 if padded else 1.0] * shape[-1]
+                        for padded in row
+                    ]
+                    for row in rows
+                ]
+            return output.mul(as_grad_tensor(gates))
+
         def forward_layers(args):
-            if len(args) not in (2, 3):
-                raise R("nn.forward_layers ожидает model, input и training?")
+            if len(args) < 2 or len(args) > 6:
+                raise R(
+                    "nn.forward_layers ожидает model, input, training?, "
+                    "sequence_lengths/context/mask?"
+                )
             model, source = args[:2]
-            training = args[2] if len(args) == 3 else False
+            training = args[2] if len(args) >= 3 else False
+            sequence_lengths = None
+            attention_context = None
+            key_padding_mask = None
+            query_padding_mask = None
+
+            def is_lengths(value):
+                if isinstance(value, int) and not isinstance(value, bool):
+                    return True
+                return (
+                    isinstance(value, list)
+                    and all(
+                        isinstance(length, (int, float))
+                        and not isinstance(length, bool)
+                        for length in value
+                    )
+                )
+
+            def is_bool_mask(value):
+                if isinstance(value, GradTensor):
+                    value = value.data
+                elif isinstance(value, Tensor):
+                    value = value.to_list()
+                if isinstance(value, list):
+                    if not value:
+                        return False
+                    if all(type(item) is bool for item in value):
+                        return True
+                    return all(is_bool_mask(item) for item in value)
+                return False
+
+            if len(args) >= 4:
+                optional = args[3]
+                if is_lengths(optional):
+                    sequence_lengths = optional
+                elif is_bool_mask(optional):
+                    key_padding_mask = optional
+                    query_padding_mask = optional
+                else:
+                    attention_context = _grad_operand(
+                        "forward_layers context", optional
+                    )
+            if len(args) == 5:
+                optional_mask = args[4]
+                if attention_context is None and sequence_lengths is None:
+                    query_padding_mask = optional_mask
+                    if key_padding_mask is None:
+                        key_padding_mask = optional_mask
+                elif attention_context is not None:
+                    key_padding_mask = optional_mask
+                else:
+                    key_padding_mask = optional_mask
+                    query_padding_mask = optional_mask
+            elif len(args) == 6:
+                if attention_context is None:
+                    raise R(
+                        "nn.forward_layers с двумя масками требует context "
+                        "четвёртым аргументом"
+                    )
+                key_padding_mask = args[4]
+                query_padding_mask = args[5]
             if not isinstance(training, bool):
                 raise R("nn.forward_layers: training должен быть bool")
             layers = model["layers"] if isinstance(model, DictValue) else model
             if not isinstance(layers, list):
                 raise R("nn.forward_layers ожидает список слоёв или sequential-модель")
-            return _forward_layer_list(
-                layers, _grad_operand("forward_layers", source), training
+            output = _forward_layer_list(
+                layers,
+                _grad_operand("forward_layers", source),
+                training,
+                sequence_lengths=sequence_lengths,
+                attention_context=attention_context,
+                key_padding_mask=key_padding_mask,
+                query_padding_mask=query_padding_mask,
             )
+            return _zero_padding_queries(output, query_padding_mask)
 
         def _autograd_batch(view, indices, name):
             if isinstance(view, (MNISTView, TransformedView)):
@@ -761,6 +2870,112 @@ class ModuleRegistry:
                 return logits.mse_loss(target)
             raise R(f"nn: неизвестная функция потерь {loss_name!r}")
 
+        def _masked_sequence_loss(logits, target, lengths, loss_name):
+            if len(logits.shape()) != 3 or logits.shape() != target.shape():
+                raise R(
+                    "nn.train_layers: variable-length sequences требуют "
+                    "logits и targets одинаковой формы [batch, sequence, features]"
+                )
+            valid_logits = []
+            valid_targets = []
+            for batch_index, length in enumerate(lengths):
+                logit_sequence = logits.select(batch_index, axis=0)
+                target_sequence = target.select(batch_index, axis=0)
+                for time_index in range(length):
+                    valid_logits.append(
+                        logit_sequence.select(time_index, axis=0)
+                    )
+                    valid_targets.append(
+                        target_sequence.select(time_index, axis=0)
+                    )
+            return _autograd_loss(
+                GradTensor.stack(valid_logits, axis=0),
+                GradTensor.stack(valid_targets, axis=0),
+                loss_name,
+            )
+
+        def _padding_mask_rows(mask, batch_size, sequence_length, name):
+            if mask is None:
+                return None
+            if isinstance(mask, GradTensor):
+                mask = mask.data
+            elif isinstance(mask, Tensor):
+                mask = mask.to_list()
+            try:
+                shape = Tensor._shape_list(mask)
+            except (TypeError, ValueError, R) as error:
+                raise R(f"{name}: ожидается bool-вектор или bool-матрица") from error
+            if shape == [sequence_length]:
+                rows = [list(mask) for _ in range(batch_size)]
+            elif shape == [batch_size, sequence_length]:
+                rows = [list(row) for row in mask]
+            elif batch_size == 1 and shape == [1, sequence_length]:
+                rows = [list(mask[0])]
+            else:
+                raise R(
+                    f"{name}: ожидается форма [{sequence_length}] или "
+                    f"[batch, {sequence_length}]"
+                )
+            if any(type(value) is not bool for row in rows for value in row):
+                raise R(f"{name}: True означает padding; элементы должны быть bool")
+            return rows
+
+        def _masked_attention_loss(logits, target, query_mask, loss_name):
+            if len(logits.shape()) != 3 or logits.shape() != target.shape():
+                raise R(
+                    "masked cross-attention loss требует одинаковые формы "
+                    "[batch, query_sequence, features]"
+                )
+            mask_rows = _padding_mask_rows(
+                query_mask,
+                logits.shape()[0],
+                logits.shape()[1],
+                "query_padding_mask",
+            )
+            valid_logits = []
+            valid_targets = []
+            for batch_index, row in enumerate(mask_rows):
+                for query_index, padded in enumerate(row):
+                    if not padded:
+                        valid_logits.append(
+                            logits.select(batch_index, axis=0).select(
+                                query_index, axis=0
+                            )
+                        )
+                        valid_targets.append(
+                            target.select(batch_index, axis=0).select(
+                                query_index, axis=0
+                            )
+                        )
+            if not valid_logits:
+                raise R("masked cross-attention loss: все query позиции masked")
+            return (
+                _autograd_loss(
+                    GradTensor.stack(valid_logits, axis=0),
+                    GradTensor.stack(valid_targets, axis=0),
+                    loss_name,
+                ),
+                len(valid_logits),
+            )
+
+        def _batch_padding_masks(mask_dataset, indices, sample_count, name):
+            if mask_dataset is None:
+                return None
+            if isinstance(mask_dataset, Tensor):
+                data = mask_dataset.to_list()
+            else:
+                data = mask_dataset
+            if not isinstance(data, list) or not data:
+                raise R(f"{name} должен быть bool-вектором или набором масок")
+            if all(type(value) is bool for value in data):
+                return [list(data) for _ in indices]
+            if len(data) != sample_count:
+                raise R(
+                    f"{name} должен содержать одну маску на пример "
+                    "или быть общей bool-маской"
+                )
+            return [data[index] for index in indices]
+
         def _prepare_graph_input(batch, input_shape, owned=False):
             value = (
                 GradTensor._from_owned(batch)
@@ -780,11 +2995,34 @@ class ModuleRegistry:
                 return GradTensor._from_owned(batch)
             return as_grad_tensor(batch)
 
+        def _has_cross_attention_layers(layers):
+            for layer in layers:
+                if not isinstance(layer, DictValue) or "kind" not in layer:
+                    continue
+                if layer["kind"] in (
+                    "cross_attention", "transformer_decoder_block"
+                ):
+                    return True
+                if layer["kind"] == "residual" and _has_cross_attention_layers(
+                    layer["layers"]
+                ):
+                    return True
+            return False
+
+        def _has_cross_attention(model):
+            return (
+                isinstance(model, DictValue)
+                and "layers" in model
+                and _has_cross_attention_layers(model["layers"])
+            )
+
         def train_layers(args):
-            if len(args) < 6 or len(args) > 11:
+            if len(args) < 6 or len(args) > 15:
                 raise R(
                     "nn.train_layers ожидает model, X, Y, epochs, lr, batch_size, "
-                    "loss?, optimizer?, show_progress?, input_shape?, options?"
+                    "loss?, optimizer?, show_progress?, input_shape?, options?, "
+                    "sequence_lengths?, contexts?, key_padding_masks?, "
+                    "query_padding_masks?"
                 )
             model, X, Y, epochs, learning_rate, batch_size = args[:6]
             loss_name = args[6] if len(args) >= 7 else "cce"
@@ -792,6 +3030,10 @@ class ModuleRegistry:
             show_progress = args[8] if len(args) >= 9 else True
             input_shape = args[9] if len(args) >= 10 else None
             training_options = args[10] if len(args) >= 11 else None
+            sequence_lengths = args[11] if len(args) >= 12 else None
+            attention_contexts = args[12] if len(args) >= 13 else None
+            key_padding_masks = args[13] if len(args) >= 14 else None
+            query_padding_masks = args[14] if len(args) >= 15 else None
             if (
                 not isinstance(model, DictValue)
                 or "kind" not in model
@@ -817,6 +3059,77 @@ class ModuleRegistry:
                     raise R("nn.train_layers: X и Y должны иметь одинаковую длину > 0")
             except TypeError as error:
                 raise R("nn.train_layers: X и Y должны иметь длину") from error
+            if attention_contexts is not None:
+                try:
+                    if len(attention_contexts) != sample_count:
+                        raise R(
+                            "nn.train_layers: contexts и X должны иметь "
+                            "одинаковую длину"
+                        )
+                except TypeError as error:
+                    raise R("nn.train_layers: contexts должны иметь длину") from error
+                if sequence_lengths is not None:
+                    raise R(
+                        "nn.train_layers: sequence_lengths нельзя совмещать "
+                        "с multi-input contexts; используй padding masks"
+                    )
+            if (
+                attention_contexts is None
+                and (key_padding_masks is not None or query_padding_masks is not None)
+            ):
+                raise R(
+                    "nn.train_layers: attention masks требуют contexts для "
+                    "cross-attention training"
+                )
+            if attention_contexts is not None and not _has_cross_attention(model):
+                raise R(
+                    "nn.train_layers: contexts переданы, но модель не содержит "
+                    "cross_attention слоя"
+                )
+            for mask_name, mask_dataset in (
+                ("key_padding_masks", key_padding_masks),
+                ("query_padding_masks", query_padding_masks),
+            ):
+                if mask_dataset is not None:
+                    if isinstance(mask_dataset, Tensor):
+                        mask_data = mask_dataset.to_list()
+                    elif isinstance(mask_dataset, list):
+                        mask_data = mask_dataset
+                    else:
+                        raise R(f"nn.train_layers: {mask_name} должен быть списком")
+                    mask_length = len(mask_data)
+                    if mask_length != sample_count and not all(
+                        type(value) is bool for value in mask_data
+                    ):
+                        raise R(
+                            f"nn.train_layers: {mask_name} должен содержать "
+                            "маску для каждого примера или одну общую mask"
+                        )
+            if sequence_lengths is not None:
+                if (
+                    not isinstance(sequence_lengths, list)
+                    or len(sequence_lengths) != sample_count
+                    or any(
+                        not isinstance(length, int)
+                        or isinstance(length, bool)
+                        or length <= 0
+                        for length in sequence_lengths
+                    )
+                ):
+                    raise R(
+                        "nn.train_layers: sequence_lengths должен содержать "
+                        "одно положительное целое на каждый пример"
+                    )
+            if (
+                (attention_contexts is not None or key_padding_masks is not None
+                 or query_padding_masks is not None)
+                and isinstance(training_options, DictValue)
+                and len(training_options)
+            ):
+                raise R(
+                    "nn.train_layers: validation options пока не поддерживаются "
+                    "вместе с multi-input attention data"
+                )
             params = _collect_parameters(model)
             if not params:
                 raise R("nn.train_layers: в модели нет обучаемых параметров")
@@ -843,34 +3156,86 @@ class ModuleRegistry:
             for epoch in range(epochs):
                 _pyrandom.shuffle(order)
                 epoch_loss = 0.0
+                epoch_units_seen = 0
                 for batch_index, start in enumerate(
                     range(0, sample_count, batch_size)
                 ):
                     indices = order[start:start + batch_size]
+                    batch_lengths = (
+                        [sequence_lengths[index] for index in indices]
+                        if sequence_lengths is not None else None
+                    )
                     x_batch = _autograd_batch(X, indices, "train_layers")
                     y_batch = _autograd_batch(Y, indices, "train_layers")
+                    context_batch = (
+                        _autograd_batch(
+                            attention_contexts, indices, "train_layers"
+                        )
+                        if attention_contexts is not None else None
+                    )
+                    batch_key_mask = _batch_padding_masks(
+                        key_padding_masks, indices, sample_count,
+                        "key_padding_masks",
+                    )
+                    batch_query_mask = _batch_padding_masks(
+                        query_padding_masks, indices, sample_count,
+                        "query_padding_masks",
+                    )
                     x_value = _prepare_graph_input(
                         x_batch, input_shape, isinstance(X, MNISTView)
                     )
                     y_value = _autograd_batch_tensor(Y, y_batch)
-                    logits = forward_layers([model, x_value, True])
-                    loss_value = _autograd_loss(logits, y_value, loss_name)
+                    if attention_contexts is not None:
+                        context_value = _prepare_graph_input(
+                            context_batch, None,
+                            isinstance(attention_contexts, MNISTView),
+                        )
+                        logits = forward_layers([
+                            model, x_value, True, context_value,
+                            batch_key_mask, batch_query_mask,
+                        ])
+                        if batch_query_mask is None:
+                            loss_value = _autograd_loss(
+                                logits, y_value, loss_name
+                            )
+                            batch_units = len(indices)
+                        else:
+                            loss_value, batch_units = _masked_attention_loss(
+                                logits, y_value, batch_query_mask, loss_name
+                            )
+                    elif batch_lengths is None:
+                        logits = forward_layers([model, x_value, True])
+                        loss_value = _autograd_loss(
+                            logits, y_value, loss_name
+                        )
+                        batch_units = len(indices)
+                    else:
+                        logits = forward_layers(
+                            [model, x_value, True, batch_lengths]
+                        )
+                        loss_value = _masked_sequence_loss(
+                            logits, y_value, batch_lengths, loss_name
+                        )
+                        batch_units = sum(batch_lengths)
                     loss_value.backward()
-                    for param in params:
-                        if optimizer == "adam":
+                    if optimizer == "adam":
+                        for param in params:
                             param.apply_adam(
                                 float(learning_rate), adam_states[id(param)]
                             )
-                        else:
+                    else:
+                        for param in params:
                             param.apply_sgd(float(learning_rate))
+                    for param in params:
                         param.zero_grad()
-                    epoch_loss += loss_value.item() * len(indices)
+                    epoch_loss += loss_value.item() * batch_units
+                    epoch_units_seen += batch_units
                     if show_progress:
                         completed_steps = epoch * batches_per_epoch + batch_index + 1
                         width = 20
                         filled = int(width * completed_steps / total_steps)
                         bar = "█" * filled + "░" * (width - filled)
-                        running_loss = epoch_loss / (start + len(indices))
+                        running_loss = epoch_loss / epoch_units_seen
                         print(
                             f"\r[{bar}] "
                             f"{int(100 * completed_steps / total_steps)}% "
@@ -878,7 +3243,7 @@ class ModuleRegistry:
                             end="",
                             flush=True,
                         )
-                mean_loss = epoch_loss / sample_count
+                mean_loss = epoch_loss / epoch_units_seen
                 history.append(mean_loss)
                 if monitor is not None:
                     learning_rate, should_stop = monitor.on_epoch(epoch + 1)
@@ -891,32 +3256,119 @@ class ModuleRegistry:
             return history
 
         def evaluate_layers(args):
-            if len(args) < 3 or len(args) > 5:
-                raise R("nn.evaluate_layers ожидает model, X, Y, loss?, input_shape?")
+            if len(args) < 3 or len(args) > 9:
+                raise R(
+                    "nn.evaluate_layers ожидает model, X, Y, loss?, "
+                    "input_shape?, sequence_lengths?, contexts?, "
+                    "key_padding_masks?, query_padding_masks?"
+                )
             model, X, Y = args[:3]
             loss_name = args[3] if len(args) >= 4 else "cce"
             input_shape = args[4] if len(args) >= 5 else None
+            sequence_lengths = args[5] if len(args) >= 6 else None
+            attention_contexts = args[6] if len(args) >= 7 else None
+            key_padding_masks = args[7] if len(args) >= 8 else None
+            query_padding_masks = args[8] if len(args) >= 9 else None
             try:
                 sample_count = len(X)
                 if len(Y) != sample_count or sample_count == 0:
                     raise R("nn.evaluate_layers: X и Y должны иметь одинаковую длину > 0")
             except TypeError as error:
                 raise R("nn.evaluate_layers: X и Y должны иметь длину") from error
+            if attention_contexts is not None:
+                if len(attention_contexts) != sample_count:
+                    raise R(
+                        "nn.evaluate_layers: contexts и X должны иметь одинаковую длину"
+                    )
+                if sequence_lengths is not None:
+                    raise R(
+                        "nn.evaluate_layers: sequence_lengths нельзя совмещать "
+                        "с contexts; используй padding masks"
+                    )
+                if not _has_cross_attention(model):
+                    raise R(
+                        "nn.evaluate_layers: contexts переданы, но модель не "
+                        "содержит cross_attention слоя"
+                    )
+            if (
+                attention_contexts is None
+                and (key_padding_masks is not None or query_padding_masks is not None)
+            ):
+                raise R("nn.evaluate_layers: attention masks требуют contexts")
+            if sequence_lengths is not None and (
+                not isinstance(sequence_lengths, list)
+                or len(sequence_lengths) != sample_count
+                or any(
+                    not isinstance(length, int)
+                    or isinstance(length, bool)
+                    or length <= 0
+                    for length in sequence_lengths
+                )
+            ):
+                raise R(
+                    "nn.evaluate_layers: sequence_lengths должен содержать "
+                    "одно положительное целое на каждый пример"
+                )
             total_loss = 0.0
             correct = 0
+            total_units = 0
             for start in range(0, sample_count, 256):
                 indices = list(range(start, min(start + 256, sample_count)))
+                batch_lengths = (
+                    [sequence_lengths[index] for index in indices]
+                    if sequence_lengths is not None else None
+                )
                 x_batch = _autograd_batch(X, indices, "evaluate_layers")
                 y_batch = _autograd_batch(Y, indices, "evaluate_layers")
-                logits = forward_layers([
-                    model,
-                    _prepare_graph_input(
-                        x_batch, input_shape, isinstance(X, MNISTView)
-                    ),
-                    False,
-                ])
+                graph_input = _prepare_graph_input(
+                    x_batch, input_shape, isinstance(X, MNISTView)
+                )
+                context_batch = (
+                    _autograd_batch(
+                        attention_contexts, indices, "evaluate_layers"
+                    )
+                    if attention_contexts is not None else None
+                )
+                batch_key_mask = _batch_padding_masks(
+                    key_padding_masks, indices, sample_count,
+                    "key_padding_masks",
+                )
+                batch_query_mask = _batch_padding_masks(
+                    query_padding_masks, indices, sample_count,
+                    "query_padding_masks",
+                )
+                if attention_contexts is not None:
+                    context_value = _prepare_graph_input(context_batch, None)
+                    logits = forward_layers([
+                        model, graph_input, False, context_value,
+                        batch_key_mask, batch_query_mask,
+                    ])
+                elif batch_lengths is None:
+                    logits = forward_layers([model, graph_input, False])
+                else:
+                    logits = forward_layers(
+                        [model, graph_input, False, batch_lengths]
+                    )
                 target = _autograd_batch_tensor(Y, y_batch)
-                total_loss += _autograd_loss(logits, target, loss_name).item() * len(indices)
+                if batch_query_mask is not None:
+                    batch_loss, batch_units = _masked_attention_loss(
+                        logits, target, batch_query_mask, loss_name
+                    )
+                elif batch_lengths is None:
+                    batch_loss = _autograd_loss(
+                        logits, target, loss_name
+                    )
+                    batch_units = (
+                        logits.shape()[0] * logits.shape()[1]
+                        if len(logits.shape()) == 3 else len(indices)
+                    )
+                else:
+                    batch_loss = _masked_sequence_loss(
+                        logits, target, batch_lengths, loss_name
+                    )
+                    batch_units = sum(batch_lengths)
+                total_loss += batch_loss.item() * batch_units
+                total_units += batch_units
                 output = logits.data
                 if len(logits.shape()) == 2:
                     if logits.shape()[1] == 1:
@@ -928,38 +3380,251 @@ class ModuleRegistry:
                         for row, label in zip(output, y_batch):
                             if row.index(max(row)) == label.index(max(label)):
                                 correct += 1
-            return [total_loss / sample_count, correct / sample_count]
+                elif len(logits.shape()) == 3:
+                    mask_rows = (
+                        _padding_mask_rows(
+                            batch_query_mask,
+                            logits.shape()[0],
+                            logits.shape()[1],
+                            "query_padding_mask",
+                        )
+                        if batch_query_mask is not None
+                        else [
+                            [False] * logits.shape()[1]
+                            for _ in range(logits.shape()[0])
+                        ]
+                    )
+                    for sample_index, row_mask in enumerate(mask_rows):
+                        valid_length = (
+                            batch_lengths[sample_index]
+                            if batch_lengths is not None else logits.shape()[1]
+                        )
+                        for time_index in range(valid_length):
+                            if row_mask[time_index]:
+                                continue
+                            row = output[sample_index][time_index]
+                            label = y_batch[sample_index][time_index]
+                            if len(row) == 1:
+                                target_value = (
+                                    label[0] if isinstance(label, list) else label
+                                )
+                                correct += int(
+                                    (row[0] >= 0.0) == (target_value >= 0.5)
+                                )
+                            else:
+                                correct += int(
+                                    row.index(max(row))
+                                    == label.index(max(label))
+                                )
+            return [total_loss / total_units, correct / total_units]
 
         def predict_layers(args):
-            if len(args) < 2 or len(args) > 4:
-                raise R("nn.predict_layers ожидает model, X, limit?, input_shape?")
+            if len(args) < 2 or len(args) > 8:
+                raise R(
+                    "nn.predict_layers ожидает model, X, limit?, input_shape?, "
+                    "sequence_lengths?, contexts?, key_padding_masks?, "
+                    "query_padding_masks?"
+                )
             model, X = args[:2]
             limit = args[2] if len(args) >= 3 else None
             input_shape = args[3] if len(args) >= 4 else None
+            sequence_lengths = args[4] if len(args) >= 5 else None
+            attention_contexts = args[5] if len(args) >= 6 else None
+            key_padding_masks = args[6] if len(args) >= 7 else None
+            query_padding_masks = args[7] if len(args) >= 8 else None
             if limit is not None and (
                 not isinstance(limit, int) or isinstance(limit, bool) or limit < 0
             ):
                 raise R("nn.predict_layers: limit должен быть целым >= 0")
             count = len(X)
+            if attention_contexts is not None:
+                if len(attention_contexts) != count:
+                    raise R(
+                        "nn.predict_layers: contexts и X должны иметь одинаковую длину"
+                    )
+                if sequence_lengths is not None:
+                    raise R(
+                        "nn.predict_layers: sequence_lengths нельзя совмещать "
+                        "с contexts; используй padding masks"
+                    )
+                if not _has_cross_attention(model):
+                    raise R(
+                        "nn.predict_layers: contexts переданы, но модель не "
+                        "содержит cross_attention слоя"
+                    )
+            if (
+                attention_contexts is None
+                and (key_padding_masks is not None or query_padding_masks is not None)
+            ):
+                raise R("nn.predict_layers: attention masks требуют contexts")
+            if sequence_lengths is not None and (
+                not isinstance(sequence_lengths, list)
+                or len(sequence_lengths) != count
+                or any(
+                    not isinstance(length, int)
+                    or isinstance(length, bool)
+                    or length <= 0
+                    for length in sequence_lengths
+                )
+            ):
+                raise R(
+                    "nn.predict_layers: sequence_lengths должен содержать "
+                    "одно положительное целое на каждый пример"
+                )
             if limit is not None:
                 count = min(count, limit)
             predictions = []
             for start in range(0, count, 256):
                 indices = list(range(start, min(start + 256, count)))
                 x_batch = _autograd_batch(X, indices, "predict_layers")
-                logits = forward_layers([
-                    model,
-                    _prepare_graph_input(
-                        x_batch, input_shape, isinstance(X, MNISTView)
-                    ),
-                    False,
-                ])
-                if len(logits.shape()) == 2 and logits.shape()[1] == 1:
+                graph_input = _prepare_graph_input(
+                    x_batch, input_shape, isinstance(X, MNISTView)
+                )
+                context_batch = (
+                    _autograd_batch(
+                        attention_contexts, indices, "predict_layers"
+                    )
+                    if attention_contexts is not None else None
+                )
+                batch_key_mask = _batch_padding_masks(
+                    key_padding_masks, indices, len(X),
+                    "key_padding_masks",
+                )
+                batch_query_mask = _batch_padding_masks(
+                    query_padding_masks, indices, len(X),
+                    "query_padding_masks",
+                )
+                if attention_contexts is not None:
+                    context_value = _prepare_graph_input(context_batch, None)
+                    logits = forward_layers([
+                        model, graph_input, False, context_value,
+                        batch_key_mask, batch_query_mask,
+                    ])
+                elif sequence_lengths is None:
+                    logits = forward_layers([model, graph_input, False])
+                else:
+                    batch_lengths = [
+                        sequence_lengths[index] for index in indices
+                    ]
+                    logits = forward_layers(
+                        [model, graph_input, False, batch_lengths]
+                    )
+                logits_shape = logits.shape()
+                if (
+                    len(logits_shape) in (2, 3)
+                    and logits_shape[-1] == 1
+                ):
                     probabilities = logits.sigmoid().data
                 else:
                     probabilities = logits.softmax().data
+                if sequence_lengths is not None and len(logits_shape) == 3:
+                    for batch_index, length in enumerate(batch_lengths):
+                        for time_index in range(length, logits_shape[1]):
+                            probabilities[batch_index][time_index] = [
+                                0.0
+                            ] * logits_shape[2]
+                if batch_query_mask is not None and len(logits_shape) == 3:
+                    mask_rows = _padding_mask_rows(
+                        batch_query_mask,
+                        logits_shape[0],
+                        logits_shape[1],
+                        "query_padding_mask",
+                    )
+                    for batch_index, row in enumerate(mask_rows):
+                        for time_index, padded in enumerate(row):
+                            if padded:
+                                probabilities[batch_index][time_index] = [
+                                    0.0
+                                ] * logits_shape[2]
                 predictions.extend(probabilities)
             return predictions
+
+        def train_sequence_layers(args):
+            if len(args) < 7 or len(args) > 10:
+                raise R(
+                    "nn.train_sequence_layers ожидает model, X, Y, lengths, "
+                    "epochs, lr, batch_size, loss?, optimizer?, show_progress?"
+                )
+            model, X, Y, lengths, epochs, learning_rate, batch_size = args[:7]
+            loss_name = args[7] if len(args) >= 8 else "cce"
+            optimizer = args[8] if len(args) >= 9 else "adam"
+            show_progress = args[9] if len(args) >= 10 else True
+            return train_layers([
+                model, X, Y, epochs, learning_rate, batch_size,
+                loss_name, optimizer, show_progress, None, None, lengths,
+            ])
+
+        def evaluate_sequence_layers(args):
+            if len(args) not in (4, 5):
+                raise R(
+                    "nn.evaluate_sequence_layers ожидает model, X, Y, "
+                    "lengths и loss?"
+                )
+            model, X, Y, lengths = args[:4]
+            loss_name = args[4] if len(args) == 5 else "cce"
+            return evaluate_layers([
+                model, X, Y, loss_name, None, lengths,
+            ])
+
+        def predict_sequence_layers(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.predict_sequence_layers ожидает model, X, lengths "
+                    "и limit?"
+                )
+            model, X, lengths = args[:3]
+            limit = args[3] if len(args) == 4 else None
+            return predict_layers([model, X, limit, None, lengths])
+
+        def train_cross_attention_layers(args):
+            if len(args) < 7 or len(args) > 12:
+                raise R(
+                    "nn.train_cross_attention_layers ожидает model, queries, "
+                    "contexts, targets, epochs, lr, batch_size, loss?, "
+                    "optimizer?, show_progress?, key_masks?, query_masks?"
+                )
+            model, queries, contexts, targets = args[:4]
+            epochs, learning_rate, batch_size = args[4:7]
+            loss_name = args[7] if len(args) >= 8 else "cce"
+            optimizer = args[8] if len(args) >= 9 else "adam"
+            show_progress = args[9] if len(args) >= 10 else True
+            key_masks = args[10] if len(args) >= 11 else None
+            query_masks = args[11] if len(args) >= 12 else None
+            return train_layers([
+                model, queries, targets, epochs, learning_rate, batch_size,
+                loss_name, optimizer, show_progress, None, None, None,
+                contexts, key_masks, query_masks,
+            ])
+
+        def evaluate_cross_attention_layers(args):
+            if len(args) < 4 or len(args) > 7:
+                raise R(
+                    "nn.evaluate_cross_attention_layers ожидает model, queries, "
+                    "contexts, targets, loss?, key_masks?, query_masks?"
+                )
+            model, queries, contexts, targets = args[:4]
+            loss_name = args[4] if len(args) >= 5 else "cce"
+            key_masks = args[5] if len(args) >= 6 else None
+            query_masks = args[6] if len(args) >= 7 else None
+            return evaluate_layers([
+                model, queries, targets, loss_name, None, None,
+                contexts, key_masks, query_masks,
+            ])
+
+        def predict_cross_attention_layers(args):
+            if len(args) < 3 or len(args) > 6:
+                raise R(
+                    "nn.predict_cross_attention_layers ожидает model, queries, "
+                    "contexts, limit?, key_masks?, query_masks?"
+                )
+            model, queries, contexts = args[:3]
+            limit = args[3] if len(args) >= 4 else None
+            key_masks = args[4] if len(args) >= 5 else None
+            query_masks = args[5] if len(args) >= 6 else None
+            return predict_layers([
+                model, queries, limit, None, None,
+                contexts, key_masks, query_masks,
+            ])
 
         def layer_data(name, layer):
             if not isinstance(layer, DictValue) or "W" not in layer or "b" not in layer:
@@ -1717,15 +4382,53 @@ class ModuleRegistry:
                     raise R("nn.save_layers: некорректный слой")
                 kind = layer["kind"]
                 plain = {"kind": kind}
-                if kind in ("linear", "conv2d"):
+                if kind in ("linear", "conv1d", "conv2d", "graph_conv"):
                     plain["W"] = layer["W"].to_list()
                     plain["b"] = layer["b"].to_list()
-                if kind == "conv2d":
+                    if kind == "graph_conv":
+                        plain["edge_sources"] = list(layer["edge_sources"])
+                        plain["edge_targets"] = list(layer["edge_targets"])
+                elif kind in ("embedding", "positional_encoding"):
+                    plain["W"] = layer["W"].to_list()
+                elif kind in ("rnn", "lstm", "gru"):
+                    plain["input_size"] = layer["input_size"]
+                    plain["hidden_size"] = layer["hidden_size"]
+                    plain["num_layers"] = layer["num_layers"]
+                    plain["bidirectional"] = layer["bidirectional"]
+                    plain["dropout"] = layer["dropout"]
+                    plain["layers"] = [
+                        {
+                            "directions": [
+                                {
+                                    "input_size": cell["input_size"],
+                                    "hidden_size": cell["hidden_size"],
+                                    "parameters": {
+                                        name: cell[name].to_list()
+                                        for name in _recurrent_parameter_names(kind)
+                                    },
+                                }
+                                for cell in stage["directions"]
+                            ]
+                        }
+                        for stage in layer["layers"]
+                    ]
+                if kind in ("conv1d", "conv2d"):
                     plain["stride"] = layer["stride"]
                     plain["padding"] = layer["padding"]
+                    if kind == "conv1d":
+                        plain["dilation"] = layer["dilation"]
                 elif kind == "activation":
                     plain["name"] = layer["name"]
                 elif kind == "max_pool2d":
+                    plain["kernel"] = layer["kernel"]
+                    plain["stride"] = layer["stride"]
+                elif kind == "avg_pool2d":
+                    plain["kernel"] = layer["kernel"]
+                    plain["stride"] = layer["stride"]
+                elif kind == "max_pool1d":
+                    plain["kernel"] = layer["kernel"]
+                    plain["stride"] = layer["stride"]
+                elif kind == "avg_pool1d":
                     plain["kernel"] = layer["kernel"]
                     plain["stride"] = layer["stride"]
                 elif kind == "batch_norm":
@@ -1751,6 +4454,19 @@ class ModuleRegistry:
                     }
                     plain["heads"] = layer["heads"]
                     plain["causal"] = layer["causal"]
+                elif kind == "cross_attention":
+                    plain["weights"] = {
+                        name: layer[f"W{name}"].to_list()
+                        for name in ("q", "k", "v", "o")
+                    }
+                    plain["biases"] = {
+                        name: layer[f"b{name}"].to_list()
+                        for name in ("q", "k", "v", "o")
+                    }
+                    plain["query_dim"] = layer["query_dim"]
+                    plain["context_dim"] = layer["context_dim"]
+                    plain["heads"] = layer["heads"]
+                    plain["causal"] = layer["causal"]
                 elif kind == "dropout":
                     plain["rate"] = layer["rate"]
                 elif kind == "residual":
@@ -1766,7 +4482,23 @@ class ModuleRegistry:
                         for child in layer["ff_layers"]
                     ]
                     plain["dropout"] = layer["dropout"]
-                elif kind not in ("linear", "conv2d", "flatten"):
+                elif kind == "transformer_decoder_block":
+                    for name in (
+                        "norm1", "self_attention", "norm2",
+                        "cross_attention", "norm3",
+                    ):
+                        plain[name] = serialize_layer(layer[name])
+                    plain["ff_layers"] = [
+                        serialize_layer(child)
+                        for child in layer["ff_layers"]
+                    ]
+                    plain["dropout"] = layer["dropout"]
+                elif kind not in (
+                    "linear", "conv1d", "conv2d", "embedding",
+                    "graph_conv", "positional_encoding", "rnn", "lstm",
+                    "gru", "flatten", "max_pool1d", "avg_pool1d",
+                    "cross_attention",
+                ):
                     raise R(f"nn.save_layers: неизвестный тип слоя {kind!r}")
                 return plain
 
@@ -1806,14 +4538,180 @@ class ModuleRegistry:
                 kind = plain["kind"]
                 layer = DictValue()
                 layer["kind"] = kind
-                if kind in ("linear", "conv2d"):
+                if kind in ("linear", "conv1d", "conv2d", "graph_conv"):
                     if "W" not in plain or "b" not in plain:
                         raise R("nn.load_layers: в слое отсутствуют веса или bias")
                     layer["W"] = as_grad_tensor(plain["W"], requires_grad=True)
                     layer["b"] = as_grad_tensor(plain["b"], requires_grad=True)
-                if kind == "conv2d":
-                    layer["stride"] = plain.get("stride", 1)
-                    layer["padding"] = plain.get("padding", 0)
+                    if kind == "graph_conv":
+                        sources = plain.get("edge_sources")
+                        targets = plain.get("edge_targets")
+                        if (
+                            not isinstance(sources, list)
+                            or not isinstance(targets, list)
+                            or not sources
+                            or len(sources) != len(targets)
+                            or any(
+                                not isinstance(node, int)
+                                or isinstance(node, bool)
+                                or node < 0
+                                for node in sources + targets
+                            )
+                            or len(layer["W"].shape()) != 2
+                            or layer["W"].shape()[1] <= 0
+                            or layer["b"].shape() != [layer["W"].shape()[0]]
+                        ):
+                            raise R("nn.load_layers: некорректный graph_conv слой")
+                        layer["edge_sources"] = list(sources)
+                        layer["edge_targets"] = list(targets)
+                    elif kind == "conv1d":
+                        weight_shape = layer["W"].shape()
+                        if (
+                            len(weight_shape) != 3
+                            or any(dimension <= 0 for dimension in weight_shape)
+                            or layer["b"].shape() != [weight_shape[0]]
+                        ):
+                            raise R("nn.load_layers: некорректный conv1d слой")
+                elif kind in ("embedding", "positional_encoding"):
+                    weights = plain.get("W")
+                    try:
+                        shape = Tensor._shape_list(weights)
+                    except (TypeError, ValueError, R):
+                        shape = []
+                    if (
+                        len(shape) != 2
+                        or shape[0] <= 0
+                        or shape[1] <= 0
+                    ):
+                        raise R(
+                            "nn.load_layers: некорректная таблица "
+                            f"{kind}"
+                        )
+                    layer["W"] = as_grad_tensor(
+                        weights, requires_grad=(kind == "embedding")
+                    )
+                elif kind in ("rnn", "lstm", "gru"):
+                    input_size = plain.get("input_size")
+                    hidden_size = plain.get("hidden_size")
+                    num_layers = plain.get("num_layers")
+                    bidirectional = plain.get("bidirectional")
+                    dropout = plain.get("dropout", 0.0)
+                    stored_layers = plain.get("layers")
+                    if (
+                        not isinstance(input_size, int)
+                        or isinstance(input_size, bool)
+                        or input_size <= 0
+                        or not isinstance(hidden_size, int)
+                        or isinstance(hidden_size, bool)
+                        or hidden_size <= 0
+                        or not isinstance(num_layers, int)
+                        or isinstance(num_layers, bool)
+                        or num_layers <= 0
+                        or not isinstance(bidirectional, bool)
+                        or not isinstance(dropout, (int, float))
+                        or isinstance(dropout, bool)
+                        or not _pymath.isfinite(float(dropout))
+                        or dropout < 0.0
+                        or dropout >= 1.0
+                        or not isinstance(stored_layers, list)
+                        or len(stored_layers) != num_layers
+                    ):
+                        raise R("nn.load_layers: некорректный recurrent слой")
+                    layer["input_size"] = input_size
+                    layer["hidden_size"] = hidden_size
+                    layer["num_layers"] = num_layers
+                    layer["bidirectional"] = bidirectional
+                    layer["dropout"] = float(dropout)
+                    layer["layers"] = []
+                    direction_count = 2 if bidirectional else 1
+                    expected_input = input_size
+                    for stored_stage in stored_layers:
+                        stored_directions = (
+                            stored_stage.get("directions")
+                            if isinstance(stored_stage, dict) else None
+                        )
+                        if (
+                            not isinstance(stored_directions, list)
+                            or len(stored_directions) != direction_count
+                        ):
+                            raise R(
+                                "nn.load_layers: некорректные направления "
+                                f"в {kind}"
+                            )
+                        stage = DictValue()
+                        stage["directions"] = []
+                        for stored_cell in stored_directions:
+                            if not isinstance(stored_cell, dict):
+                                raise R(
+                                    "nn.load_layers: некорректная recurrent cell"
+                                )
+                            stored_parameters = stored_cell.get("parameters")
+                            if (
+                                stored_cell.get("input_size") != expected_input
+                                or stored_cell.get("hidden_size") != hidden_size
+                                or not isinstance(stored_parameters, dict)
+                                or any(
+                                    name not in stored_parameters
+                                    for name in _recurrent_parameter_names(kind)
+                                )
+                            ):
+                                raise R(
+                                    "nn.load_layers: некорректные размеры "
+                                    f"параметров в {kind}"
+                                )
+                            cell = DictValue()
+                            cell["kind"] = kind
+                            cell["input_size"] = expected_input
+                            cell["hidden_size"] = hidden_size
+                            for name in _recurrent_parameter_names(kind):
+                                try:
+                                    parameter_shape = Tensor._shape_list(
+                                        stored_parameters[name]
+                                    )
+                                except (TypeError, ValueError, R):
+                                    parameter_shape = []
+                                if name.startswith("Wx_") or name == "Wx":
+                                    expected_shape = [
+                                        hidden_size, expected_input
+                                    ]
+                                elif name.startswith("Wh_") or name == "Wh":
+                                    expected_shape = [
+                                        hidden_size, hidden_size
+                                    ]
+                                else:
+                                    expected_shape = [hidden_size]
+                                if parameter_shape != expected_shape:
+                                    raise R(
+                                        "nn.load_layers: неверная форма "
+                                        f"параметра {name!r} в {kind}"
+                                    )
+                                cell[name] = as_grad_tensor(
+                                    stored_parameters[name],
+                                    requires_grad=True,
+                                )
+                            stage["directions"].append(cell)
+                        layer["layers"].append(stage)
+                        expected_input = hidden_size * direction_count
+                if kind in ("conv1d", "conv2d"):
+                    stride = plain.get("stride", 1)
+                    padding = plain.get("padding", 0)
+                    if (
+                        not isinstance(stride, int)
+                        or isinstance(stride, bool)
+                        or stride <= 0
+                        or not isinstance(padding, int)
+                        or isinstance(padding, bool)
+                        or padding < 0
+                    ):
+                        raise R(
+                            f"nn.load_layers: некорректные stride/padding в {kind}"
+                        )
+                    layer["stride"] = stride
+                    layer["padding"] = padding
+                    if kind == "conv1d":
+                        dilation = plain.get("dilation", 1)
+                        _positive_int("load_layers conv1d dilation", dilation)
+                        layer["dilation"] = dilation
                 elif kind == "activation":
                     if plain.get("name") not in ("relu", "sigmoid", "tanh", "softmax"):
                         raise R("nn.load_layers: неизвестная активация")
@@ -1821,6 +4719,27 @@ class ModuleRegistry:
                 elif kind == "max_pool2d":
                     layer["kernel"] = plain.get("kernel")
                     layer["stride"] = plain.get("stride")
+                elif kind == "avg_pool2d":
+                    kernel = plain.get("kernel")
+                    stride = plain.get("stride")
+                    _positive_int("load_layers avg_pool2d kernel", kernel)
+                    _positive_int("load_layers avg_pool2d stride", stride)
+                    layer["kernel"] = kernel
+                    layer["stride"] = stride
+                elif kind == "max_pool1d":
+                    kernel = plain.get("kernel")
+                    stride = plain.get("stride")
+                    _positive_int("load_layers max_pool1d kernel", kernel)
+                    _positive_int("load_layers max_pool1d stride", stride)
+                    layer["kernel"] = kernel
+                    layer["stride"] = stride
+                elif kind == "avg_pool1d":
+                    kernel = plain.get("kernel")
+                    stride = plain.get("stride")
+                    _positive_int("load_layers avg_pool1d kernel", kernel)
+                    _positive_int("load_layers avg_pool1d stride", stride)
+                    layer["kernel"] = kernel
+                    layer["stride"] = stride
                 elif kind == "batch_norm":
                     required = (
                         "gamma", "beta", "running_mean", "running_var",
@@ -1889,6 +4808,63 @@ class ModuleRegistry:
                         )
                     layer["heads"] = heads
                     layer["causal"] = causal
+                elif kind == "cross_attention":
+                    stored_weights = plain.get("weights")
+                    stored_biases = plain.get("biases")
+                    query_dim = plain.get("query_dim")
+                    context_dim = plain.get("context_dim")
+                    heads = plain.get("heads")
+                    causal = plain.get("causal")
+                    if (
+                        not isinstance(stored_weights, dict)
+                        or not isinstance(stored_biases, dict)
+                        or not isinstance(query_dim, int)
+                        or isinstance(query_dim, bool)
+                        or query_dim <= 0
+                        or not isinstance(context_dim, int)
+                        or isinstance(context_dim, bool)
+                        or context_dim <= 0
+                        or not isinstance(heads, int)
+                        or isinstance(heads, bool)
+                        or heads <= 0
+                        or query_dim % heads
+                        or not isinstance(causal, bool)
+                    ):
+                        raise R(
+                            "nn.load_layers: некорректные параметры cross-attention"
+                        )
+                    expected_shapes = {
+                        "q": [query_dim, query_dim],
+                        "k": [context_dim, query_dim],
+                        "v": [context_dim, query_dim],
+                        "o": [query_dim, query_dim],
+                    }
+                    for name in ("q", "k", "v", "o"):
+                        if name not in stored_weights or name not in stored_biases:
+                            raise R(
+                                "nn.load_layers: отсутствует проекция "
+                                "cross-attention"
+                            )
+                        if (
+                            Tensor._shape_list(stored_weights[name])
+                            != expected_shapes[name]
+                            or Tensor._shape_list(stored_biases[name])
+                            != [query_dim]
+                        ):
+                            raise R(
+                                "nn.load_layers: неверная форма проекции "
+                                f"cross-attention {name}"
+                            )
+                        layer[f"W{name}"] = as_grad_tensor(
+                            stored_weights[name], requires_grad=True
+                        )
+                        layer[f"b{name}"] = as_grad_tensor(
+                            stored_biases[name], requires_grad=True
+                        )
+                    layer["query_dim"] = query_dim
+                    layer["context_dim"] = context_dim
+                    layer["heads"] = heads
+                    layer["causal"] = causal
                 elif kind == "dropout":
                     rate = plain.get("rate")
                     if (
@@ -1936,7 +4912,69 @@ class ModuleRegistry:
                         for child in plain["ff_layers"]
                     ]
                     layer["dropout"] = float(dropout)
-                elif kind not in ("linear", "conv2d", "flatten"):
+                elif kind == "transformer_decoder_block":
+                    required = (
+                        "norm1", "self_attention", "norm2",
+                        "cross_attention", "norm3", "ff_layers", "dropout",
+                    )
+                    if any(name not in plain for name in required):
+                        raise R(
+                            "nn.load_layers: неполный transformer_decoder_block"
+                        )
+                    if not isinstance(plain["ff_layers"], list) or not plain["ff_layers"]:
+                        raise R(
+                            "nn.load_layers: некорректный decoder feed-forward блок"
+                        )
+                    dropout = plain["dropout"]
+                    if (
+                        not isinstance(dropout, (int, float))
+                        or isinstance(dropout, bool)
+                        or dropout < 0.0
+                        or dropout >= 1.0
+                    ):
+                        raise R(
+                            "nn.load_layers: некорректный dropout в decoder block"
+                        )
+                    for name in (
+                        "norm1", "self_attention", "norm2",
+                        "cross_attention", "norm3",
+                    ):
+                        layer[name] = deserialize_layer(plain[name])
+                    if (
+                        layer["norm1"]["kind"] != "layer_norm"
+                        or layer["self_attention"]["kind"] != "self_attention"
+                        or layer["norm2"]["kind"] != "layer_norm"
+                        or layer["cross_attention"]["kind"] != "cross_attention"
+                        or layer["norm3"]["kind"] != "layer_norm"
+                        or layer["cross_attention"]["causal"]
+                    ):
+                        raise R(
+                            "nn.load_layers: неверные компоненты "
+                            "transformer_decoder_block"
+                        )
+                    query_dim = layer["cross_attention"]["query_dim"]
+                    if (
+                        layer["self_attention"]["Wq"].shape()
+                        != [query_dim, query_dim]
+                        or layer["norm1"]["gamma"].shape() != [query_dim]
+                        or layer["norm2"]["gamma"].shape() != [query_dim]
+                        or layer["norm3"]["gamma"].shape() != [query_dim]
+                        or layer["self_attention"]["heads"]
+                        != layer["cross_attention"]["heads"]
+                    ):
+                        raise R(
+                            "nn.load_layers: несовпадающие размеры "
+                            "transformer_decoder_block"
+                        )
+                    layer["ff_layers"] = [
+                        deserialize_layer(child)
+                        for child in plain["ff_layers"]
+                    ]
+                    layer["dropout"] = float(dropout)
+                elif kind not in (
+                    "linear", "conv1d", "conv2d", "graph_conv", "embedding",
+                    "positional_encoding", "rnn", "lstm", "gru", "flatten"
+                ):
                     raise R(f"nn.load_layers: неизвестный тип слоя {kind!r}")
                 return layer
 
@@ -1968,6 +5006,14 @@ class ModuleRegistry:
             plain_layers = plain["layers"]
             if not plain_layers:
                 raise R("nn.export_pytorch: модель должна содержать хотя бы один слой")
+            if any(
+                layer.get("kind") in ("graph_conv", "conv1d")
+                for layer in plain_layers
+            ):
+                raise R(
+                    "nn.export_pytorch: экспорт graph_conv/conv1d "
+                    "пока не поддерживается"
+                )
             sizes = [len(plain_layers[0]["W"][0])]
             state_dict = {}
             for index, layer in enumerate(plain_layers):
@@ -3290,6 +6336,8 @@ class ModuleRegistry:
             "divide": Builtin("divide", grad_div),
             "matmul": Builtin("matmul", grad_matmul),
             "reshape": Builtin("reshape", grad_reshape),
+            "index_select": Builtin("index_select", grad_index_select),
+            "index_add": Builtin("index_add", grad_index_add),
             "reduce_sum": Builtin("reduce_sum", grad_sum),
             "mean": Builtin("mean", grad_mean),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
@@ -3304,9 +6352,28 @@ class ModuleRegistry:
             "zero_grad": Builtin("zero_grad", grad_zero),
             "sgd_update": Builtin("sgd_update", grad_sgd),
             "conv2d": Builtin("conv2d", grad_conv2d),
+            "conv1d": Builtin("conv1d", grad_conv1d),
+            "max_pool1d": Builtin("max_pool1d", grad_max_pool1d),
+            "avg_pool1d": Builtin("avg_pool1d", grad_avg_pool1d),
+            "avg_pool2d": Builtin("avg_pool2d", grad_avg_pool2d),
             "max_pool2d": Builtin("max_pool2d", grad_max_pool2d),
             "linear_layer": Builtin("linear_layer", linear_layer),
+            "graph_conv_layer": Builtin("graph_conv_layer", graph_conv_layer),
+            "embedding_layer": Builtin("embedding_layer", embedding_layer),
+            "positional_encoding_layer": Builtin(
+                "positional_encoding_layer", positional_encoding_layer
+            ),
+            "rnn_layer": Builtin("rnn_layer", rnn_layer),
+            "lstm_layer": Builtin("lstm_layer", lstm_layer),
+            "gru_layer": Builtin("gru_layer", gru_layer),
+            "recurrent_forward": Builtin(
+                "recurrent_forward", recurrent_forward
+            ),
             "conv2d_layer": Builtin("conv2d_layer", conv2d_layer),
+            "conv1d_layer": Builtin("conv1d_layer", conv1d_layer),
+            "max_pool1d_layer": Builtin("max_pool1d_layer", pool1d_layer),
+            "avg_pool1d_layer": Builtin("avg_pool1d_layer", avg_pool1d_layer),
+            "avg_pool2d_layer": Builtin("avg_pool2d_layer", avg_pool2d_layer),
             "batch_norm_layer": Builtin("batch_norm_layer", batch_norm_layer),
             "dropout_layer": Builtin("dropout_layer", dropout_layer),
             "residual_layer": Builtin("residual_layer", residual_layer),
@@ -3314,8 +6381,35 @@ class ModuleRegistry:
             "self_attention_layer": Builtin(
                 "self_attention_layer", self_attention_layer
             ),
+            "self_attention_forward": Builtin(
+                "self_attention_forward", self_attention_forward
+            ),
+            "cross_attention_layer": Builtin(
+                "cross_attention_layer", cross_attention_layer
+            ),
+            "cross_attention_forward": Builtin(
+                "cross_attention_forward", cross_attention_forward
+            ),
+            "self_attention_step": Builtin(
+                "self_attention_step", self_attention_step
+            ),
+            "transformer_block_step": Builtin(
+                "transformer_block_step", transformer_block_step
+            ),
+            "transformer_decoder_block_step": Builtin(
+                "transformer_decoder_block_step", transformer_decoder_block_step
+            ),
+            "transformer_decoder_step": Builtin(
+                "transformer_decoder_step", transformer_decoder_step
+            ),
+            "encoder_decoder_step": Builtin(
+                "encoder_decoder_step", encoder_decoder_step
+            ),
             "transformer_block": Builtin(
                 "transformer_block", transformer_block_layer
+            ),
+            "transformer_decoder_block": Builtin(
+                "transformer_decoder_block", transformer_decoder_block
             ),
             "activation_layer": Builtin("activation_layer", activation_layer),
             "max_pool2d_layer": Builtin("max_pool2d_layer", pool2d_layer),
@@ -3323,8 +6417,27 @@ class ModuleRegistry:
             "sequential": Builtin("sequential", sequential),
             "forward_layers": Builtin("forward_layers", forward_layers),
             "train_layers": Builtin("train_layers", train_layers),
+            "train_cross_attention_layers": Builtin(
+                "train_cross_attention_layers", train_cross_attention_layers
+            ),
+            "train_sequence_layers": Builtin(
+                "train_sequence_layers", train_sequence_layers
+            ),
             "evaluate_layers": Builtin("evaluate_layers", evaluate_layers),
+            "evaluate_cross_attention_layers": Builtin(
+                "evaluate_cross_attention_layers",
+                evaluate_cross_attention_layers,
+            ),
+            "evaluate_sequence_layers": Builtin(
+                "evaluate_sequence_layers", evaluate_sequence_layers
+            ),
             "predict_layers": Builtin("predict_layers", predict_layers),
+            "predict_cross_attention_layers": Builtin(
+                "predict_cross_attention_layers", predict_cross_attention_layers
+            ),
+            "predict_sequence_layers": Builtin(
+                "predict_sequence_layers", predict_sequence_layers
+            ),
             "save_layers": Builtin("save_layers", save_layers),
             "load_layers": Builtin("load_layers", load_layers),
             "relu": Builtin("relu", relu),

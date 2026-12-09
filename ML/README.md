@@ -3,6 +3,8 @@
 This directory contains complete ML programs written in U-Ray. Each model
 folder documents its task, parameter count, training command, and held-out
 test result.
+See [the architecture coverage map](ARCHITECTURE_COVERAGE.md) for the current
+primitive gaps and staged path toward broader architecture support.
 
 A model is marked **READY** only when its full training script finishes and
 its independent test accuracy is at least **97%**. Training and inference use

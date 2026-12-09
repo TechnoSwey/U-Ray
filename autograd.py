@@ -70,6 +70,9 @@ def _scale_data(value, scalar):
     np = get_numpy()
     if np is not None:
         return _array_to_data(np.asarray(value, dtype=float) * scalar)
+    native = get_native()
+    if native is not None and isinstance(value, NativeTensorBuffer):
+        return native.scale(value, scalar)
     if isinstance(value, NativeTensorBuffer):
         value = value.to_nested()
     return _map(value, lambda x: x * scalar)
@@ -459,10 +462,20 @@ class GradTensor(Tensor):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()
         np = get_numpy()
+        native = get_native()
+        native_equal_shape = (
+            native is not None
+            and left_shape == right_shape
+            and isinstance(self._data, NativeTensorBuffer)
+            and isinstance(other._data, NativeTensorBuffer)
+        )
         if np is not None:
             left_array = np.asarray(self.data, dtype=float)
             right_array = np.asarray(other.data, dtype=float)
             result = _array_to_data(left_array * right_array)
+        elif native_equal_shape:
+            left_array = right_array = None
+            result = native.multiply(self._data, other._data)
         else:
             left_array = right_array = None
             result = _broadcast_binary(self.data, other.data, lambda a, b: a * b)
@@ -472,6 +485,9 @@ class GradTensor(Tensor):
                 grad_array = np.asarray(grad, dtype=float)
                 left_grad = _array_to_data(grad_array * right_array)
                 right_grad = _array_to_data(grad_array * left_array)
+            elif native_equal_shape and isinstance(grad, NativeTensorBuffer):
+                left_grad = native.multiply(grad, other._data)
+                right_grad = native.multiply(grad, self._data)
             else:
                 left_grad = _broadcast_binary(grad, other.data, lambda g, b: g * b)
                 right_grad = _broadcast_binary(grad, self.data, lambda g, a: g * a)
@@ -687,8 +703,94 @@ class GradTensor(Tensor):
 
         return self._result_owned(result, (self, other), backward)
 
-    def linear(self, weight, bias):
+    def embedding(self, indices):
+        """Look up rows of a trainable [vocabulary, features] table."""
+        table_shape = self.shape()
+        if (
+            len(table_shape) != 2
+            or table_shape[0] <= 0
+            or table_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "embedding ожидает таблицу формы [vocabulary, features]"
+            )
+        index_data = (
+            indices._data if isinstance(indices, Tensor) else indices
+        )
+        index_shape = _shape(index_data)
+        if any(dimension <= 0 for dimension in index_shape):
+            raise RuntimeErrorUray("embedding не принимает пустые индексы")
+        index_values = _flatten(index_data)
+        vocabulary_size, embedding_dim = table_shape
+        checked_indices = []
+        for value in index_values:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise RuntimeErrorUray("embedding индексы должны быть целыми")
+            number = float(value)
+            if (
+                not math.isfinite(number)
+                or not number.is_integer()
+                or number < 0
+                or number >= vocabulary_size
+            ):
+                raise RuntimeErrorUray(
+                    f"embedding индекс должен быть целым в диапазоне "
+                    f"[0, {vocabulary_size})"
+                )
+            checked_indices.append(int(number))
+        if not checked_indices:
+            raise RuntimeErrorUray("embedding не принимает пустые индексы")
+
+        output_shape = index_shape + [embedding_dim]
+        native = get_native()
+        if native is not None:
+            result = native.embedding_lookup(
+                self._data, index_data, as_buffer=True
+            )
+        else:
+            table_values = _flatten(self._data)
+            output_values = []
+            for token in checked_indices:
+                offset = token * embedding_dim
+                output_values.extend(
+                    table_values[offset:offset + embedding_dim]
+                )
+            result = _from_flat(output_values, output_shape)
+
+        def backward(gradient):
+            if native is not None:
+                weight_gradient = native.embedding_backward(
+                    index_data,
+                    gradient,
+                    vocabulary_size,
+                    embedding_dim,
+                    as_buffer=True,
+                )
+            else:
+                flat_gradient = _flatten(gradient)
+                if len(flat_gradient) != len(checked_indices) * embedding_dim:
+                    raise RuntimeErrorUray(
+                        "embedding backward: несовместимая форма градиента"
+                    )
+                values = [0.0] * (vocabulary_size * embedding_dim)
+                for row, token in enumerate(checked_indices):
+                    source_offset = row * embedding_dim
+                    target_offset = token * embedding_dim
+                    for feature in range(embedding_dim):
+                        values[target_offset + feature] += float(
+                            flat_gradient[source_offset + feature]
+                        )
+                weight_gradient = _from_flat(
+                    values, [vocabulary_size, embedding_dim]
+                )
+            return (weight_gradient,)
+
+        return self._result_owned(result, (self,), backward)
+
+    def linear(self, weight, bias, fused_relu=False):
         """Apply a dense affine layer as one autograd operation."""
+        if not isinstance(fused_relu, bool):
+            raise RuntimeErrorUray("linear fused_relu должен быть bool")
         weight = as_grad_tensor(weight)
         bias = as_grad_tensor(bias)
         input_shape = self.shape()
@@ -726,6 +828,8 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("linear не принимает пустой batch")
 
         output_shape = input_shape[:-1] + [output_features]
+        if fused_relu and native is None:
+            return self.linear(weight, bias).relu()
         if native is not None:
             output_matrix = native.matmul_bias(
                 input_matrix,
@@ -736,6 +840,8 @@ class GradTensor(Tensor):
                 output_shape=output_shape,
                 transpose_right=True,
             )
+            if fused_relu:
+                output_matrix = native.relu_inplace(output_matrix)
             output_data = output_matrix
         else:
             weight_transposed = _transpose(weight.data)
@@ -755,6 +861,15 @@ class GradTensor(Tensor):
                         _flatten(gradient), [rows, output_features]
                     )
                 )
+                if fused_relu:
+                    gradient_matrix = native.relu_backward(
+                        {
+                            "shape": [rows, output_features],
+                            "input": output_matrix.values,
+                        },
+                        gradient_matrix,
+                        as_buffer=True,
+                    )
                 input_gradient = native.matmul(
                     gradient_matrix,
                     weight._data,
@@ -868,6 +983,244 @@ class GradTensor(Tensor):
         if preserve_batch and len(self.shape()) >= 2:
             return self.reshape([self.shape()[0], -1])
         return self.reshape([math.prod(self.shape())])
+
+    def select(self, index, axis=0):
+        """Select one index along an axis and scatter its gradient on backward."""
+        shape = self.shape()
+        if (
+            not isinstance(axis, int)
+            or isinstance(axis, bool)
+            or axis < 0
+            or axis >= len(shape)
+            or not isinstance(index, int)
+            or isinstance(index, bool)
+            or index < 0
+            or index >= shape[axis]
+        ):
+            raise RuntimeErrorUray("select: индекс или ось вне диапазона")
+        output_shape = shape[:axis] + shape[axis + 1:]
+        outer_count = math.prod(shape[:axis]) if axis else 1
+        inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
+        flat = _flatten(self._data)
+        selected = []
+        for outer in range(outer_count):
+            start = (outer * shape[axis] + index) * inner_count
+            selected.extend(flat[start:start + inner_count])
+        native = get_native()
+        if native is not None and isinstance(self._data, NativeTensorBuffer):
+            output_data = NativeTensorBuffer(selected, output_shape)
+        else:
+            output_data = _from_flat(selected, output_shape)
+
+        def backward(gradient):
+            gradient_flat = _flatten(gradient)
+            full_gradient = [0.0] * math.prod(shape)
+            for outer in range(outer_count):
+                source_start = outer * inner_count
+                target_start = (outer * shape[axis] + index) * inner_count
+                full_gradient[target_start:target_start + inner_count] = (
+                    gradient_flat[source_start:source_start + inner_count]
+                )
+            if native is not None and isinstance(
+                self._data, NativeTensorBuffer
+            ):
+                return (NativeTensorBuffer(full_gradient, shape),)
+            return (_from_flat(full_gradient, shape),)
+
+        return self._result_owned(output_data, (self,), backward)
+
+    @staticmethod
+    def _checked_indices(indices, axis_size, operation):
+        if not isinstance(indices, (list, tuple)):
+            raise RuntimeErrorUray(f"{operation}: индексы должны быть списком")
+        if not indices:
+            raise RuntimeErrorUray(
+                f"{operation}: список индексов не может быть пустым"
+            )
+        checked = []
+        for index in indices:
+            if (
+                not isinstance(index, int)
+                or isinstance(index, bool)
+                or index < 0
+                or index >= axis_size
+            ):
+                raise RuntimeErrorUray(f"{operation}: индекс вне диапазона")
+            checked.append(index)
+        return checked
+
+    def index_select(self, indices, axis=0):
+        """Gather arbitrary positions along an axis; backward sums duplicates."""
+        shape = self.shape()
+        if (
+            not isinstance(axis, int)
+            or isinstance(axis, bool)
+            or axis < 0
+            or axis >= len(shape)
+        ):
+            raise RuntimeErrorUray("index_select: ось вне диапазона")
+        checked = self._checked_indices(indices, shape[axis], "index_select")
+        output_shape = list(shape)
+        output_shape[axis] = len(checked)
+        native = get_native()
+        if native is not None and isinstance(self._data, NativeTensorBuffer):
+            output_data = native.index_select(
+                self._data, checked, axis=axis, as_buffer=True
+            )
+        else:
+            outer_count = math.prod(shape[:axis]) if axis else 1
+            inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
+            flat = _flatten(self._data)
+            selected = []
+            for outer in range(outer_count):
+                for index in checked:
+                    start = (outer * shape[axis] + index) * inner_count
+                    selected.extend(flat[start:start + inner_count])
+            output_data = _from_flat(selected, output_shape)
+
+        def backward(gradient):
+            if native is not None and isinstance(
+                self._data, NativeTensorBuffer
+            ):
+                zeros = NativeTensorBuffer(
+                    [0.0] * math.prod(shape), shape
+                )
+                return (
+                    native.index_add(
+                        zeros, checked, gradient, axis=axis, as_buffer=True
+                    ),
+                )
+            outer_count = math.prod(shape[:axis]) if axis else 1
+            inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
+            gradient_flat = _flatten(gradient)
+            full_gradient = [0.0] * math.prod(shape)
+            for outer in range(outer_count):
+                for index_position, index in enumerate(checked):
+                    source = (outer * len(checked) + index_position) * inner_count
+                    target = (outer * shape[axis] + index) * inner_count
+                    for inner in range(inner_count):
+                        full_gradient[target + inner] += gradient_flat[source + inner]
+            if native is not None and isinstance(
+                self._data, NativeTensorBuffer
+            ):
+                return (NativeTensorBuffer(full_gradient, shape),)
+            return (_from_flat(full_gradient, shape),)
+
+        return self._result_owned(output_data, (self,), backward)
+
+    def index_add(self, indices, updates, axis=0):
+        """Return a tensor with updates scatter-added along one axis."""
+        shape = self.shape()
+        if (
+            not isinstance(axis, int)
+            or isinstance(axis, bool)
+            or axis < 0
+            or axis >= len(shape)
+        ):
+            raise RuntimeErrorUray("index_add: ось вне диапазона")
+        checked = self._checked_indices(indices, shape[axis], "index_add")
+        updates = as_grad_tensor(updates)
+        expected = list(shape)
+        expected[axis] = len(checked)
+        if updates.shape() != expected:
+            raise RuntimeErrorUray(
+                f"index_add: updates должны иметь форму {expected}"
+            )
+        native = get_native()
+        if (
+            native is not None
+            and isinstance(self._data, NativeTensorBuffer)
+            and isinstance(updates._data, NativeTensorBuffer)
+        ):
+            output_data = native.index_add(
+                self._data, checked, updates._data,
+                axis=axis, as_buffer=True,
+            )
+        else:
+            outer_count = math.prod(shape[:axis]) if axis else 1
+            inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
+            base_flat = _flatten(self._data)
+            update_flat = _flatten(updates.data)
+            output_flat = list(base_flat)
+            for outer in range(outer_count):
+                for index_position, index in enumerate(checked):
+                    target = (outer * shape[axis] + index) * inner_count
+                    source = (outer * len(checked) + index_position) * inner_count
+                    for inner in range(inner_count):
+                        output_flat[target + inner] += update_flat[source + inner]
+            output_data = _from_flat(output_flat, shape)
+
+        def backward(gradient):
+            if native is not None and isinstance(
+                gradient, NativeTensorBuffer
+            ):
+                update_gradient = native.index_select(
+                    gradient, checked, axis=axis, as_buffer=True
+                )
+            else:
+                update_gradient = as_grad_tensor(gradient).index_select(
+                    checked, axis=axis
+                ).data
+            return gradient, update_gradient
+
+        return self._result_owned(output_data, (self, updates), backward)
+
+    @staticmethod
+    def stack(tensors, axis=0):
+        """Stack equal-shaped tensors and split the incoming gradient per input."""
+        if not isinstance(tensors, (list, tuple)) or not tensors:
+            raise RuntimeErrorUray("stack ожидает непустой список тензоров")
+        items = [as_grad_tensor(tensor) for tensor in tensors]
+        shape = items[0].shape()
+        if any(item.shape() != shape for item in items[1:]):
+            raise RuntimeErrorUray("stack: формы всех тензоров должны совпадать")
+        rank = len(shape)
+        if (
+            not isinstance(axis, int)
+            or isinstance(axis, bool)
+            or axis < 0
+            or axis > rank
+        ):
+            raise RuntimeErrorUray("stack: ось вне диапазона")
+        prefix_count = math.prod(shape[:axis]) if axis else 1
+        block_count = math.prod(shape[axis:]) if axis < rank else 1
+        output_shape = shape[:axis] + [len(items)] + shape[axis:]
+        flattened = [_flatten(item._data) for item in items]
+        output_values = []
+        for prefix in range(prefix_count):
+            start = prefix * block_count
+            for item_values in flattened:
+                output_values.extend(item_values[start:start + block_count])
+
+        native = get_native()
+        if native is not None and all(
+            isinstance(item._data, NativeTensorBuffer) for item in items
+        ):
+            output_data = NativeTensorBuffer(output_values, output_shape)
+        else:
+            output_data = _from_flat(output_values, output_shape)
+
+        def backward(gradient):
+            gradient_values = _flatten(gradient)
+            item_gradients = [[] for _ in items]
+            for prefix in range(prefix_count):
+                start = prefix * len(items) * block_count
+                for item_index in range(len(items)):
+                    item_start = start + item_index * block_count
+                    item_gradients[item_index].extend(
+                        gradient_values[item_start:item_start + block_count]
+                    )
+            result = []
+            for item, values in zip(items, item_gradients):
+                if native is not None and isinstance(
+                    item._data, NativeTensorBuffer
+                ):
+                    result.append(NativeTensorBuffer(values, shape))
+                else:
+                    result.append(_from_flat(values, shape))
+            return tuple(result)
+
+        return items[0]._result_owned(output_data, tuple(items), backward)
 
     def sum_all(self):
         native = get_native()
@@ -994,9 +1347,9 @@ class GradTensor(Tensor):
                 )
             return (
                 _zip_map(
-                    _zip_map(grad, output, lambda g, y: g * y),
+                    grad,
                     output,
-                    lambda gy, y: gy * (1.0 - y * y),
+                    lambda g, y: g * (1.0 - y * y),
                 ),
             )
 
@@ -1279,12 +1632,14 @@ class GradTensor(Tensor):
         bias_tensor = as_grad_tensor(bias) if bias is not None else None
         parents = (self, weight) + ((bias_tensor,) if bias_tensor is not None else ())
         x_shape, w_shape = self.shape(), weight.shape()
+        np = get_numpy()
+        native = get_native()
         squeeze_batch = len(x_shape) == 3
         if squeeze_batch:
-            x_data = [self.data]
             x_shape = [1] + x_shape
+            x_data = None if native is not None else [self.data]
         elif len(x_shape) == 4:
-            x_data = self.data
+            x_data = None if native is not None else self.data
         else:
             raise RuntimeErrorUray("conv2d ожидает вход CHW или NCHW")
         if len(w_shape) != 4:
@@ -1305,8 +1660,6 @@ class GradTensor(Tensor):
         if bias_tensor is not None and bias_tensor.shape() != [out_channels]:
             raise RuntimeErrorUray("conv2d: bias должен иметь форму [out_channels]")
 
-        np = get_numpy()
-        native = get_native()
         if np is not None:
             x_array = np.asarray(x_data, dtype=float)
             w_array = np.asarray(weight.data, dtype=float)
@@ -1349,18 +1702,33 @@ class GradTensor(Tensor):
                     grad_values.append(grad_array.sum(axis=(0, 2, 3)).tolist())
                 return tuple(grad_values)
         elif native is not None:
+            native_x_data = self._data
+            if squeeze_batch and isinstance(native_x_data, NativeTensorBuffer):
+                native_x_data = native_x_data.reshape(x_shape)
             output_data, context = native.conv2d_forward(
-                x_data, weight.data,
-                bias_tensor.data if bias_tensor is not None else None, stride, padding,
+                native_x_data,
+                weight._data,
+                bias_tensor._data if bias_tensor is not None else None,
+                stride,
+                padding,
+                as_buffer=True,
             )
 
             def backward(grad):
-                grad_batches = [grad] if squeeze_batch else grad
+                if squeeze_batch and isinstance(grad, NativeTensorBuffer):
+                    grad_batches = grad.reshape([1] + list(grad.shape))
+                else:
+                    grad_batches = [grad] if squeeze_batch else grad
                 values = native.conv2d_backward(
-                    context, grad_batches, bias_tensor is not None
+                    context,
+                    grad_batches,
+                    bias_tensor is not None,
+                    as_buffer=True,
                 )
                 grad_input = values[0]
-                if squeeze_batch:
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
                     grad_input = grad_input[0]
                 return (grad_input,) + values[1:]
         else:
@@ -1429,7 +1797,9 @@ class GradTensor(Tensor):
                 if bias_tensor is not None:
                     result.append(grad_bias)
                 return tuple(result)
-        if squeeze_batch:
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
             output_data = output_data[0]
         return self._result_owned(output_data, parents, backward)
 
@@ -1491,6 +1861,306 @@ class GradTensor(Tensor):
             )
 
         return self._result_owned(output_data, parents, backward)
+
+    def conv1d(self, weight, bias=None, stride=1, padding=0, dilation=1):
+        """Differentiable channels-first Conv1D with a Python-op fallback."""
+        weight = as_grad_tensor(weight)
+        bias_tensor = as_grad_tensor(bias) if bias is not None else None
+        input_shape = self.shape()
+        squeeze_batch = len(input_shape) == 2
+        if squeeze_batch:
+            channels, length = input_shape
+            batches = 1
+            source = self.reshape([1, channels, length])
+        elif len(input_shape) == 3:
+            batches, channels, length = input_shape
+            source = self
+        else:
+            raise RuntimeErrorUray("conv1d ожидает вход [C,L] или [N,C,L]")
+        weight_shape = weight.shape()
+        if len(weight_shape) != 3:
+            raise RuntimeErrorUray(
+                "conv1d: веса должны иметь форму [out_channels,in_channels,kernel]"
+            )
+        out_channels, weight_channels, kernel_size = weight_shape
+        if (
+            batches <= 0 or channels <= 0 or length <= 0
+            or out_channels <= 0 or kernel_size <= 0
+            or channels != weight_channels
+        ):
+            raise RuntimeErrorUray("conv1d: некорректные размеры входа или весов")
+        if (
+            not isinstance(stride, int) or isinstance(stride, bool) or stride <= 0
+            or not isinstance(padding, int) or isinstance(padding, bool)
+            or padding < 0
+            or not isinstance(dilation, int) or isinstance(dilation, bool)
+            or dilation <= 0
+        ):
+            raise RuntimeErrorUray(
+                "conv1d: stride и dilation должны быть >0, padding >=0"
+            )
+        if bias_tensor is not None and bias_tensor.shape() != [out_channels]:
+            raise RuntimeErrorUray(
+                "conv1d: bias должен иметь форму [out_channels]"
+            )
+        effective_kernel = dilation * (kernel_size - 1) + 1
+        output_length = (
+            length + 2 * padding - effective_kernel
+        ) // stride + 1
+        if output_length <= 0:
+            raise RuntimeErrorUray("conv1d: ядро больше дополненного входа")
+
+        native = get_native()
+        if native is not None and get_numpy() is None:
+            native_input = self._data
+            if squeeze_batch and isinstance(
+                native_input, NativeTensorBuffer
+            ):
+                native_input = native_input.reshape([1, channels, length])
+            elif squeeze_batch:
+                native_input = [self.data]
+            output_data, context = native.conv1d_forward(
+                native_input,
+                weight._data,
+                bias_tensor._data if bias_tensor is not None else None,
+                stride,
+                padding,
+                dilation,
+                as_buffer=True,
+            )
+            if squeeze_batch:
+                output_data = output_data.reshape(
+                    [out_channels, output_length]
+                )
+            parents = (
+                (self, weight)
+                if bias_tensor is None
+                else (self, weight, bias_tensor)
+            )
+
+            def backward(gradient):
+                grad_batches = gradient
+                if squeeze_batch and isinstance(
+                    grad_batches, NativeTensorBuffer
+                ):
+                    grad_batches = grad_batches.reshape(
+                        [1] + list(grad_batches.shape)
+                    )
+                elif squeeze_batch:
+                    grad_batches = [grad_batches]
+                values = native.conv1d_backward(
+                    context,
+                    grad_batches,
+                    bias_tensor is not None,
+                    as_buffer=True,
+                )
+                grad_input = values[0]
+                if squeeze_batch and isinstance(
+                    grad_input, NativeTensorBuffer
+                ):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,) + values[1:]
+
+            return self._result_owned(output_data, parents, backward)
+
+        if padding:
+            zero = as_grad_tensor([[0.0] * channels for _ in range(batches)])
+            padded_steps = [zero] * padding
+            padded_steps.extend(
+                source.index_select([position], axis=2).reshape(
+                    [batches, channels]
+                )
+                for position in range(length)
+            )
+            padded_steps.extend([zero] * padding)
+            padded = GradTensor.stack(padded_steps, axis=2)
+        else:
+            padded = source
+
+        kernels = [
+            weight.index_select([kernel_index], axis=2).reshape(
+                [out_channels, channels]
+            ).transpose()
+            for kernel_index in range(kernel_size)
+        ]
+        output_steps = []
+        for output_position in range(output_length):
+            value = None
+            start = output_position * stride
+            for kernel_index, kernel in enumerate(kernels):
+                sample = padded.index_select(
+                    [start + kernel_index * dilation], axis=2
+                ).reshape([batches, channels])
+                contribution = sample.matmul(kernel)
+                value = (
+                    contribution
+                    if value is None else value.add(contribution)
+                )
+            if bias_tensor is not None:
+                value = value.add(bias_tensor)
+            output_steps.append(value)
+        output = GradTensor.stack(output_steps, axis=2)
+        if squeeze_batch:
+            output = output.reshape([out_channels, output_length])
+        return output
+
+    def max_pool1d(self, kernel_size=2, stride=None):
+        if stride is None:
+            stride = kernel_size
+        if (
+            not isinstance(kernel_size, int)
+            or isinstance(kernel_size, bool)
+            or kernel_size <= 0
+            or not isinstance(stride, int)
+            or isinstance(stride, bool)
+            or stride <= 0
+        ):
+            raise RuntimeErrorUray("max_pool1d: kernel и stride должны быть >0")
+        original_shape = self.shape()
+        squeeze_batch = len(original_shape) == 2
+        if squeeze_batch:
+            x_data = [self.data]
+            batches, channels, length = [1] + original_shape
+        elif len(original_shape) == 3:
+            x_data = self.data
+            batches, channels, length = original_shape
+        else:
+            raise RuntimeErrorUray("max_pool1d ожидает вход [C,L] или [N,C,L]")
+        output_length = (length - kernel_size) // stride + 1
+        if output_length <= 0:
+            raise RuntimeErrorUray("max_pool1d: окно больше входа")
+
+        native = get_native()
+        if native is not None:
+            output_data, context = native.max_pool1d_forward(
+                x_data, kernel_size, stride
+            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = native.max_pool1d_backward(context, grad_batches)
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        else:
+            output_data = [
+                [[0.0] * output_length for _ in range(channels)]
+                for _ in range(batches)
+            ]
+            indices = [
+                [[0] * output_length for _ in range(channels)]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for channel in range(channels):
+                    for out_position in range(output_length):
+                        start = out_position * stride
+                        best_index = 0
+                        best_value = x_data[batch][channel][start]
+                        for kernel_index in range(1, kernel_size):
+                            value = x_data[batch][channel][start + kernel_index]
+                            if value > best_value:
+                                best_value = value
+                                best_index = kernel_index
+                        output_data[batch][channel][out_position] = best_value
+                        indices[batch][channel][out_position] = best_index
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_data)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for out_position in range(output_length):
+                            input_position = (
+                                out_position * stride
+                                + indices[batch][channel][out_position]
+                            )
+                            grad_input[batch][channel][input_position] += (
+                                grad_batches[batch][channel][out_position]
+                            )
+                return (grad_input[0] if squeeze_batch else grad_input,)
+
+        if squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
+    def avg_pool1d(self, kernel_size=2, stride=None):
+        if stride is None:
+            stride = kernel_size
+        if (
+            not isinstance(kernel_size, int)
+            or isinstance(kernel_size, bool)
+            or kernel_size <= 0
+            or not isinstance(stride, int)
+            or isinstance(stride, bool)
+            or stride <= 0
+        ):
+            raise RuntimeErrorUray("avg_pool1d: kernel и stride должны быть >0")
+        original_shape = self.shape()
+        squeeze_batch = len(original_shape) == 2
+        if squeeze_batch:
+            x_data = [self.data]
+            batches, channels, length = [1] + original_shape
+        elif len(original_shape) == 3:
+            x_data = self.data
+            batches, channels, length = original_shape
+        else:
+            raise RuntimeErrorUray("avg_pool1d ожидает вход [C,L] или [N,C,L]")
+        if batches <= 0 or channels <= 0 or length <= 0:
+            raise RuntimeErrorUray("avg_pool1d требует непустые размеры")
+        output_length = (length - kernel_size) // stride + 1
+        if output_length <= 0:
+            raise RuntimeErrorUray("avg_pool1d: окно больше входа")
+
+        native = get_native()
+        if native is not None:
+            output_data, context = native.avg_pool1d_forward(
+                x_data, kernel_size, stride
+            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = native.avg_pool1d_backward(context, grad_batches)
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        else:
+            output_data = [
+                [[0.0] * output_length for _ in range(channels)]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for channel in range(channels):
+                    for out_position in range(output_length):
+                        start = out_position * stride
+                        total = 0.0
+                        for kernel_index in range(kernel_size):
+                            total += x_data[batch][channel][
+                                start + kernel_index
+                            ]
+                        output_data[batch][channel][out_position] = (
+                            total / kernel_size
+                        )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_data)
+                scale = 1.0 / kernel_size
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for out_position in range(output_length):
+                            contribution = (
+                                grad_batches[batch][channel][out_position]
+                                * scale
+                            )
+                            start = out_position * stride
+                            for kernel_index in range(kernel_size):
+                                grad_input[batch][channel][
+                                    start + kernel_index
+                                ] += contribution
+                return (grad_input[0] if squeeze_batch else grad_input,)
+
+        if squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
 
     def max_pool2d(self, kernel_size=2, stride=None):
         if stride is None:
@@ -1585,6 +2255,94 @@ class GradTensor(Tensor):
                                     grad_batches[batch][channel][oh][ow]
                                 )
                 return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
+    def avg_pool2d(self, kernel_size=2, stride=None):
+        if stride is None:
+            stride = kernel_size
+        if (
+            not isinstance(kernel_size, int)
+            or isinstance(kernel_size, bool)
+            or kernel_size <= 0
+            or not isinstance(stride, int)
+            or isinstance(stride, bool)
+            or stride <= 0
+        ):
+            raise RuntimeErrorUray("avg_pool2d: kernel и stride должны быть >0")
+        original_shape = self.shape()
+        squeeze_batch = len(original_shape) == 3
+        if squeeze_batch:
+            x_data = [self.data]
+            batches, channels, height, width = [1] + original_shape
+        elif len(original_shape) == 4:
+            x_data = self.data
+            batches, channels, height, width = original_shape
+        else:
+            raise RuntimeErrorUray("avg_pool2d ожидает вход CHW или NCHW")
+        if batches <= 0 or channels <= 0 or height <= 0 or width <= 0:
+            raise RuntimeErrorUray("avg_pool2d требует непустые размеры")
+        out_h = (height - kernel_size) // stride + 1
+        out_w = (width - kernel_size) // stride + 1
+        if out_h <= 0 or out_w <= 0:
+            raise RuntimeErrorUray("avg_pool2d: окно больше входа")
+
+        native = get_native()
+        if native is not None:
+            output_data, context = native.avg_pool2d_forward(
+                x_data, kernel_size, stride
+            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = native.avg_pool2d_backward(context, grad_batches)
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        else:
+            output_data = [
+                [
+                    [[0.0] * out_w for _ in range(out_h)]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            scale = 1.0 / (kernel_size * kernel_size)
+            for batch in range(batches):
+                for channel in range(channels):
+                    for out_y in range(out_h):
+                        start_y = out_y * stride
+                        for out_x in range(out_w):
+                            start_x = out_x * stride
+                            total = 0.0
+                            for kernel_y in range(kernel_size):
+                                for kernel_x in range(kernel_size):
+                                    total += x_data[batch][channel][
+                                        start_y + kernel_y
+                                    ][start_x + kernel_x]
+                            output_data[batch][channel][out_y][out_x] = (
+                                total * scale
+                            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_data)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for out_y in range(out_h):
+                            start_y = out_y * stride
+                            for out_x in range(out_w):
+                                contribution = (
+                                    grad_batches[batch][channel][out_y][out_x]
+                                    * scale
+                                )
+                                start_x = out_x * stride
+                                for kernel_y in range(kernel_size):
+                                    for kernel_x in range(kernel_size):
+                                        grad_input[batch][channel][
+                                            start_y + kernel_y
+                                        ][start_x + kernel_x] += contribution
+                return (grad_input[0] if squeeze_batch else grad_input,)
+
         if squeeze_batch:
             output_data = output_data[0]
         return self._result_owned(output_data, (self,), backward)
@@ -1956,8 +2714,20 @@ class GradTensor(Tensor):
         biases,
         heads=1,
         causal=False,
+        key_padding_mask=None,
+        query_padding_mask=None,
     ):
         """Scaled dot-product self-attention for [sequence, features] inputs."""
+        if key_padding_mask is not None or query_padding_mask is not None:
+            return self.multihead_cross_attention(
+                self,
+                weights,
+                biases,
+                heads=heads,
+                key_padding_mask=key_padding_mask,
+                query_padding_mask=query_padding_mask,
+                causal=causal,
+            )
         if len(self.shape()) not in (2, 3):
             raise RuntimeErrorUray(
                 "multihead_attention ожидает [sequence, features] "
@@ -2255,6 +3025,368 @@ class GradTensor(Tensor):
 
         output_data = projected_batches[0] if squeeze_batch else projected_batches
         return self._result(output_data, parents, backward)
+
+    def multihead_cross_attention(
+        self,
+        context,
+        weights,
+        biases,
+        heads=1,
+        key_padding_mask=None,
+        query_padding_mask=None,
+        causal=False,
+    ):
+        """Multi-head attention with separate query and key/value sequences.
+
+        Boolean masks use True for padded/blocked positions. This path is
+        intentionally correctness-first and currently uses the Python kernel.
+        """
+        context = as_grad_tensor(context)
+        query_shape = self.shape()
+        context_shape = context.shape()
+        if len(query_shape) not in (2, 3) or len(context_shape) not in (2, 3):
+            raise RuntimeErrorUray(
+                "multihead_cross_attention ожидает [sequence, features] "
+                "или [batch, sequence, features]"
+            )
+        if (len(query_shape) == 3) != (len(context_shape) == 3):
+            raise RuntimeErrorUray(
+                "multihead_cross_attention требует одинаковую batch-размерность"
+            )
+        if not isinstance(heads, int) or isinstance(heads, bool) or heads <= 0:
+            raise RuntimeErrorUray(
+                "multihead_cross_attention: heads должен быть > 0"
+            )
+        if not isinstance(causal, bool):
+            raise RuntimeErrorUray(
+                "multihead_cross_attention: causal должен быть bool"
+            )
+        squeeze_batch = len(query_shape) == 2
+        if squeeze_batch:
+            query_batches = [self.data]
+            context_batches = [context.data]
+            batch_count = 1
+            query_length, query_features = query_shape
+            context_length, context_features = context_shape
+        else:
+            batch_count, query_length, query_features = query_shape
+            context_batch, context_length, context_features = context_shape
+            if batch_count != context_batch:
+                raise RuntimeErrorUray(
+                    "multihead_cross_attention: batch query/context не совпадают"
+                )
+            query_batches = self.data
+            context_batches = context.data
+        if (
+            query_length <= 0
+            or context_length <= 0
+            or query_features <= 0
+            or context_features <= 0
+            or query_features % heads
+        ):
+            raise RuntimeErrorUray(
+                "multihead_cross_attention: длины должны быть > 0, "
+                "а query_dim должен делиться на heads"
+            )
+        if len(weights) != 4 or len(biases) != 4:
+            raise RuntimeErrorUray(
+                "multihead_cross_attention ожидает 4 матрицы и 4 bias"
+            )
+        weights = [as_grad_tensor(value) for value in weights]
+        biases = [as_grad_tensor(value) for value in biases]
+        expected_weights = [
+            [query_features, query_features],
+            [context_features, query_features],
+            [context_features, query_features],
+            [query_features, query_features],
+        ]
+        for index, (weight, bias) in enumerate(zip(weights, biases)):
+            if (
+                weight.shape() != expected_weights[index]
+                or bias.shape() != [query_features]
+            ):
+                raise RuntimeErrorUray(
+                    "multihead_cross_attention: формы проекций должны быть "
+                    f"{expected_weights[index]} с bias [{query_features}]"
+                )
+
+        def normalize_mask(mask, length, name):
+            if mask is None:
+                return [[False] * length for _ in range(batch_count)]
+            if isinstance(mask, GradTensor):
+                mask = mask.data
+            elif isinstance(mask, Tensor):
+                mask = mask.to_list()
+            try:
+                shape = _shape(mask)
+            except (TypeError, ValueError) as error:
+                raise RuntimeErrorUray(
+                    f"{name}: маска должна быть логическим вектором или матрицей"
+                ) from error
+            if shape == [length]:
+                rows = [list(mask) for _ in range(batch_count)]
+            elif shape == [batch_count, length]:
+                rows = [list(row) for row in mask]
+            elif squeeze_batch and shape == [1, length]:
+                rows = [list(mask[0])]
+            else:
+                raise RuntimeErrorUray(
+                    f"{name}: ожидается форма [{length}] или "
+                    f"[{batch_count}, {length}]"
+                )
+            if any(type(value) is not bool for row in rows for value in row):
+                raise RuntimeErrorUray(
+                    f"{name}: True означает padding, нужны bool-элементы"
+                )
+            return rows
+
+        key_masks = normalize_mask(
+            key_padding_mask, context_length, "key_padding_mask"
+        )
+        query_masks = normalize_mask(
+            query_padding_mask, query_length, "query_padding_mask"
+        )
+        depth = query_features // heads
+        scale = 1.0 / math.sqrt(depth)
+        weight_data = [weight.data for weight in weights]
+        bias_data = [bias.data for bias in biases]
+
+        def project(rows, weight, bias):
+            return _broadcast_binary(
+                _matmul(rows, weight), bias, lambda left, right: left + right
+            )
+
+        outputs = []
+        caches = []
+        for batch_index in range(batch_count):
+            query_rows = query_batches[batch_index]
+            context_rows = context_batches[batch_index]
+            projected_query = project(query_rows, weight_data[0], bias_data[0])
+            projected_key = project(context_rows, weight_data[1], bias_data[1])
+            projected_value = project(context_rows, weight_data[2], bias_data[2])
+            query_heads = [
+                [
+                    row[head * depth:(head + 1) * depth]
+                    for row in projected_query
+                ]
+                for head in range(heads)
+            ]
+            key_heads = [
+                [
+                    row[head * depth:(head + 1) * depth]
+                    for row in projected_key
+                ]
+                for head in range(heads)
+            ]
+            value_heads = [
+                [
+                    row[head * depth:(head + 1) * depth]
+                    for row in projected_value
+                ]
+                for head in range(heads)
+            ]
+            probabilities = []
+            contexts = []
+            for head in range(heads):
+                head_probabilities = []
+                for query_index in range(query_length):
+                    if query_masks[batch_index][query_index]:
+                        head_probabilities.append([0.0] * context_length)
+                        continue
+                    scores = [
+                        sum(
+                            query_heads[head][query_index][feature]
+                            * key_heads[head][key_index][feature]
+                            for feature in range(depth)
+                        ) * scale
+                        for key_index in range(context_length)
+                    ]
+                    allowed = [
+                        not key_masks[batch_index][key_index]
+                        and not (causal and key_index > query_index)
+                        for key_index in range(context_length)
+                    ]
+                    if not any(allowed):
+                        raise RuntimeErrorUray(
+                            "multihead attention: для query нет доступных key"
+                        )
+                    for key_index, is_allowed in enumerate(allowed):
+                        if not is_allowed:
+                            scores[key_index] = -1e30
+                    head_probabilities.append(_softmax_rows([scores])[0])
+                contexts.append(
+                    _matmul(head_probabilities, value_heads[head])
+                )
+                probabilities.append(head_probabilities)
+            merged = [
+                [
+                    contexts[head][query_index][feature]
+                    for head in range(heads)
+                    for feature in range(depth)
+                ]
+                for query_index in range(query_length)
+            ]
+            output = project(merged, weight_data[3], bias_data[3])
+            for query_index, is_padding in enumerate(query_masks[batch_index]):
+                if is_padding:
+                    output[query_index] = [0.0] * query_features
+            outputs.append(output)
+            caches.append((
+                query_rows,
+                context_rows,
+                query_heads,
+                key_heads,
+                value_heads,
+                probabilities,
+                merged,
+                key_masks[batch_index],
+                query_masks[batch_index],
+            ))
+
+        parents = (self, context, *weights, *biases)
+
+        def backward(gradient):
+            if isinstance(gradient, NativeTensorBuffer):
+                gradient = gradient.to_nested()
+            grad_batches = [gradient] if squeeze_batch else gradient
+            grad_query_batches = []
+            grad_context_batches = []
+            grad_weights = [_zeros_like(weight.data) for weight in weights]
+            grad_biases = [_zeros_like(bias.data) for bias in biases]
+            for batch_index, grad_output in enumerate(grad_batches):
+                (
+                    query_rows,
+                    context_rows,
+                    query_heads,
+                    key_heads,
+                    value_heads,
+                    probabilities,
+                    merged,
+                    key_mask,
+                    query_mask,
+                ) = caches[batch_index]
+                grad_output = [
+                    [0.0] * query_features if query_mask[index] else row[:]
+                    for index, row in enumerate(grad_output)
+                ]
+                grad_weights[3] = _add_data(
+                    grad_weights[3], _matmul(_transpose(merged), grad_output)
+                )
+                grad_biases[3] = _add_data(
+                    grad_biases[3], _sum_axis0(grad_output)
+                )
+                grad_merged = _matmul(
+                    grad_output, _transpose(weight_data[3])
+                )
+                grad_projected_query = [
+                    [0.0] * query_features for _ in range(query_length)
+                ]
+                grad_projected_key = [
+                    [0.0] * query_features for _ in range(context_length)
+                ]
+                grad_projected_value = [
+                    [0.0] * query_features for _ in range(context_length)
+                ]
+                for head in range(heads):
+                    start = head * depth
+                    end = start + depth
+                    grad_context_head = [
+                        row[start:end] for row in grad_merged
+                    ]
+                    head_probability = probabilities[head]
+                    grad_value = _matmul(
+                        _transpose(head_probability), grad_context_head
+                    )
+                    grad_probability = _matmul(
+                        grad_context_head, _transpose(value_heads[head])
+                    )
+                    grad_score = []
+                    for query_index in range(query_length):
+                        if query_mask[query_index]:
+                            grad_score.append([0.0] * context_length)
+                            continue
+                        probability_row = head_probability[query_index]
+                        probability_gradient_row = grad_probability[query_index]
+                        projection = sum(
+                            probability_row[key_index]
+                            * probability_gradient_row[key_index]
+                            for key_index in range(context_length)
+                        )
+                        grad_score.append([
+                            0.0
+                            if key_mask[key_index]
+                            or (causal and key_index > query_index)
+                            else probability_row[key_index]
+                            * (
+                                probability_gradient_row[key_index]
+                                - projection
+                            )
+                            for key_index in range(context_length)
+                        ])
+                    grad_query = _scale_data(
+                        _matmul(grad_score, key_heads[head]), scale
+                    )
+                    grad_key = _scale_data(
+                        _matmul(_transpose(grad_score), query_heads[head]),
+                        scale,
+                    )
+                    for query_index in range(query_length):
+                        grad_projected_query[query_index][start:end] = (
+                            grad_query[query_index]
+                        )
+                    for key_index in range(context_length):
+                        grad_projected_key[key_index][start:end] = (
+                            grad_key[key_index]
+                        )
+                        grad_projected_value[key_index][start:end] = (
+                            grad_value[key_index]
+                        )
+                grad_weights[0] = _add_data(
+                    grad_weights[0],
+                    _matmul(_transpose(query_rows), grad_projected_query),
+                )
+                grad_weights[1] = _add_data(
+                    grad_weights[1],
+                    _matmul(_transpose(context_rows), grad_projected_key),
+                )
+                grad_weights[2] = _add_data(
+                    grad_weights[2],
+                    _matmul(_transpose(context_rows), grad_projected_value),
+                )
+                grad_biases[0] = _add_data(
+                    grad_biases[0], _sum_axis0(grad_projected_query)
+                )
+                grad_biases[1] = _add_data(
+                    grad_biases[1], _sum_axis0(grad_projected_key)
+                )
+                grad_biases[2] = _add_data(
+                    grad_biases[2], _sum_axis0(grad_projected_value)
+                )
+                grad_query_batches.append(
+                    _matmul(grad_projected_query, _transpose(weight_data[0]))
+                )
+                grad_context_batches.append(_add_data(
+                    _matmul(grad_projected_key, _transpose(weight_data[1])),
+                    _matmul(grad_projected_value, _transpose(weight_data[2])),
+                ))
+            query_gradient = (
+                grad_query_batches[0] if squeeze_batch else grad_query_batches
+            )
+            context_gradient = (
+                grad_context_batches[0] if squeeze_batch else grad_context_batches
+            )
+            return (
+                query_gradient,
+                context_gradient,
+                *grad_weights,
+                *grad_biases,
+            )
+
+        return self._result(
+            outputs[0] if squeeze_batch else outputs,
+            parents,
+            backward,
+        )
 
     def backward(self, gradient=None):
         if not self.requires_grad:

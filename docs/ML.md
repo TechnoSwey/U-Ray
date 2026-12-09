@@ -282,14 +282,34 @@ nn.zero_grad([weight])
 `nn.tensor(data[, requires_grad])` создаёт узел графа; `nn.parameter(data)`
 создаёт обучаемый параметр. Основные операции: `nn.add`, `nn.sub`,
 `nn.multiply`, `nn.divide`, `nn.matmul`, `nn.reshape`, `nn.reduce_sum`,
-`nn.mean`, `nn.relu`, `nn.sigmoid`, `nn.tanh`, `nn.softmax`, `nn.conv2d`,
-`nn.max_pool2d`, `nn.mse` и `nn.cross_entropy`. `nn.cross_entropy` принимает
+`nn.index_select`, `nn.index_add`, `nn.mean`, `nn.relu`, `nn.sigmoid`,
+`nn.tanh`, `nn.softmax`, `nn.conv2d`, `nn.max_pool2d`, `nn.mse` и
+`nn.cross_entropy`. `nn.cross_entropy` принимает
 logits и one-hot labels; `nn.cce` по-прежнему принимает вероятности, как и
 прежний high-level API. Для `GradTensor` также работают `+`, `-`, `*`, `/`,
 `**` с числовой степенью и унарный минус; матричное умножение вызывается как
 `nn.matmul(a, b)`. `nn.backward(loss)` освобождает граф после прохода, чтобы
 держать расход памяти под контролем; для нового шага нужно выполнить forward
 заново.
+
+`nn.index_select(tensor, indices[, axis])` выбирает строки или элементы вдоль
+оси; `axis` по умолчанию равен `0`. `nn.index_add(base, indices, updates[,
+axis])` возвращает новый тензор и складывает `updates` в выбранные позиции;
+повторные индексы суммируются. Обе операции дифференцируемы, индексы должны
+быть непустым списком неотрицательных целых в пределах оси. Встроенный native
+backend выполняет gather/scatter-add собственными C-ядрами; сторонние ML-
+библиотеки не нужны. Эти операции дают основу для пользовательских graph
+message-passing слоёв, но сами по себе ещё не означают полной поддержки GNN.
+
+`nn.graph_conv_layer(input_features, output_features, edge_sources,
+edge_targets)` — переиспользуемый графовый слой для матрицы признаков
+`[num_nodes, features]`. Он усредняет сообщения по входящим рёбрам, применяет
+обучаемую линейную проекцию и работает в `nn.sequential`, `nn.save_layers`
+и `nn.load_layers`. Для обучения передавай весь граф одним
+входом и используй `nn.forward_layers`, `nn.backward` и optimizer-шаг; текущий
+`nn.train_layers` ещё не управляет графовыми мини-батчами. Список рёбер
+фиксирован в слое; graph batching и attention-based варианты пока требуют
+пользовательской композиции.
 
 Для больших многоклассовых задач используйте `nn.cross_entropy_indices(logits,
 labels)`: logits имеют форму `[N, C]`, а `labels` — список из `N` целых
@@ -309,12 +329,44 @@ model = nn.sequential([
 ])
 ```
 
-Доступны `linear_layer`, `conv2d_layer`, `activation_layer`,
-`max_pool2d_layer`, `flatten_layer`, `batch_norm_layer`, `dropout_layer` и
+Доступны `linear_layer`, `embedding_layer`, `positional_encoding_layer`,
+`conv1d_layer`, `conv2d_layer`, `activation_layer`,
+`avg_pool1d_layer`, `avg_pool2d_layer`, `max_pool1d_layer`,
+`max_pool2d_layer`, `flatten_layer`,
+`batch_norm_layer`, `dropout_layer` и
 `residual_layer`. `nn.forward_layers(model, x)` запускает режим оценки, а
 `nn.forward_layers(model, x, true)` — обучающий режим. `nn.train_layers`
 автоматически включает обучение; `evaluate_layers` и `predict_layers` используют
 режим оценки.
+
+`nn.conv1d(input, weights[, bias, stride, padding, dilation])` и
+`nn.conv1d_layer(in_channels, out_channels, kernel[, stride, padding, dilation])`
+работают с channels-first входом `[batch, channels, length]` (или
+`[channels, length]` без batch) и весами `[out_channels, in_channels, kernel]`.
+Conv1D дифференцируем; native backend использует прямой C-путь для малых форм и
+im2col со встроенным U-Ray GEMM для крупных, а Python backend сохраняет
+compositional fallback на U-Ray autograd-операциях. Внешние ML-библиотеки не
+нужны. Параметр `dilation` расширяет эффективное окно без изменения числа
+весов; значение по умолчанию равно `1`. `examples/conv1d_sequence.ur`
+показывает обучение слоя.
+
+`nn.max_pool1d(input, kernel_size[, stride])` и
+`nn.max_pool1d_layer(kernel_size[, stride])` принимают `[N,C,L]` или
+`[C,L]`, используют окна по последней оси и возвращают градиент к первому
+максимуму в окне при совпадении значений. Native backend использует встроенный
+C-путь; Python backend не требует NumPy.
+
+`nn.avg_pool1d(input, kernel_size[, stride])` и
+`nn.avg_pool1d_layer(kernel_size[, stride])` принимают `[N,C,L]` или `[C,L]`.
+Backward равномерно распределяет градиент по элементам окна и суммирует вклады
+перекрывающихся окон; Python fallback и встроенный native C-путь поддерживаются
+без сторонних ML-библиотек.
+
+`nn.avg_pool2d(input, kernel_size[, stride])` и
+`nn.avg_pool2d_layer(kernel_size[, stride])` принимают `[N,C,H,W]` или
+`[C,H,W]`. Они усредняют квадратные окна; backward распределяет градиент
+равномерно и суммирует вклады перекрывающихся окон. Оба backend не требуют
+внешних ML-зависимостей.
 
 `nn.batch_norm_layer(features[, momentum, epsilon, axis])` обучает параметры
 масштаба и сдвига и хранит скользящие статистики. По умолчанию нормализуется
@@ -322,6 +374,51 @@ model = nn.sequential([
 `[batch, channels, height, width]` укажи `axis = 1`. При Dropout с аргументом
 `rate` случайные элементы обнуляются только во время обучения, а оставшиеся
 масштабируются на `1 / (1 - rate)`.
+
+`nn.embedding_layer(vocabulary_size, embedding_dim)` обучает таблицу токенов.
+Входные индексы могут иметь форму `[sequence]` или `[batch, sequence]`;
+результат имеет форму `[sequence, embedding_dim]` или
+`[batch, sequence, embedding_dim]`. Индексы должны быть целыми числами в
+диапазоне словаря. Повторяющиеся токены корректно суммируют градиенты при
+обратном проходе. Токенизатор и текстовая предобработка остаются ответственностью
+программы.
+
+`nn.positional_encoding_layer(max_length, embedding_dim)` добавляет
+фиксированные sinusoidal-позиции и не добавляет обучаемых параметров. Слой
+принимает `[sequence, features]` и `[batch, sequence, features]`, требует
+совпадения `features` с `embedding_dim` и ограничивает длину значением
+`max_length`.
+
+Для рекуррентных сетей доступны `nn.rnn_layer(input_size, hidden_size, num_layers?,
+bidirectional?, dropout?)`, `nn.lstm_layer(...)` и `nn.gru_layer(...)`. Они принимают
+`[sequence, features]` или batch-first
+`[batch, sequence, features]`, возвращают скрытое состояние на каждом шаге и
+обучаются через BPTT. Необязательные аргументы `num_layers` и `bidirectional`
+создают stacked- и двунаправленный вариант; число выходных признаков равно
+`hidden_size` либо `2 * hidden_size`. `dropout` применяется только между
+recurrent-слоями во время обучения и только если `num_layers > 1`.
+
+`nn.forward_layers` начинает с нулевых hidden/cell состояний. Для переноса
+состояния между чанками используй
+`nn.recurrent_forward(layer, sequence, initial_states?, lengths?, training?)`:
+результат содержит
+`output` и список итоговых `states` в порядке слой/направление. У RNN/GRU каждый
+элемент состояния — тензор `[hidden]` или `[batch, hidden]`; у LSTM это структура
+`{hidden, cell}`. Эти состояния можно передать следующему вызову. Потоковая
+передача состояния между чанками предназначена для однонаправленных сетей.
+
+Для padded batch можно указать длины: `nn.forward_layers(model, x, training,
+sequence_lengths)`, где `sequence_lengths` содержит длину каждого примера.
+`nn.recurrent_forward` принимает одно целое для unbatched-входа или список длин
+для batch. Сеть обрабатывает только валидный префикс каждого примера, выдаёт нули
+в padded-позициях и не распространяет через них градиент. Для trainer/test/
+inference без позиционных placeholders есть
+`nn.train_sequence_layers(model, X, Y, lengths, epochs, lr, batch_size, loss?,
+optimizer?, show_progress?)`, `nn.evaluate_sequence_layers(model, X, Y, lengths,
+loss?)` и `nn.predict_sequence_layers(model, X, lengths, limit?)`. Loss учитывает
+только валидные временные шаги. Validation options пока не поддерживаются в
+sequence trainer. Packed-sequence kernels, bucketing и optimized masking пока
+отсутствуют.
 
 `nn.residual_layer([...])` принимает непустую последовательность слоёв и
 прибавляет её результат к входу. Вход и ветвь должны иметь одинаковую форму.
@@ -331,10 +428,78 @@ model = nn.sequential([
 causal)` и `nn.transformer_block(embed_dim, heads, hidden_dim, dropout, causal)`.
 Self-attention работает с формами `[sequence, features]` и
 `[batch, sequence, features]`; число признаков должно делиться на число голов.
+`nn.embedding_layer` можно поставить перед Transformer-блоком, чтобы напрямую
+передавать целочисленные token IDs:
+
+```uray
+language_model = nn.sequential([
+    nn.embedding_layer(16000, 128),
+    nn.positional_encoding_layer(512, 128),
+    nn.transformer_block(128, 4, 512, 0.1, true),
+    nn.linear_layer(128, 16000)
+])
+token_ids = [17, 204, 31, 9]
+logits = nn.forward_layers(language_model, token_ids)
+```
+
 Causal-маска запрещает позиции смотреть на будущие токены. Transformer-блок
 содержит pre-LayerNorm, multi-head attention, feed-forward сеть и две residual
-связи. Входом служат числовые embeddings; токенизатор и таблицу embeddings нужно
-строить отдельно.
+связи.
+
+Для encoder–decoder архитектур есть
+`nn.transformer_decoder_block(query_dim, context_dim, heads, hidden_dim,
+dropout?, causal?)`. Он выполняет pre-LayerNorm causal self-attention по query,
+non-causal Cross-Attention к encoder context и feed-forward часть с residual
+связями. Передай context через четвёртый аргумент `nn.forward_layers`; параметры
+блока включаются в autograd, обучение, checkpoint и multi-input trainer.
+`query_padding_mask` маскирует query-токены также как self-attention keys;
+`key_padding_mask` маскирует context keys.
+
+Cross-attention доступен как дифференцируемый слой
+`nn.cross_attention_layer(query_dim, context_dim, heads?, causal?)`. Передай
+контекст отдельным аргументом в `nn.forward_layers(model, query, training,
+context, key_padding_mask, query_padding_mask)`. Маски — bool-векторы или
+матрицы batch-first, где `true` означает padded/запрещённую позицию; padded keys
+не участвуют в attention, а padded queries дают нулевой выход и нулевой градиент.
+Для обычного self-attention можно передать одну padding mask четвёртым аргументом.
+Параметры cross-attention входят в `nn.parameters` и checkpoint; autograd работает
+на Python и native backend, но masked-attention пока использует reference kernel.
+
+Для query/context данных есть high-level API:
+`nn.train_cross_attention_layers(model, queries, contexts, targets, epochs, lr,
+batch_size, loss?, optimizer?, show_progress?, key_masks?, query_masks?)`,
+`nn.evaluate_cross_attention_layers(model, queries, contexts, targets, loss?,
+key_masks?, query_masks?)` и `nn.predict_cross_attention_layers(model, queries,
+contexts, limit?, key_masks?, query_masks?)`. На каждой итерации batch берётся
+одинаковыми индексами из queries, contexts, targets и масок; допустима одна
+общая bool-маска ключей/запросов или отдельная маска на пример.
+
+`key_masks` исключают padded encoder positions из attention. `query_masks`
+исключают padded decoder positions из loss и accuracy; predict возвращает для них
+нулевые вероятности. Все query-позиции batch не могут быть замаскированы
+одновременно. API поддерживает `cce`/`bce`/`mse` и `adam`/`sgd`; валидационные
+options пока не поддерживаются для multi-input training. Пример:
+`examples/cross_attention_training.ur`. Прямой одинарный градиентный шаг остаётся
+в `examples/cross_attention.ur`.
+
+Для incremental inference доступны `nn.transformer_decoder_step(model, token,
+cache?), а для encoder–decoder — `nn.encoder_decoder_step(model, token, context,
+context_key_padding_mask?, cache?)` и
+`nn.transformer_decoder_block_step(block, token, context,
+context_key_padding_mask?, cache?)`. Model-level API хранит отдельный self-
+attention K/V cache и encoder-context K/V cache для каждого causal decoder block,
+а также текущую позицию. Encoder key/value проекции вычисляются один раз; mask
+применяется при каждом шаге отдельно. Positional encoding из модели применяется
+автоматически. Пример: `examples/encoder_decoder_cache.ur`.
+
+Cache привязан к тому же объекту модели, весам и неизменённому объекту encoder
+context; передавай следующий cache обратно и не меняй эти данные между шагами.
+Batch decoding сейчас требует синхронную длину всех примеров. API inference-only:
+cache и результат отрезаны от графа autograd. Обучение с cache и
+variable-length batched decoding пока отсутствуют. Native backend использует
+встроенные C kernels для Q/K/V projection, self-cache append и attention over
+projected cache; Python backend сохраняет fallback. Для decoder-only модели см.
+`examples/transformer_kv_cache.ur`.
 
 ```uray
 model = nn.sequential([

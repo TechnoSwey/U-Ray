@@ -78,6 +78,24 @@ class TensorBackendTests(unittest.TestCase):
             self.assertEqual(second.values.tolist(), [0.0, 0.0])
         engine.use_scaled_adam = False
 
+    def test_native_scaled_adam_handles_subnormal_denominator(self):
+        set_backend("native")
+        engine = get_native()
+        for scaled in (False, True):
+            engine.use_scaled_adam = scaled
+            parameters = NativeTensorBuffer([1.0] * 8, [8])
+            gradient = NativeTensorBuffer([0.0] * 8, [8])
+            first = NativeTensorBuffer.zeros([8])
+            second = NativeTensorBuffer.zeros([8])
+            updated, next_first, next_second = engine.adam_update(
+                parameters, gradient, first, second,
+                0.001, 0.9, 0.999, 1e-320, 1,
+            )
+            self.assertEqual(updated.values.tolist(), [1.0] * 8)
+            self.assertEqual(next_first.values.tolist(), [0.0] * 8)
+            self.assertEqual(next_second.values.tolist(), [0.0] * 8)
+        engine.use_scaled_adam = False
+
     def test_native_add_preserves_contiguous_buffer(self):
         set_backend("native")
         result = get_native().add(
@@ -120,6 +138,120 @@ class TensorBackendTests(unittest.TestCase):
             Tensor([[5.0, 6.0], [7.0, 8.0]])
         )
         self.assertEqual(result.to_list(), [[19.0, 22.0], [43.0, 50.0]])
+
+    def test_native_matmul_d384_ffn_panel64_matches_reference(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+
+        rows, reduction, columns = 128, 1536, 384
+        left = array.array("d", [0.0]) * (rows * reduction)
+        for row in range(rows):
+            left[row * reduction + row] = 1.0
+        right = array.array(
+            "d",
+            (((index * 13) % 101 - 50) / 101
+             for index in range(reduction * columns)),
+        )
+        result = get_native().matmul(
+            NativeTensorBuffer(left, [rows, reduction]),
+            NativeTensorBuffer(right, [reduction, columns]),
+            as_buffer=True,
+        )
+
+        self.assertEqual(result.shape, (rows, columns))
+        for row in range(rows):
+            start = row * columns
+            self.assertEqual(
+                result.values[start:start + columns],
+                right[start:start + columns],
+            )
+
+    def test_native_blocked_gemm_pack_matches_one_hot_reference(self):
+        set_backend("native")
+        engine = get_native()
+        rows, reduction, columns = 64, 512, 2048
+        left = array.array("d", [0.0]) * (rows * reduction)
+        for row in range(rows):
+            left[row * reduction] = 1.0
+        right = array.array("d", [0.0]) * (columns * reduction)
+        for column in range(columns):
+            right[column * reduction] = (column % 31 - 15) / 31
+
+        result = engine.matmul(
+            NativeTensorBuffer(left, [rows, reduction]),
+            NativeTensorBuffer(right, [columns, reduction]),
+            transposed_right=True,
+            as_buffer=True,
+        )
+
+        self.assertEqual(result.shape, (rows, columns))
+        expected = array.array(
+            "d", (right[column * reduction] for column in range(columns))
+        )
+        for row in range(rows):
+            start = row * columns
+            self.assertEqual(
+                result.values[start:start + columns], expected
+            )
+
+    def test_native_blocked_column_gemm_matches_one_hot_reference(self):
+        set_backend("native")
+        engine = get_native()
+        for reduction, columns in ((512, 2048), (2048, 512)):
+            for rows in (64, 128):
+                left = array.array("d", [0.0]) * (rows * reduction)
+                for row in range(rows):
+                    left[row * reduction] = 1.0
+                right = array.array("d", [0.0]) * (reduction * columns)
+                expected = array.array(
+                    "d",
+                    ((column % 37 - 18) / 37 for column in range(columns)),
+                )
+                right[:columns] = expected
+
+                result = engine.matmul(
+                    NativeTensorBuffer(left, [rows, reduction]),
+                    NativeTensorBuffer(right, [reduction, columns]),
+                    as_buffer=True,
+                )
+
+                self.assertEqual(result.shape, (rows, columns))
+                for row in range(rows):
+                    start = row * columns
+                    self.assertEqual(
+                        result.values[start:start + columns], expected
+                    )
+
+    def test_native_blocked_bias_gemm_matches_one_hot_reference(self):
+        set_backend("native")
+        engine = get_native()
+        reduction, columns = 2048, 512
+        right = array.array("d", [0.0]) * (columns * reduction)
+        for column in range(columns):
+            right[column * reduction] = (column % 29 - 14) / 29
+        bias = array.array("d", (column / 1000 for column in range(columns)))
+
+        for rows in (64, 128):
+            left = array.array("d", [0.0]) * (rows * reduction)
+            for row in range(rows):
+                left[row * reduction] = 1.0
+
+            result = engine.matmul_bias(
+                NativeTensorBuffer(left, [rows, reduction]),
+                NativeTensorBuffer(right, [columns, reduction]),
+                NativeTensorBuffer(bias, [columns]),
+                transpose_right=True,
+                as_buffer=True,
+            )
+
+            self.assertEqual(result.shape, (rows, columns))
+            for row in range(rows):
+                start = row * columns
+                for column in range(columns):
+                    expected = right[column * reduction] + bias[column]
+                    self.assertEqual(result.values[start + column], expected)
 
     def test_native_sum_and_mean_gradients(self):
         try:
