@@ -3146,6 +3146,242 @@ class GradTensor(Tensor):
             output_data = output_data[0]
         return self._result_owned(output_data, (self,), backward)
 
+    def upsample_nearest1d(self, scale_factor):
+        numpy = get_numpy()
+        native = get_native()
+        input_shape = self.shape()
+        squeeze_batch = len(input_shape) == 2
+        if squeeze_batch:
+            batches, channels, length = (1,) + tuple(input_shape)
+            input_data = None if native is not None else [self.data]
+        elif len(input_shape) == 3:
+            batches, channels, length = input_shape
+            input_data = None if native is not None else self.data
+        else:
+            raise RuntimeErrorUray(
+                "upsample_nearest1d ожидает вход [C,L] или [N,C,L]"
+            )
+        if (
+            not isinstance(scale_factor, int) or isinstance(scale_factor, bool)
+            or scale_factor <= 0 or min(batches, channels, length) <= 0
+        ):
+            raise RuntimeErrorUray(
+                "upsample_nearest1d: scale_factor и размеры должны быть "
+                "положительными целыми"
+            )
+        scale = scale_factor
+        if numpy is not None:
+            x_array = numpy.asarray(input_data, dtype=float)
+            output_data = numpy.repeat(x_array, scale, axis=-1).tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = grad_array.reshape(
+                    (batches, channels, length, scale)
+                ).sum(axis=-1)
+                return (
+                    grad_input[0].tolist()
+                    if squeeze_batch else grad_input.tolist(),
+                )
+        elif native is not None:
+            native_input = self._data
+            if squeeze_batch:
+                native_input = (
+                    native_input.reshape([1] + input_shape)
+                    if isinstance(native_input, NativeTensorBuffer)
+                    else [native_input]
+                )
+            output_data, context = native.upsample_nearest1d_forward(
+                native_input, scale, as_buffer=True
+            )
+
+            def backward(grad):
+                grad_batches = (
+                    grad.reshape([1] + list(grad.shape))
+                    if squeeze_batch and isinstance(grad, NativeTensorBuffer)
+                    else [grad] if squeeze_batch else grad
+                )
+                grad_input = native.upsample_nearest1d_backward(
+                    context, grad_batches, as_buffer=True
+                )
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,)
+        else:
+            x_batches = [self.data] if squeeze_batch else self.data
+            output_data = [
+                [
+                    [
+                        value
+                        for value in sequence
+                        for _ in range(scale)
+                    ]
+                    for sequence in sample
+                ]
+                for sample in x_batches
+            ]
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_batches)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for position in range(length):
+                            grad_input[batch][channel][position] = sum(
+                                grad_batches[batch][channel][
+                                    position * scale + offset
+                                ]
+                                for offset in range(scale)
+                            )
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
+    def upsample_nearest3d(self, scale_factor):
+        numpy = get_numpy()
+        native = get_native()
+        input_shape = self.shape()
+        squeeze_batch = len(input_shape) == 4
+        if squeeze_batch:
+            batches, channels, depth, height, width = (1,) + tuple(input_shape)
+            input_data = None if native is not None else [self.data]
+        elif len(input_shape) == 5:
+            batches, channels, depth, height, width = input_shape
+            input_data = None if native is not None else self.data
+        else:
+            raise RuntimeErrorUray(
+                "upsample_nearest3d ожидает CDHW или NCDHW"
+            )
+        if isinstance(scale_factor, int) and not isinstance(scale_factor, bool):
+            scale_d = scale_h = scale_w = scale_factor
+        elif (
+            isinstance(scale_factor, (list, tuple))
+            and len(scale_factor) == 3
+        ):
+            scale_d, scale_h, scale_w = scale_factor
+        else:
+            raise RuntimeErrorUray(
+                "upsample_nearest3d: scale_factor должен быть целым числом "
+                "или тройкой [scale_d, scale_h, scale_w]"
+            )
+        scales = (scale_d, scale_h, scale_w)
+        if (
+            min(batches, channels, depth, height, width) <= 0
+            or any(
+                not isinstance(scale, int) or isinstance(scale, bool)
+                or scale <= 0
+                for scale in scales
+            )
+        ):
+            raise RuntimeErrorUray(
+                "upsample_nearest3d: размеры и масштабы должны быть "
+                "положительными целыми"
+            )
+        out_d, out_h, out_w = (
+            depth * scale_d, height * scale_h, width * scale_w
+        )
+        if numpy is not None:
+            x_array = numpy.asarray(input_data, dtype=float)
+            output = numpy.repeat(
+                numpy.repeat(
+                    numpy.repeat(x_array, scale_d, axis=-3),
+                    scale_h, axis=-2,
+                ),
+                scale_w, axis=-1,
+            )
+            output_data = output.tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float).reshape(
+                    (
+                        batches, channels, depth, scale_d,
+                        height, scale_h, width, scale_w,
+                    )
+                )
+                grad_input = grad_array.sum(axis=(3, 5, 7))
+                return (
+                    grad_input[0].tolist()
+                    if squeeze_batch else grad_input.tolist(),
+                )
+        elif native is not None:
+            native_input = self._data
+            if squeeze_batch:
+                native_input = (
+                    native_input.reshape([1] + input_shape)
+                    if isinstance(native_input, NativeTensorBuffer)
+                    else [native_input]
+                )
+            output_data, context = native.upsample_nearest3d_forward(
+                native_input, scale_d, scale_h, scale_w, as_buffer=True
+            )
+
+            def backward(grad):
+                grad_batches = (
+                    grad.reshape([1] + list(grad.shape))
+                    if squeeze_batch and isinstance(grad, NativeTensorBuffer)
+                    else [grad] if squeeze_batch else grad
+                )
+                grad_input = native.upsample_nearest3d_backward(
+                    context, grad_batches, as_buffer=True
+                )
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,)
+        else:
+            x_batches = [self.data] if squeeze_batch else self.data
+            output_data = []
+            for batch in range(batches):
+                batch_data = []
+                for channel in range(channels):
+                    planes = []
+                    for id_ in range(depth):
+                        for _ in range(scale_d):
+                            rows = []
+                            for ih in range(height):
+                                for _ in range(scale_h):
+                                    row = []
+                                    for iw in range(width):
+                                        row.extend(
+                                            [x_batches[batch][channel][id_][ih][iw]]
+                                            * scale_w
+                                        )
+                                    rows.append(row)
+                            planes.append(rows)
+                    batch_data.append(planes)
+                output_data.append(batch_data)
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_batches)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for id_ in range(depth):
+                            for ih in range(height):
+                                for iw in range(width):
+                                    total = 0.0
+                                    for sd in range(scale_d):
+                                        for sh in range(scale_h):
+                                            for sw in range(scale_w):
+                                                total += grad_batches[batch][channel][
+                                                    id_ * scale_d + sd
+                                                ][ih * scale_h + sh][
+                                                    iw * scale_w + sw
+                                                ]
+                                    grad_input[batch][channel][id_][ih][iw] = total
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
     def upsample_nearest2d(self, scale_factor):
         numpy = get_numpy()
         native = get_native()

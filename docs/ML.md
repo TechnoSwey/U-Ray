@@ -879,11 +879,16 @@ scale_factor)` и `nn.upsample_nearest2d_layer(scale_factor)`. Вход прин
 CHW/NCHW; scale factor — положительное целое число или пара целых `[scale_h,
 scale_w]`. Forward копирует значения ближайшего соседа, backward суммирует
 градиенты повторённых ячеек. Native C реализация не добавляет стороннюю
-зависимость. Bilinear, antialias, дробные коэффициенты и 1D/3D resize пока не
-поддерживаются.
+зависимость. Аналогичные операции доступны для одномерных sequence-тензоров
+через `nn.upsample_nearest1d`/`nn.upsample_nearest1d_layer` с целым scale factor
+и для CDHW/NCDHW volume-тензоров через `nn.upsample_nearest3d`/
+`nn.upsample_nearest3d_layer` с целым scale factor или тройкой масштабов.
+Bilinear/trilinear, antialias и дробные коэффициенты пока не поддерживаются.
 
 ```
 ./uray examples/upsample_nearest2d.ur --backend=native
+./uray examples/upsample_nearest1d.ur --backend=native
+./uray examples/upsample_nearest3d.ur --backend=native
 ```
 
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.

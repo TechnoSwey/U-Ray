@@ -20,6 +20,8 @@
 | [`conv_transpose1d.ur`](conv_transpose1d.ur) | Увеличивает длину sequence через ConvTranspose1D без NumPy | `./uray examples/conv_transpose1d.ur --backend=native` |
 | [`conv_transpose3d.ur`](conv_transpose3d.ur) | Увеличивает spatial-размеры volume через ConvTranspose3D без NumPy | `./uray examples/conv_transpose3d.ur --backend=native` |
 | [`upsample_nearest2d.ur`](upsample_nearest2d.ur) | Nearest-neighbor upsampling для U-Net decoder без NumPy | `./uray examples/upsample_nearest2d.ur --backend=native` |
+| [`upsample_nearest1d.ur`](upsample_nearest1d.ur) | Nearest-neighbor upsampling sequence без NumPy | `./uray examples/upsample_nearest1d.ur --backend=native` |
+| [`upsample_nearest3d.ur`](upsample_nearest3d.ur) | Nearest-neighbor upsampling volume без NumPy | `./uray examples/upsample_nearest3d.ur --backend=native` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |

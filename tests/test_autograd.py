@@ -1613,6 +1613,115 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             source.upsample_nearest2d(0)
 
+    def test_upsample_nearest1d_matches_backends_and_gradients(self):
+        image = [[[1.0, 2.0]]]
+        probe = [[[1.0, 2.0, 3.0, 4.0]]]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for backend in backends:
+            with self.subTest(backend=backend):
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray:
+                    continue
+                source = GradTensor(image, requires_grad=True)
+                output = source.upsample_nearest1d(2)
+                self.assertEqual(output.shape(), [1, 1, 4])
+                self.assertEqual(output.data, [[[1.0, 1.0, 2.0, 2.0]]])
+                output.mul(probe).sum_all().backward()
+                results.append((output.data, source.grad))
+        self.assertGreaterEqual(len(results), 2)
+        self.assertAlmostEqual(results[0][1][0][0][0], 3.0)
+        self.assertAlmostEqual(results[0][1][0][0][1], 7.0)
+        for candidate in results[1:]:
+            for reference_value, candidate_value in zip(results[0], candidate):
+                for left, right in zip(
+                    _flatten_nested(reference_value),
+                    _flatten_nested(candidate_value),
+                ):
+                    self.assertAlmostEqual(left, right, places=10)
+
+    def test_upsample_nearest1d_layer_checkpoint_and_bad_scale(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[1.0, -2.0]]
+        source = GradTensor(source_data, requires_grad=True)
+        layer = self.nn.members["upsample_nearest1d_layer"].fn([3])
+        model = self.nn.members["sequential"].fn([[layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 6])
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "upsample_nearest1d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.upsample_nearest1d(0)
+
+    def test_upsample_nearest3d_matches_backends_and_gradients(self):
+        image = [[[[[1.0, 2.0]]]]]
+        probe = [[[[[0.1, 0.2, 0.3, 0.4]], [[0.5, 0.6, 0.7, 0.8]]]]]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for backend in backends:
+            with self.subTest(backend=backend):
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray:
+                    continue
+                source = GradTensor(image, requires_grad=True)
+                output = source.upsample_nearest3d([2, 1, 2])
+                self.assertEqual(output.shape(), [1, 1, 2, 1, 4])
+                output.mul(probe).sum_all().backward()
+                results.append((output.data, source.grad))
+        self.assertGreaterEqual(len(results), 2)
+        self.assertAlmostEqual(results[0][1][0][0][0][0][0], 1.4)
+        self.assertAlmostEqual(results[0][1][0][0][0][0][1], 2.2)
+        for candidate in results[1:]:
+            for reference_value, candidate_value in zip(results[0], candidate):
+                for left, right in zip(
+                    _flatten_nested(reference_value),
+                    _flatten_nested(candidate_value),
+                ):
+                    self.assertAlmostEqual(left, right, places=10)
+
+    def test_upsample_nearest3d_layer_checkpoint_and_bad_scale(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[[[1.0, -2.0]]]]
+        source = GradTensor(source_data, requires_grad=True)
+        layer = self.nn.members["upsample_nearest3d_layer"].fn([[2, 1, 2]])
+        model = self.nn.members["sequential"].fn([[layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 2, 1, 4])
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "upsample_nearest3d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.upsample_nearest3d([2, 0, 1])
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

@@ -6324,6 +6324,81 @@ int uray_avg_pool2d_backward(
     return uray_all_finite(input_count, grad_input) ? 0 : 2;
 }
 
+int uray_upsample_nearest1d_forward(
+    size_t batches, size_t channels, size_t length, size_t scale,
+    const double *input, double *output
+) {
+    if (batches == 0 || channels == 0 || length == 0 || scale == 0 ||
+        length > SIZE_MAX / scale || input == NULL || output == NULL) {
+        return 1;
+    }
+    size_t out_length = length * scale;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, length, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_length, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t position = 0; position < length; ++position) {
+                double value =
+                    input[(batch * channels + channel) * length + position];
+                for (size_t offset = 0; offset < scale; ++offset) {
+                    output[
+                        (batch * channels + channel) * out_length +
+                        position * scale + offset
+                    ] = value;
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_upsample_nearest1d_backward(
+    size_t batches, size_t channels, size_t length, size_t scale,
+    const double *grad_output, double *grad_input
+) {
+    if (batches == 0 || channels == 0 || length == 0 || scale == 0 ||
+        length > SIZE_MAX / scale || grad_output == NULL ||
+        grad_input == NULL) {
+        return 1;
+    }
+    size_t out_length = length * scale;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, length, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_length, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t position = 0; position < length; ++position) {
+                double total = 0.0;
+                for (size_t offset = 0; offset < scale; ++offset) {
+                    total += grad_output[
+                        (batch * channels + channel) * out_length +
+                        position * scale + offset
+                    ];
+                }
+                grad_input[
+                    (batch * channels + channel) * length + position
+                ] = total;
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
 int uray_upsample_nearest2d_forward(
     size_t batches, size_t channels, size_t height, size_t width,
     size_t scale_h, size_t scale_w, const double *input, double *output
@@ -6413,6 +6488,123 @@ int uray_upsample_nearest2d_backward(
                     grad_input[
                         ((batch * channels + channel) * height + ih) * width + iw
                     ] = total;
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
+int uray_upsample_nearest3d_forward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t scale_d, size_t scale_h, size_t scale_w,
+    const double *input, double *output
+) {
+    if (batches == 0 || channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || scale_d == 0 || scale_h == 0 || scale_w == 0 ||
+        depth > SIZE_MAX / scale_d || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || input == NULL || output == NULL) {
+        return 1;
+    }
+    size_t out_d = depth * scale_d;
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, depth, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_d, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t id = 0; id < depth; ++id) {
+                for (size_t ih = 0; ih < height; ++ih) {
+                    for (size_t iw = 0; iw < width; ++iw) {
+                        double value =
+                            input[(((batch * channels + channel) * depth + id)
+                                   * height + ih) * width + iw];
+                        for (size_t sd = 0; sd < scale_d; ++sd) {
+                            for (size_t sh = 0; sh < scale_h; ++sh) {
+                                for (size_t sw = 0; sw < scale_w; ++sw) {
+                                    size_t od = id * scale_d + sd;
+                                    size_t oh = ih * scale_h + sh;
+                                    size_t ow = iw * scale_w + sw;
+                                    output[
+                                        (((batch * channels + channel) * out_d + od)
+                                         * out_h + oh) * out_w + ow
+                                    ] = value;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_upsample_nearest3d_backward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t scale_d, size_t scale_h, size_t scale_w,
+    const double *grad_output, double *grad_input
+) {
+    if (batches == 0 || channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || scale_d == 0 || scale_h == 0 || scale_w == 0 ||
+        depth > SIZE_MAX / scale_d || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || grad_output == NULL ||
+        grad_input == NULL) {
+        return 1;
+    }
+    size_t out_d = depth * scale_d;
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, depth, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_d, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t id = 0; id < depth; ++id) {
+                for (size_t ih = 0; ih < height; ++ih) {
+                    for (size_t iw = 0; iw < width; ++iw) {
+                        double total = 0.0;
+                        for (size_t sd = 0; sd < scale_d; ++sd) {
+                            for (size_t sh = 0; sh < scale_h; ++sh) {
+                                for (size_t sw = 0; sw < scale_w; ++sw) {
+                                    size_t od = id * scale_d + sd;
+                                    size_t oh = ih * scale_h + sh;
+                                    size_t ow = iw * scale_w + sw;
+                                    total += grad_output[
+                                        (((batch * channels + channel) * out_d + od)
+                                         * out_h + oh) * out_w + ow
+                                    ];
+                                }
+                            }
+                        }
+                        grad_input[
+                            (((batch * channels + channel) * depth + id)
+                             * height + ih) * width + iw
+                        ] = total;
+                    }
                 }
             }
         }
