@@ -358,6 +358,17 @@ class ModuleRegistry:
             groups = args[5] if len(args) >= 6 else 1
             return source.conv2d(args[1], bias, stride, padding, groups)
 
+        def grad_conv3d(args):
+            if len(args) < 2 or len(args) > 5:
+                raise R(
+                    "nn.conv3d ожидает input, weight, bias?, stride?, padding?"
+                )
+            source = _grad_operand("conv3d", args[0])
+            bias = args[2] if len(args) >= 3 else None
+            stride = args[3] if len(args) >= 4 else 1
+            padding = args[4] if len(args) >= 5 else 0
+            return source.conv3d(args[1], bias, stride, padding)
+
         def grad_conv1d(args):
             if len(args) < 2 or len(args) > 6:
                 raise R(
@@ -678,6 +689,61 @@ class ModuleRegistry:
             layer["stride"] = stride
             layer["padding"] = padding
             layer["dilation"] = dilation
+            return layer
+
+        def conv3d_layer(args):
+            if len(args) not in (3, 4, 5):
+                raise R(
+                    "nn.conv3d_layer ожидает in_channels, out_channels, "
+                    "kernel, stride?, padding?"
+                )
+            in_channels, out_channels, kernel = args[:3]
+            _positive_int("conv3d_layer in_channels", in_channels)
+            _positive_int("conv3d_layer out_channels", out_channels)
+            if isinstance(kernel, int) and not isinstance(kernel, bool):
+                kernel_d = kernel_h = kernel_w = kernel
+            elif isinstance(kernel, list) and len(kernel) == 3:
+                kernel_d, kernel_h, kernel_w = kernel
+            else:
+                raise R(
+                    "nn.conv3d_layer: kernel должен быть числом или "
+                    "[depth, height, width]"
+                )
+            _positive_int("conv3d_layer kernel_depth", kernel_d)
+            _positive_int("conv3d_layer kernel_height", kernel_h)
+            _positive_int("conv3d_layer kernel_width", kernel_w)
+            stride = args[3] if len(args) >= 4 else 1
+            padding = args[4] if len(args) >= 5 else 0
+            _positive_int("conv3d_layer stride", stride)
+            if (
+                not isinstance(padding, int) or isinstance(padding, bool)
+                or padding < 0
+            ):
+                raise R("nn.conv3d_layer: padding должен быть целым >= 0")
+            fan_in = in_channels * kernel_d * kernel_h * kernel_w
+            limit = _pymath.sqrt(6.0 / fan_in)
+            weights = [
+                [
+                    [
+                        [
+                            [(_pyrandom.random() * 2.0 - 1.0) * limit
+                             for _ in range(kernel_w)]
+                            for _ in range(kernel_h)
+                        ]
+                        for _ in range(kernel_d)
+                    ]
+                    for _ in range(in_channels)
+                ]
+                for _ in range(out_channels)
+            ]
+            layer = DictValue()
+            layer["kind"] = "conv3d"
+            layer["W"] = as_grad_tensor(weights, requires_grad=True)
+            layer["b"] = as_grad_tensor(
+                [0.0] * out_channels, requires_grad=True
+            )
+            layer["stride"] = stride
+            layer["padding"] = padding
             return layer
 
         def batch_norm_layer(args):
@@ -2555,6 +2621,10 @@ class ModuleRegistry:
                         layer["W"], layer["b"], layer["stride"], layer["padding"],
                         layer["groups"] if "groups" in layer else 1,
                     )
+                elif kind == "conv3d":
+                    output = output.conv3d(
+                        layer["W"], layer["b"], layer["stride"], layer["padding"]
+                    )
                 elif kind == "conv1d":
                     output = output.conv1d(
                         layer["W"], layer["b"], layer["stride"], layer["padding"],
@@ -4400,7 +4470,9 @@ class ModuleRegistry:
                     raise R("nn.save_layers: некорректный слой")
                 kind = layer["kind"]
                 plain = {"kind": kind}
-                if kind in ("linear", "conv1d", "conv2d", "graph_conv"):
+                if kind in (
+                    "linear", "conv1d", "conv2d", "conv3d", "graph_conv"
+                ):
                     plain["W"] = layer["W"].to_list()
                     plain["b"] = layer["b"].to_list()
                     if kind == "graph_conv":
@@ -4430,12 +4502,12 @@ class ModuleRegistry:
                         }
                         for stage in layer["layers"]
                     ]
-                if kind in ("conv1d", "conv2d"):
+                if kind in ("conv1d", "conv2d", "conv3d"):
                     plain["stride"] = layer["stride"]
                     plain["padding"] = layer["padding"]
                     if kind == "conv1d":
                         plain["dilation"] = layer["dilation"]
-                    else:
+                    elif kind == "conv2d":
                         plain["groups"] = (
                             layer["groups"] if "groups" in layer else 1
                         )
@@ -4516,7 +4588,7 @@ class ModuleRegistry:
                     ]
                     plain["dropout"] = layer["dropout"]
                 elif kind not in (
-                    "linear", "conv1d", "conv2d", "embedding",
+                    "linear", "conv1d", "conv2d", "conv3d", "embedding",
                     "graph_conv", "positional_encoding", "rnn", "lstm",
                     "gru", "flatten", "max_pool1d", "avg_pool1d",
                     "cross_attention",
@@ -4560,7 +4632,9 @@ class ModuleRegistry:
                 kind = plain["kind"]
                 layer = DictValue()
                 layer["kind"] = kind
-                if kind in ("linear", "conv1d", "conv2d", "graph_conv"):
+                if kind in (
+                    "linear", "conv1d", "conv2d", "conv3d", "graph_conv"
+                ):
                     if "W" not in plain or "b" not in plain:
                         raise R("nn.load_layers: в слое отсутствуют веса или bias")
                     layer["W"] = as_grad_tensor(plain["W"], requires_grad=True)
@@ -4714,7 +4788,7 @@ class ModuleRegistry:
                             stage["directions"].append(cell)
                         layer["layers"].append(stage)
                         expected_input = hidden_size * direction_count
-                if kind in ("conv1d", "conv2d"):
+                if kind in ("conv1d", "conv2d", "conv3d"):
                     stride = plain.get("stride", 1)
                     padding = plain.get("padding", 0)
                     if (
@@ -4734,7 +4808,7 @@ class ModuleRegistry:
                         dilation = plain.get("dilation", 1)
                         _positive_int("load_layers conv1d dilation", dilation)
                         layer["dilation"] = dilation
-                    else:
+                    elif kind == "conv2d":
                         groups = plain.get("groups", 1)
                         _positive_int("load_layers conv2d groups", groups)
                         weight_shape = layer["W"].shape()
@@ -4749,6 +4823,14 @@ class ModuleRegistry:
                                 "в conv2d"
                             )
                         layer["groups"] = groups
+                    else:
+                        weight_shape = layer["W"].shape()
+                        if (
+                            len(weight_shape) != 5
+                            or any(dimension <= 0 for dimension in weight_shape)
+                            or layer["b"].shape() != [weight_shape[0]]
+                        ):
+                            raise R("nn.load_layers: некорректный conv3d слой")
                 elif kind == "activation":
                     if plain.get("name") not in ("relu", "sigmoid", "tanh", "softmax"):
                         raise R("nn.load_layers: неизвестная активация")
@@ -5009,7 +5091,7 @@ class ModuleRegistry:
                     ]
                     layer["dropout"] = float(dropout)
                 elif kind not in (
-                    "linear", "conv1d", "conv2d", "graph_conv", "embedding",
+                    "linear", "conv1d", "conv2d", "conv3d", "graph_conv", "embedding",
                     "positional_encoding", "rnn", "lstm", "gru", "flatten"
                 ):
                     raise R(f"nn.load_layers: неизвестный тип слоя {kind!r}")
@@ -5044,11 +5126,11 @@ class ModuleRegistry:
             if not plain_layers:
                 raise R("nn.export_pytorch: модель должна содержать хотя бы один слой")
             if any(
-                layer.get("kind") in ("graph_conv", "conv1d")
+                layer.get("kind") in ("graph_conv", "conv1d", "conv3d")
                 for layer in plain_layers
             ):
                 raise R(
-                    "nn.export_pytorch: экспорт graph_conv/conv1d "
+                    "nn.export_pytorch: экспорт graph_conv/conv1d/conv3d "
                     "пока не поддерживается"
                 )
             sizes = [len(plain_layers[0]["W"][0])]
@@ -6389,6 +6471,7 @@ class ModuleRegistry:
             "zero_grad": Builtin("zero_grad", grad_zero),
             "sgd_update": Builtin("sgd_update", grad_sgd),
             "conv2d": Builtin("conv2d", grad_conv2d),
+            "conv3d": Builtin("conv3d", grad_conv3d),
             "conv1d": Builtin("conv1d", grad_conv1d),
             "max_pool1d": Builtin("max_pool1d", grad_max_pool1d),
             "avg_pool1d": Builtin("avg_pool1d", grad_avg_pool1d),
@@ -6407,6 +6490,7 @@ class ModuleRegistry:
                 "recurrent_forward", recurrent_forward
             ),
             "conv2d_layer": Builtin("conv2d_layer", conv2d_layer),
+            "conv3d_layer": Builtin("conv3d_layer", conv3d_layer),
             "conv1d_layer": Builtin("conv1d_layer", conv1d_layer),
             "max_pool1d_layer": Builtin("max_pool1d_layer", pool1d_layer),
             "avg_pool1d_layer": Builtin("avg_pool1d_layer", avg_pool1d_layer),

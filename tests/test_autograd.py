@@ -843,6 +843,174 @@ class AutogradTests(unittest.TestCase):
                 with self.assertRaises(RuntimeErrorUray):
                     source.conv2d(weights, groups=groups)
 
+    def test_conv3d_matches_python_native_and_numpy(self):
+        image = [
+            [
+                [
+                    [
+                        [(batch + channel + depth + row - col) / 9.0
+                         for col in range(4)]
+                        for row in range(3)
+                    ]
+                    for depth in range(3)
+                ]
+                for channel in range(2)
+            ]
+            for batch in range(2)
+        ]
+        weights = [
+            [
+                [
+                    [
+                        [(out + channel + depth - row + col) / 11.0
+                         for col in range(2)]
+                        for row in range(2)
+                    ]
+                    for depth in range(2)
+                ]
+                for channel in range(2)
+            ]
+            for out in range(2)
+        ]
+        bias_values = [0.2, -0.3]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for backend in backends:
+            with self.subTest(backend=backend):
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray:
+                    continue
+                source = GradTensor(image, requires_grad=True)
+                weight = GradTensor(weights, requires_grad=True)
+                bias = GradTensor(bias_values, requires_grad=True)
+                output = source.conv3d(weight, bias, stride=2, padding=1)
+                self.assertEqual(output.shape(), [2, 2, 2, 2, 3])
+                probe = [
+                    [
+                        [
+                            [
+                                [(batch + channel + depth + row - col) / 13.0
+                                 for col in range(3)]
+                                for row in range(2)
+                            ]
+                            for depth in range(2)
+                        ]
+                        for channel in range(2)
+                    ]
+                    for batch in range(2)
+                ]
+                output.mul(probe).sum_all().backward()
+                results.append((
+                    output.data, source.grad, weight.grad, bias.grad
+                ))
+        self.assertGreaterEqual(len(results), 2)
+        for candidate in results[1:]:
+            for reference_value, candidate_value in zip(results[0], candidate):
+                for left, right in zip(
+                    _flatten_nested(reference_value),
+                    _flatten_nested(candidate_value),
+                ):
+                    self.assertAlmostEqual(left, right, places=10)
+
+    def test_conv3d_gradients_match_finite_difference(self):
+        image = [[[
+            [[(depth + row - col) / 7.0 for col in range(3)]
+             for row in range(3)]
+            for depth in range(3)
+        ]]]
+        weights = [[[[[
+            (depth + row - col + 1) / 9.0
+            for col in range(2)
+        ] for row in range(2)] for depth in range(2)]]]
+
+        def weight_objective(value):
+            return GradTensor(image).conv3d(GradTensor(value)).mean().item()
+
+        def input_objective(value):
+            return GradTensor(value).conv3d(GradTensor(weights)).mean().item()
+
+        source = GradTensor(image, requires_grad=True)
+        weight = GradTensor(weights, requires_grad=True)
+        source.conv3d(weight).mean().backward()
+        self.assertAlmostEqual(
+            weight.grad[0][0][1][0][1],
+            _finite_difference(weight_objective, weights, [0, 0, 1, 0, 1]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            source.grad[0][0][1][1][2],
+            _finite_difference(input_objective, image, [0, 0, 1, 1, 2]),
+            places=6,
+        )
+
+    def test_conv3d_accepts_unbatched_input_and_rejects_bad_shapes(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source = GradTensor([[[[float(i + j + k) for k in range(3)]
+                               for j in range(3)] for i in range(3)]],
+                            requires_grad=True)
+        weights = GradTensor([[[[[1.0, 0.0], [0.0, -1.0]],
+                                [[0.5, 0.5], [0.5, 0.5]]]]],
+                             requires_grad=True)
+        output = source.conv3d(weights)
+        self.assertEqual(output.shape(), [1, 2, 2, 2])
+        output.mean().backward()
+        self.assertEqual(
+            [
+                len(source.grad),
+                len(source.grad[0]),
+                len(source.grad[0][0]),
+                len(source.grad[0][0][0]),
+            ],
+            source.shape(),
+        )
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv3d(weights, stride=0)
+        with self.assertRaises(RuntimeErrorUray):
+            source.conv3d([[[[[1.0]]], [[[1.0]]]]])
+
+    def test_conv3d_layer_forward_backward_and_checkpoint(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        self.nn.members["rand_seed"].fn([31])
+        layer = self.nn.members["conv3d_layer"].fn([1, 2, 2, 1, 0])
+        model = self.nn.members["sequential"].fn([[layer]])
+        source = GradTensor(
+            [[[
+                [[float(z + y + x) for x in range(3)]
+                 for y in range(3)]
+                for z in range(3)
+            ]]],
+            requires_grad=True,
+        )
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 2, 2, 2, 2])
+        functional = self.nn.members["conv3d"].fn([
+            source, layer["W"], layer["b"], 1, 0,
+        ])
+        self.assertEqual(functional.shape(), [1, 2, 2, 2, 2])
+        output.mean().backward()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "conv3d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        self.assertEqual(
+            self.nn.members["forward_layers"].fn(
+                [restored, GradTensor(source.data)]
+            ).data,
+            output.data,
+        )
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

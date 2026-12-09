@@ -247,6 +247,22 @@ def _flat_4d_array(data):
     return result
 
 
+def _flat_5d_array(data):
+    from tensor import NativeTensorBuffer
+
+    if isinstance(data, NativeTensorBuffer):
+        if len(data.shape) != 5:
+            raise RuntimeErrorUray("Ожидался пятимерный тензор")
+        return data.values
+    result = array.array("d")
+    for sample in data:
+        for channel in sample:
+            for plane in channel:
+                for row in plane:
+                    result.fromlist(row)
+    return result
+
+
 def _dataset_buffers(x_data, y_data, sample_count):
     """Return C pointers for either lazy MNIST bytes or generic numeric rows."""
     from mnist import MNISTView
@@ -621,6 +637,18 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_grouped_conv2d_backward.restype = ctypes.c_int
+        self.library.uray_conv3d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv3d_forward.restype = ctypes.c_int
+        self.library.uray_conv3d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_conv3d_backward.restype = ctypes.c_int
         self.library.uray_conv1d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _SIZE_T,
@@ -2625,6 +2653,135 @@ class NativeBackend:
             NativeTensorBuffer(grad_weights, weight_shape)
             if as_buffer
             else _nested_from_flat(grad_weights, weight_shape)
+        )
+        result = (input_gradient, weight_gradient)
+        if include_bias:
+            result += (
+                NativeTensorBuffer(grad_bias, [out_channels])
+                if as_buffer else list(grad_bias),
+            )
+        return result
+
+    def conv3d_forward(
+        self, x_data, weight_data, bias_data, stride, padding, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        x_shape = Tensor._shape_list(x_data)
+        weight_shape = Tensor._shape_list(weight_data)
+        if len(x_shape) != 5 or len(weight_shape) != 5:
+            raise RuntimeErrorUray(
+                "Нативная conv3d ожидает NCDHW-вход и OIDHW-веса"
+            )
+        batches, in_channels, depth, height, width = x_shape
+        out_channels, weight_channels, kernel_d, kernel_h, kernel_w = weight_shape
+        if (
+            in_channels != weight_channels
+            or stride <= 0 or padding < 0
+            or min(batches, in_channels, depth, height, width,
+                   out_channels, kernel_d, kernel_h, kernel_w) <= 0
+        ):
+            raise RuntimeErrorUray("conv3d: несовместимые формы или параметры")
+        out_d = (depth + 2 * padding - kernel_d) // stride + 1
+        out_h = (height + 2 * padding - kernel_h) // stride + 1
+        out_w = (width + 2 * padding - kernel_w) // stride + 1
+        if min(out_d, out_h, out_w) <= 0:
+            raise RuntimeErrorUray("conv3d: ядро больше входного объёма")
+
+        input_values = _flat_5d_array(x_data)
+        weight_values = _flat_5d_array(weight_data)
+        bias_values = (
+            self._flat_numeric_array(bias_data, "conv3d bias")
+            if bias_data is not None else None
+        )
+        output_values = array.array("d", [0.0]) * (
+            batches * out_channels * out_d * out_h * out_w
+        )
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        weight_pointer, weight_ref = _array_pointer(weight_values, ctypes.c_double)
+        bias_pointer, bias_ref = (
+            _array_pointer(bias_values, ctypes.c_double)
+            if bias_values is not None else (_VOID_P(), None)
+        )
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_conv3d_forward(
+            batches, in_channels, depth, height, width,
+            out_channels, kernel_d, kernel_h, kernel_w, stride, padding,
+            input_pointer, weight_pointer, bias_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативная conv3d завершилась с кодом ошибки {status}"
+            )
+        context = {
+            "shape": tuple(x_shape),
+            "weight_shape": tuple(weight_shape),
+            "stride": stride,
+            "padding": padding,
+            "input_values": input_values,
+            "weight_values": weight_values,
+        }
+        output_shape = [batches, out_channels, out_d, out_h, out_w]
+        output = (
+            NativeTensorBuffer(output_values, output_shape)
+            if as_buffer else _nested_from_flat(output_values, output_shape)
+        )
+        return output, context
+
+    def conv3d_backward(self, context, grad_output, include_bias, as_buffer=False):
+        from tensor import NativeTensorBuffer
+
+        batches, in_channels, depth, height, width = context["shape"]
+        out_channels, _, kernel_d, kernel_h, kernel_w = context["weight_shape"]
+        stride = context["stride"]
+        padding = context["padding"]
+        out_d = (depth + 2 * padding - kernel_d) // stride + 1
+        out_h = (height + 2 * padding - kernel_h) // stride + 1
+        out_w = (width + 2 * padding - kernel_w) // stride + 1
+        grad_input = array.array("d", [0.0]) * (
+            batches * in_channels * depth * height * width
+        )
+        grad_weights = array.array("d", [0.0]) * (
+            out_channels * in_channels * kernel_d * kernel_h * kernel_w
+        )
+        grad_bias = array.array("d", [0.0]) * out_channels
+        input_pointer, input_ref = _array_pointer(
+            context["input_values"], ctypes.c_double
+        )
+        weight_pointer, weight_ref = _array_pointer(
+            context["weight_values"], ctypes.c_double
+        )
+        grad_pointer, grad_ref = _array_pointer(
+            _flat_5d_array(grad_output), ctypes.c_double
+        )
+        input_grad_pointer, input_grad_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        weight_grad_pointer, weight_grad_ref = _array_pointer(
+            grad_weights, ctypes.c_double
+        )
+        bias_grad_pointer, bias_grad_ref = _array_pointer(
+            grad_bias, ctypes.c_double
+        )
+        status = self.library.uray_conv3d_backward(
+            batches, in_channels, depth, height, width,
+            out_channels, kernel_d, kernel_h, kernel_w, stride, padding,
+            input_pointer, weight_pointer, grad_pointer,
+            input_grad_pointer, weight_grad_pointer, bias_grad_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход conv3d завершился с кодом ошибки {status}"
+            )
+        input_shape = [batches, in_channels, depth, height, width]
+        weight_shape = [out_channels, in_channels, kernel_d, kernel_h, kernel_w]
+        input_gradient = (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer else _nested_from_flat(grad_input, input_shape)
+        )
+        weight_gradient = (
+            NativeTensorBuffer(grad_weights, weight_shape)
+            if as_buffer else _nested_from_flat(grad_weights, weight_shape)
         )
         result = (input_gradient, weight_gradient)
         if include_bias:

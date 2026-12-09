@@ -817,6 +817,17 @@ depthwise convolution (число выходных каналов должно �
 ./uray examples/grouped_conv2d.ur --backend=native
 ```
 
+Для объёмов NCDHW доступны `nn.conv3d` и последовательный слой
+`nn.conv3d_layer(in_channels, out_channels, kernel, stride, padding)`.
+`kernel` принимает одно число или `[depth, height, width]`; stride и padding
+пока скалярные и одинаковы по трём осям. Forward/backward работают на Python и
+встроенном C backend без NumPy. Groups, dilation и tuple-значения stride/padding
+пока не поддерживаются. Запускаемый пример:
+
+```
+./uray examples/conv3d_volume.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

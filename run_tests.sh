@@ -118,6 +118,13 @@ grouped_conv2d_output="$(
 check_cli "cli_grouped_conv2d" "$grouped_conv2d_output" \
     "Grouped Conv2D: <Tensor shape=[1, 4, 3, 3]>"
 
+conv3d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/conv3d_volume.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_conv3d" "$conv3d_output" \
+    "Conv3D output: <Tensor shape=[1, 2, 2, 2, 2]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

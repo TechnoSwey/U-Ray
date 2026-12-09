@@ -4893,6 +4893,218 @@ int uray_grouped_conv2d_backward(
     return 0;
 }
 
+static int conv3d_dimensions(
+    size_t batches, size_t in_channels,
+    size_t depth, size_t height, size_t width,
+    size_t out_channels, size_t kernel_d, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding,
+    size_t *out_d, size_t *out_h, size_t *out_w,
+    size_t *input_count, size_t *weight_count, size_t *output_count
+) {
+    if (batches == 0 || in_channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || out_channels == 0 || kernel_d == 0 || kernel_h == 0 ||
+        kernel_w == 0 || stride == 0 ||
+        padding > (SIZE_MAX - depth) / 2 ||
+        padding > (SIZE_MAX - height) / 2 ||
+        padding > (SIZE_MAX - width) / 2) {
+        return 0;
+    }
+    const size_t padded_d = depth + 2 * padding;
+    const size_t padded_h = height + 2 * padding;
+    const size_t padded_w = width + 2 * padding;
+    if (kernel_d > padded_d || kernel_h > padded_h || kernel_w > padded_w) {
+        return 0;
+    }
+    *out_d = (padded_d - kernel_d) / stride + 1;
+    *out_h = (padded_h - kernel_h) / stride + 1;
+    *out_w = (padded_w - kernel_w) / stride + 1;
+    size_t weight_elements;
+    return checked_product(batches, in_channels, input_count) &&
+        checked_product(*input_count, depth, input_count) &&
+        checked_product(*input_count, height, input_count) &&
+        checked_product(*input_count, width, input_count) &&
+        checked_product(out_channels, in_channels, &weight_elements) &&
+        checked_product(weight_elements, kernel_d, &weight_elements) &&
+        checked_product(weight_elements, kernel_h, &weight_elements) &&
+        checked_product(weight_elements, kernel_w, weight_count) &&
+        checked_product(batches, out_channels, output_count) &&
+        checked_product(*output_count, *out_d, output_count) &&
+        checked_product(*output_count, *out_h, output_count) &&
+        checked_product(*output_count, *out_w, output_count) &&
+        *input_count <= SIZE_MAX / sizeof(double) &&
+        *weight_count <= SIZE_MAX / sizeof(double) &&
+        *output_count <= SIZE_MAX / sizeof(double);
+}
+
+int uray_conv3d_forward(
+    size_t batches, size_t in_channels,
+    size_t depth, size_t height, size_t width,
+    size_t out_channels, size_t kernel_d, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding,
+    const double *input, const double *weights, const double *bias,
+    double *output
+) {
+    size_t out_d, out_h, out_w, input_count, weight_count, output_count;
+    if (!conv3d_dimensions(
+            batches, in_channels, depth, height, width, out_channels,
+            kernel_d, kernel_h, kernel_w, stride, padding,
+            &out_d, &out_h, &out_w,
+            &input_count, &weight_count, &output_count) ||
+        input == NULL || weights == NULL || output == NULL) {
+        return 1;
+    }
+    (void)input_count;
+    (void)weight_count;
+    (void)output_count;
+
+    const size_t output_volume = out_d * out_h * out_w;
+    const size_t input_plane = height * width;
+    const size_t input_volume = depth * input_plane;
+    const size_t kernel_plane = kernel_h * kernel_w;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out_channel = 0; out_channel < out_channels; ++out_channel) {
+            const size_t weight_base =
+                out_channel * in_channels * kernel_d * kernel_plane;
+            const double bias_value = bias != NULL ? bias[out_channel] : 0.0;
+            for (size_t out_z = 0; out_z < out_d; ++out_z) {
+                for (size_t out_y = 0; out_y < out_h; ++out_y) {
+                    for (size_t out_x = 0; out_x < out_w; ++out_x) {
+                        double value = bias_value;
+                        for (size_t in_channel = 0;
+                             in_channel < in_channels; ++in_channel) {
+                            const size_t input_base =
+                                (batch * in_channels + in_channel) *
+                                input_volume;
+                            const size_t channel_weight_base =
+                                weight_base + in_channel * kernel_d *
+                                    kernel_plane;
+                            for (size_t kz = 0; kz < kernel_d; ++kz) {
+                                const size_t padded_z = out_z * stride + kz;
+                                if (padded_z < padding ||
+                                    padded_z - padding >= depth) continue;
+                                for (size_t ky = 0; ky < kernel_h; ++ky) {
+                                    const size_t padded_y = out_y * stride + ky;
+                                    if (padded_y < padding ||
+                                        padded_y - padding >= height) continue;
+                                    for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                        const size_t padded_x =
+                                            out_x * stride + kx;
+                                        if (padded_x < padding ||
+                                            padded_x - padding >= width) continue;
+                                        const size_t input_index =
+                                            input_base +
+                                            (padded_z - padding) * input_plane +
+                                            (padded_y - padding) * width +
+                                            (padded_x - padding);
+                                        const size_t weight_index =
+                                            channel_weight_base +
+                                            kz * kernel_plane +
+                                            ky * kernel_w + kx;
+                                        value +=
+                                            input[input_index] *
+                                            weights[weight_index];
+                                    }
+                                }
+                            }
+                        }
+                        const size_t output_index =
+                            (batch * out_channels + out_channel) *
+                                output_volume +
+                            out_z * out_h * out_w + out_y * out_w + out_x;
+                        output[output_index] = value;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int uray_conv3d_backward(
+    size_t batches, size_t in_channels,
+    size_t depth, size_t height, size_t width,
+    size_t out_channels, size_t kernel_d, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding,
+    const double *input, const double *weights, const double *grad_output,
+    double *grad_input, double *grad_weights, double *grad_bias
+) {
+    size_t out_d, out_h, out_w, input_count, weight_count, output_count;
+    if (!conv3d_dimensions(
+            batches, in_channels, depth, height, width, out_channels,
+            kernel_d, kernel_h, kernel_w, stride, padding,
+            &out_d, &out_h, &out_w,
+            &input_count, &weight_count, &output_count) ||
+        input == NULL || weights == NULL || grad_output == NULL ||
+        grad_input == NULL || grad_weights == NULL || grad_bias == NULL) {
+        return 1;
+    }
+    memset(grad_input, 0, input_count * sizeof(double));
+    memset(grad_weights, 0, weight_count * sizeof(double));
+    memset(grad_bias, 0, out_channels * sizeof(double));
+
+    const size_t output_volume = out_d * out_h * out_w;
+    const size_t input_plane = height * width;
+    const size_t input_volume = depth * input_plane;
+    const size_t kernel_plane = kernel_h * kernel_w;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out_channel = 0; out_channel < out_channels; ++out_channel) {
+            const size_t weight_base =
+                out_channel * in_channels * kernel_d * kernel_plane;
+            for (size_t out_z = 0; out_z < out_d; ++out_z) {
+                for (size_t out_y = 0; out_y < out_h; ++out_y) {
+                    for (size_t out_x = 0; out_x < out_w; ++out_x) {
+                        const size_t output_index =
+                            (batch * out_channels + out_channel) *
+                                output_volume +
+                            out_z * out_h * out_w + out_y * out_w + out_x;
+                        const double grad = grad_output[output_index];
+                        grad_bias[out_channel] += grad;
+                        for (size_t in_channel = 0;
+                             in_channel < in_channels; ++in_channel) {
+                            const size_t input_base =
+                                (batch * in_channels + in_channel) *
+                                input_volume;
+                            const size_t channel_weight_base =
+                                weight_base + in_channel * kernel_d *
+                                    kernel_plane;
+                            for (size_t kz = 0; kz < kernel_d; ++kz) {
+                                const size_t padded_z = out_z * stride + kz;
+                                if (padded_z < padding ||
+                                    padded_z - padding >= depth) continue;
+                                for (size_t ky = 0; ky < kernel_h; ++ky) {
+                                    const size_t padded_y = out_y * stride + ky;
+                                    if (padded_y < padding ||
+                                        padded_y - padding >= height) continue;
+                                    for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                        const size_t padded_x =
+                                            out_x * stride + kx;
+                                        if (padded_x < padding ||
+                                            padded_x - padding >= width) continue;
+                                        const size_t input_index =
+                                            input_base +
+                                            (padded_z - padding) * input_plane +
+                                            (padded_y - padding) * width +
+                                            (padded_x - padding);
+                                        const size_t weight_index =
+                                            channel_weight_base +
+                                            kz * kernel_plane +
+                                            ky * kernel_w + kx;
+                                        grad_weights[weight_index] +=
+                                            input[input_index] * grad;
+                                        grad_input[input_index] +=
+                                            weights[weight_index] * grad;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int conv1d_dimensions(
     size_t batches, size_t in_channels, size_t length,
     size_t out_channels, size_t kernel_size, size_t stride, size_t padding,
