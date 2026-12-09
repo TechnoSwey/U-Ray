@@ -441,6 +441,15 @@ class ModuleRegistry:
                 args[1], stride
             )
 
+        def grad_upsample_nearest2d(args):
+            if len(args) != 2:
+                raise R(
+                    "nn.upsample_nearest2d ожидает input и scale_factor"
+                )
+            return _grad_operand(
+                "upsample_nearest2d", args[0]
+            ).upsample_nearest2d(args[1])
+
         def grad_max_pool3d(args):
             if len(args) not in (2, 3):
                 raise R("nn.max_pool3d ожидает input, kernel_size и stride?")
@@ -2264,6 +2273,29 @@ class ModuleRegistry:
             layer["stride"] = stride
             return layer
 
+        def upsample_nearest2d_layer(args):
+            if len(args) != 1:
+                raise R(
+                    "nn.upsample_nearest2d_layer ожидает scale_factor"
+                )
+            scale = args[0]
+            if isinstance(scale, int) and not isinstance(scale, bool):
+                scale_h = scale_w = scale
+            elif isinstance(scale, list) and len(scale) == 2:
+                scale_h, scale_w = scale
+            else:
+                raise R(
+                    "nn.upsample_nearest2d_layer: scale_factor должен быть "
+                    "целым числом или парой [scale_h, scale_w]"
+                )
+            _positive_int("upsample_nearest2d_layer scale_h", scale_h)
+            _positive_int("upsample_nearest2d_layer scale_w", scale_w)
+            layer = DictValue()
+            layer["kind"] = "upsample_nearest2d"
+            layer["scale_h"] = scale_h
+            layer["scale_w"] = scale_w
+            return layer
+
         def pool3d_layer(args, kind):
             if len(args) not in (1, 2):
                 raise R(f"nn.{kind}_layer ожидает kernel_size и stride?")
@@ -2920,6 +2952,10 @@ class ModuleRegistry:
                     output = output.max_pool2d(layer["kernel"], layer["stride"])
                 elif kind == "avg_pool2d":
                     output = output.avg_pool2d(layer["kernel"], layer["stride"])
+                elif kind == "upsample_nearest2d":
+                    output = output.upsample_nearest2d(
+                        [layer["scale_h"], layer["scale_w"]]
+                    )
                 elif kind == "max_pool3d":
                     output = output.max_pool3d(layer["kernel"], layer["stride"])
                 elif kind == "avg_pool3d":
@@ -4824,6 +4860,9 @@ class ModuleRegistry:
                 elif kind == "avg_pool1d":
                     plain["kernel"] = layer["kernel"]
                     plain["stride"] = layer["stride"]
+                elif kind == "upsample_nearest2d":
+                    plain["scale_h"] = layer["scale_h"]
+                    plain["scale_w"] = layer["scale_w"]
                 elif kind == "batch_norm":
                     plain["gamma"] = layer["gamma"].to_list()
                     plain["beta"] = layer["beta"].to_list()
@@ -4892,7 +4931,7 @@ class ModuleRegistry:
                     "conv_transpose3d", "embedding",
                     "graph_conv", "positional_encoding", "rnn", "lstm",
                     "gru", "flatten", "max_pool1d", "avg_pool1d",
-                    "max_pool3d", "avg_pool3d",
+                    "max_pool3d", "avg_pool3d", "upsample_nearest2d",
                     "cross_attention",
                 ):
                     raise R(f"nn.save_layers: неизвестный тип слоя {kind!r}")
@@ -5182,6 +5221,13 @@ class ModuleRegistry:
                     _positive_int("load_layers avg_pool2d stride", stride)
                     layer["kernel"] = kernel
                     layer["stride"] = stride
+                elif kind == "upsample_nearest2d":
+                    scale_h = plain.get("scale_h")
+                    scale_w = plain.get("scale_w")
+                    _positive_int("load_layers upsample scale_h", scale_h)
+                    _positive_int("load_layers upsample scale_w", scale_w)
+                    layer["scale_h"] = scale_h
+                    layer["scale_w"] = scale_w
                 elif kind == "max_pool3d":
                     kernel = plain.get("kernel")
                     stride = plain.get("stride")
@@ -5446,7 +5492,7 @@ class ModuleRegistry:
                     "conv_transpose1d", "conv_transpose2d",
                     "conv_transpose3d", "graph_conv", "embedding",
                     "positional_encoding", "rnn", "lstm", "gru", "flatten",
-                    "max_pool3d", "avg_pool3d",
+                    "max_pool3d", "avg_pool3d", "upsample_nearest2d",
                 ):
                     raise R(f"nn.load_layers: неизвестный тип слоя {kind!r}")
                 return layer
@@ -5483,13 +5529,14 @@ class ModuleRegistry:
                 layer.get("kind") in (
                     "graph_conv", "conv1d", "conv3d",
                     "conv_transpose1d", "conv_transpose2d",
-                    "conv_transpose3d"
+                    "conv_transpose3d", "upsample_nearest2d",
                 )
                 for layer in plain_layers
             ):
                 raise R(
                     "nn.export_pytorch: экспорт graph_conv/conv1d/conv3d/"
-                    "conv_transpose1d/conv_transpose2d/conv_transpose3d "
+                    "conv_transpose1d/conv_transpose2d/conv_transpose3d/"
+                    "upsample_nearest2d "
                     "пока не поддерживается"
                 )
             sizes = [len(plain_layers[0]["W"][0])]
@@ -6845,6 +6892,9 @@ class ModuleRegistry:
             "avg_pool1d": Builtin("avg_pool1d", grad_avg_pool1d),
             "avg_pool2d": Builtin("avg_pool2d", grad_avg_pool2d),
             "max_pool2d": Builtin("max_pool2d", grad_max_pool2d),
+            "upsample_nearest2d": Builtin(
+                "upsample_nearest2d", grad_upsample_nearest2d
+            ),
             "avg_pool3d": Builtin("avg_pool3d", grad_avg_pool3d),
             "max_pool3d": Builtin("max_pool3d", grad_max_pool3d),
             "linear_layer": Builtin("linear_layer", linear_layer),
@@ -6874,6 +6924,9 @@ class ModuleRegistry:
             "max_pool1d_layer": Builtin("max_pool1d_layer", pool1d_layer),
             "avg_pool1d_layer": Builtin("avg_pool1d_layer", avg_pool1d_layer),
             "avg_pool2d_layer": Builtin("avg_pool2d_layer", avg_pool2d_layer),
+            "upsample_nearest2d_layer": Builtin(
+                "upsample_nearest2d_layer", upsample_nearest2d_layer
+            ),
             "avg_pool3d_layer": Builtin("avg_pool3d_layer", avg_pool3d_layer),
             "max_pool3d_layer": Builtin("max_pool3d_layer", max_pool3d_layer),
             "batch_norm_layer": Builtin("batch_norm_layer", batch_norm_layer),

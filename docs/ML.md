@@ -874,6 +874,18 @@ stride`; groups и dilation пока не реализованы.
 ./uray examples/conv_transpose3d.ur --backend=native
 ```
 
+Для U-Net-подобных decoder-блоков доступен `nn.upsample_nearest2d(input,
+scale_factor)` и `nn.upsample_nearest2d_layer(scale_factor)`. Вход принимает
+CHW/NCHW; scale factor — положительное целое число или пара целых `[scale_h,
+scale_w]`. Forward копирует значения ближайшего соседа, backward суммирует
+градиенты повторённых ячеек. Native C реализация не добавляет стороннюю
+зависимость. Bilinear, antialias, дробные коэффициенты и 1D/3D resize пока не
+поддерживаются.
+
+```
+./uray examples/upsample_nearest2d.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

@@ -732,6 +732,16 @@ class NativeBackend:
             _VOID_P, _VOID_P,
         ]
         self.library.uray_avg_pool2d_backward.restype = ctypes.c_int
+        self.library.uray_upsample_nearest2d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_upsample_nearest2d_forward.restype = ctypes.c_int
+        self.library.uray_upsample_nearest2d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_upsample_nearest2d_backward.restype = ctypes.c_int
         self.library.uray_max_pool3d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _VOID_P, _VOID_P, _SIZE_T_P,
@@ -3328,6 +3338,93 @@ class NativeBackend:
                 if as_buffer else list(grad_bias),
             )
         return result
+
+    def upsample_nearest2d_forward(
+        self, x_data, scale_h, scale_w, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 4:
+            raise RuntimeErrorUray(
+                "Нативный upsample_nearest2d ожидает вход NCHW"
+            )
+        batches, channels, height, width = shape
+        if (
+            min(shape) <= 0
+            or not isinstance(scale_h, int) or isinstance(scale_h, bool)
+            or scale_h <= 0
+            or not isinstance(scale_w, int) or isinstance(scale_w, bool)
+            or scale_w <= 0
+        ):
+            raise RuntimeErrorUray(
+                "upsample_nearest2d: размеры и масштабы должны быть "
+                "положительными целыми"
+            )
+        output_shape = [
+            batches, channels, height * scale_h, width * scale_w
+        ]
+        input_values = _flat_4d_array(x_data)
+        output_values = array.array("d", [0.0]) * math.prod(output_shape)
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_upsample_nearest2d_forward(
+            batches, channels, height, width, scale_h, scale_w,
+            input_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Нативный upsample_nearest2d завершился с кодом ошибки "
+                f"{status}"
+            )
+        context = {
+            "shape": tuple(shape),
+            "scale_h": scale_h,
+            "scale_w": scale_w,
+        }
+        output = (
+            NativeTensorBuffer(output_values, output_shape)
+            if as_buffer else _nested_from_flat(output_values, output_shape)
+        )
+        return output, context
+
+    def upsample_nearest2d_backward(
+        self, context, grad_output, as_buffer=False
+    ):
+        from tensor import NativeTensorBuffer, Tensor
+
+        batches, channels, height, width = context["shape"]
+        scale_h = context["scale_h"]
+        scale_w = context["scale_w"]
+        expected_shape = [
+            batches, channels, height * scale_h, width * scale_w
+        ]
+        if Tensor._shape_list(grad_output) != expected_shape:
+            raise RuntimeErrorUray(
+                "upsample_nearest2d: неверная форма градиента"
+            )
+        grad_values = _flat_4d_array(grad_output)
+        grad_input = array.array("d", [0.0]) * (
+            batches * channels * height * width
+        )
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        input_grad_pointer, input_grad_ref = _array_pointer(
+            grad_input, ctypes.c_double
+        )
+        status = self.library.uray_upsample_nearest2d_backward(
+            batches, channels, height, width, scale_h, scale_w,
+            grad_pointer, input_grad_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                "Обратный проход upsample_nearest2d завершился с кодом ошибки "
+                f"{status}"
+            )
+        input_shape = [batches, channels, height, width]
+        return (
+            NativeTensorBuffer(grad_input, input_shape)
+            if as_buffer else _nested_from_flat(grad_input, input_shape)
+        )
 
     def max_pool2d_forward(self, x_data, kernel, stride):
         from tensor import Tensor

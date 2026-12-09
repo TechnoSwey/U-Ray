@@ -1527,6 +1527,92 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             source.conv_transpose3d(layer["W"], stride=2, output_padding=2)
 
+    def test_upsample_nearest2d_matches_python_native_and_numpy(self):
+        image = [[[[1.0, 2.0], [3.0, 4.0]]]]
+        probe = [
+            [
+                [[(row * 6 + col + 1) / 7.0 for col in range(6)]
+                 for row in range(4)]
+            ]
+        ]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for backend in backends:
+            with self.subTest(backend=backend):
+                try:
+                    set_backend(backend)
+                except RuntimeErrorUray:
+                    continue
+                source = GradTensor(image, requires_grad=True)
+                output = source.upsample_nearest2d([2, 3])
+                self.assertEqual(output.shape(), [1, 1, 4, 6])
+                self.assertEqual(output.data[0][0][0], [1.0, 1.0, 1.0, 2.0, 2.0, 2.0])
+                output.mul(probe).sum_all().backward()
+                results.append((output.data, source.grad))
+        self.assertGreaterEqual(len(results), 2)
+        for candidate in results[1:]:
+            for reference_value, candidate_value in zip(results[0], candidate):
+                for left, right in zip(
+                    _flatten_nested(reference_value),
+                    _flatten_nested(candidate_value),
+                ):
+                    self.assertAlmostEqual(left, right, places=10)
+
+    def test_upsample_nearest2d_gradient_matches_finite_difference(self):
+        set_backend("python")
+        image = [[[[0.2, -0.4], [0.7, 0.1]]]]
+        probe = [
+            [
+                [[(row * 6 + col + 1) / 11.0 for col in range(6)]
+                 for row in range(4)]
+            ]
+        ]
+
+        def objective(value):
+            return GradTensor(value).upsample_nearest2d([2, 3]).mul(
+                probe
+            ).sum_all().item()
+
+        source = GradTensor(image, requires_grad=True)
+        source.upsample_nearest2d([2, 3]).mul(probe).sum_all().backward()
+        self.assertAlmostEqual(
+            source.grad[0][0][1][0],
+            _finite_difference(objective, image, [0, 0, 1, 0]),
+            places=6,
+        )
+
+    def test_upsample_nearest2d_layer_functional_and_checkpoint(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[[1.0, 2.0], [3.0, 4.0]]]
+        source = GradTensor(source_data, requires_grad=True)
+        layer = self.nn.members["upsample_nearest2d_layer"].fn([[2, 3]])
+        model = self.nn.members["sequential"].fn([[layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 4, 6])
+        functional = self.nn.members["upsample_nearest2d"].fn([
+            source, [2, 3],
+        ])
+        self.assertEqual(functional.data, output.data)
+        output.sum_all().backward()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "upsample_nearest2d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.upsample_nearest2d(0)
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

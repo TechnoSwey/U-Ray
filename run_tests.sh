@@ -153,6 +153,13 @@ conv_transpose3d_output="$(
 check_cli "cli_conv_transpose3d" "$conv_transpose3d_output" \
     "ConvTranspose3D output: <Tensor shape=[1, 2, 5, 2, 2]>"
 
+upsample_nearest2d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/upsample_nearest2d.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_upsample_nearest2d" "$upsample_nearest2d_output" \
+    "Nearest upsample output: <Tensor shape=[1, 4, 6]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"
