@@ -97,8 +97,6 @@ def set_backend(name):
     _native = None
     _backend = "numpy"
     return _backend
-
-
 class NativeTensorBuffer:
     """Contiguous native values with an explicit row-major shape."""
 
@@ -179,7 +177,6 @@ class NativeTensorBuffer:
             ]
 
         return build(0, 0)
-
 
 class Tensor:
     """Тензор без зависимостей. Внутри — вложенные списки float.
