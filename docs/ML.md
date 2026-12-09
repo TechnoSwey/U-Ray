@@ -807,6 +807,16 @@ backend. Сравнивай GPU и CPU после прогрева и на до�
 python3 benchmarks/benchmark_conv2d.py
 ```
 
+`nn.conv2d_layer(in_channels, out_channels, kernel, stride, padding, groups)`
+поддерживает grouped convolution; при `groups == in_channels` получается
+depthwise convolution (число выходных каналов должно делиться на `groups`).
+Вес слоя имеет форму `[out_channels, in_channels/groups, kernel_h, kernel_w]`.
+Пример запуска без NumPy:
+
+```
+./uray examples/grouped_conv2d.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

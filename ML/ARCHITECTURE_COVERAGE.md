@@ -25,7 +25,7 @@
 | 1 | Классические сети | Основа есть | RBF, SOM и алгоритмы кластеризации |
 | 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
-| 4 | Свёрточные сети | Частично | AvgPool3D, Conv3D, depthwise/grouped и transposed conv |
+| 4 | Свёрточные сети | Частично | AvgPool3D, Conv3D и transposed conv |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
 | 6 | Вариационные автоэнкодеры | Частично | Сэмплирование, reparameterization и KL-divergence |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
@@ -61,7 +61,7 @@
 | 37 | Агентные системы | Частично | State/memory APIs, rollout loops и multi-agent objectives |
 
 **Уже доступные основы:** дифференцируемые dense-слои, dilated/compositional Conv1D,
-Conv2D, AvgPool1D/2D, MaxPool1D/2D,
+Conv2D с группами и depthwise-вариантом, AvgPool1D/2D, MaxPool1D/2D,
 BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
 Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное sinusoidal
 positional encoding, differentiable `nn.index_select`/`nn.index_add` для
@@ -72,8 +72,8 @@ gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embedd
 
 1. **Последовательности и текст:** packed/variable-length recurrent sequences,
    recurrent dropout, cross-attention, causal loss и sampling.
-2. **Полноценные свёртки:** Conv1D/3D, grouped/depthwise/transposed convolution,
-   upsampling и соответствующие градиенты.
+2. **Полноценные свёртки:** Conv1D/3D, transposed convolution, upsampling и
+   соответствующие градиенты.
 3. **Графы и разреженность:** gather/scatter-add, segment reductions, sparse
    матричные операции и message passing.
 4. **Генеративные модели:** распределения, reparameterization, KL/log-prob,

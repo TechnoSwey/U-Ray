@@ -4711,6 +4711,188 @@ int uray_conv2d_backward(
     return 0;
 }
 
+static int grouped_conv2d_dimensions(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t groups,
+    size_t *out_h, size_t *out_w, size_t *in_per_group,
+    size_t *out_per_group
+) {
+    if (batches == 0 || in_channels == 0 || height == 0 || width == 0 ||
+        out_channels == 0 || kernel_h == 0 || kernel_w == 0 || stride == 0 ||
+        groups == 0 || in_channels % groups != 0 ||
+        out_channels % groups != 0 ||
+        padding > (SIZE_MAX - height) / 2 ||
+        padding > (SIZE_MAX - width) / 2) {
+        return 0;
+    }
+    size_t padded_h = height + 2 * padding;
+    size_t padded_w = width + 2 * padding;
+    if (kernel_h > padded_h || kernel_w > padded_w) return 0;
+    *out_h = (padded_h - kernel_h) / stride + 1;
+    *out_w = (padded_w - kernel_w) / stride + 1;
+    *in_per_group = in_channels / groups;
+    *out_per_group = out_channels / groups;
+
+    size_t input_count, weight_count, output_count, partial;
+    return checked_product(batches, in_channels, &input_count) &&
+        checked_product(input_count, height, &input_count) &&
+        checked_product(input_count, width, &input_count) &&
+        checked_product(out_channels, *in_per_group, &weight_count) &&
+        checked_product(weight_count, kernel_h, &weight_count) &&
+        checked_product(weight_count, kernel_w, &weight_count) &&
+        checked_product(batches, out_channels, &output_count) &&
+        checked_product(output_count, *out_h, &output_count) &&
+        checked_product(output_count, *out_w, &output_count) &&
+        checked_product(*out_h, *out_w, &partial) &&
+        input_count <= SIZE_MAX / sizeof(double) &&
+        weight_count <= SIZE_MAX / sizeof(double) &&
+        output_count <= SIZE_MAX / sizeof(double);
+}
+
+int uray_grouped_conv2d_forward(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t groups,
+    const double *input, const double *weights, const double *bias,
+    double *output
+) {
+    size_t out_h, out_w, in_per_group, out_per_group;
+    if (!grouped_conv2d_dimensions(
+            batches, in_channels, height, width, out_channels,
+            kernel_h, kernel_w, stride, padding, groups,
+            &out_h, &out_w, &in_per_group, &out_per_group) ||
+        input == NULL || weights == NULL || output == NULL) {
+        return 1;
+    }
+
+    const size_t spatial = out_h * out_w;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out_channel = 0; out_channel < out_channels; ++out_channel) {
+            const size_t group = out_channel / out_per_group;
+            const size_t input_channel_start = group * in_per_group;
+            const size_t weight_base =
+                out_channel * in_per_group * kernel_h * kernel_w;
+            const double bias_value = bias != NULL ? bias[out_channel] : 0.0;
+            for (size_t out_y = 0; out_y < out_h; ++out_y) {
+                for (size_t out_x = 0; out_x < out_w; ++out_x) {
+                    double value = bias_value;
+                    for (size_t local_channel = 0;
+                         local_channel < in_per_group; ++local_channel) {
+                        const size_t input_channel =
+                            input_channel_start + local_channel;
+                        for (size_t ky = 0; ky < kernel_h; ++ky) {
+                            const size_t padded_y = out_y * stride + ky;
+                            if (padded_y < padding ||
+                                padded_y - padding >= height) {
+                                continue;
+                            }
+                            for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                const size_t padded_x = out_x * stride + kx;
+                                if (padded_x < padding ||
+                                    padded_x - padding >= width) {
+                                    continue;
+                                }
+                                const size_t input_index =
+                                    ((batch * in_channels + input_channel) *
+                                         height +
+                                     (padded_y - padding)) * width +
+                                    (padded_x - padding);
+                                const size_t weight_index =
+                                    weight_base +
+                                    ((local_channel * kernel_h + ky) *
+                                         kernel_w +
+                                     kx);
+                                value += input[input_index] * weights[weight_index];
+                            }
+                        }
+                    }
+                    output[(batch * out_channels + out_channel) * spatial +
+                           out_y * out_w + out_x] = value;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int uray_grouped_conv2d_backward(
+    size_t batches, size_t in_channels, size_t height, size_t width,
+    size_t out_channels, size_t kernel_h, size_t kernel_w,
+    size_t stride, size_t padding, size_t groups,
+    const double *input, const double *weights, const double *grad_output,
+    double *grad_input, double *grad_weights, double *grad_bias
+) {
+    size_t out_h, out_w, in_per_group, out_per_group;
+    if (!grouped_conv2d_dimensions(
+            batches, in_channels, height, width, out_channels,
+            kernel_h, kernel_w, stride, padding, groups,
+            &out_h, &out_w, &in_per_group, &out_per_group) ||
+        input == NULL || weights == NULL || grad_output == NULL ||
+        grad_input == NULL || grad_weights == NULL || grad_bias == NULL) {
+        return 1;
+    }
+
+    size_t input_count = batches * in_channels * height * width;
+    size_t weight_count = out_channels * in_per_group * kernel_h * kernel_w;
+    memset(grad_input, 0, input_count * sizeof(double));
+    memset(grad_weights, 0, weight_count * sizeof(double));
+    memset(grad_bias, 0, out_channels * sizeof(double));
+
+    const size_t spatial = out_h * out_w;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t out_channel = 0; out_channel < out_channels; ++out_channel) {
+            const size_t group = out_channel / out_per_group;
+            const size_t input_channel_start = group * in_per_group;
+            const size_t weight_base =
+                out_channel * in_per_group * kernel_h * kernel_w;
+            for (size_t out_y = 0; out_y < out_h; ++out_y) {
+                for (size_t out_x = 0; out_x < out_w; ++out_x) {
+                    const size_t output_index =
+                        (batch * out_channels + out_channel) * spatial +
+                        out_y * out_w + out_x;
+                    const double grad = grad_output[output_index];
+                    grad_bias[out_channel] += grad;
+                    for (size_t local_channel = 0;
+                         local_channel < in_per_group; ++local_channel) {
+                        const size_t input_channel =
+                            input_channel_start + local_channel;
+                        for (size_t ky = 0; ky < kernel_h; ++ky) {
+                            const size_t padded_y = out_y * stride + ky;
+                            if (padded_y < padding ||
+                                padded_y - padding >= height) {
+                                continue;
+                            }
+                            for (size_t kx = 0; kx < kernel_w; ++kx) {
+                                const size_t padded_x = out_x * stride + kx;
+                                if (padded_x < padding ||
+                                    padded_x - padding >= width) {
+                                    continue;
+                                }
+                                const size_t input_index =
+                                    ((batch * in_channels + input_channel) *
+                                         height +
+                                     (padded_y - padding)) * width +
+                                    (padded_x - padding);
+                                const size_t weight_index =
+                                    weight_base +
+                                    ((local_channel * kernel_h + ky) *
+                                         kernel_w +
+                                     kx);
+                                grad_weights[weight_index] +=
+                                    input[input_index] * grad;
+                                grad_input[input_index] +=
+                                    weights[weight_index] * grad;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int conv1d_dimensions(
     size_t batches, size_t in_channels, size_t length,
     size_t out_channels, size_t kernel_size, size_t stride, size_t padding,

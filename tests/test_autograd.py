@@ -710,6 +710,139 @@ class AutogradTests(unittest.TestCase):
         )
         self.assertEqual(x.grad[0][0][0][0], weights[0][0][0][0] / 4.0)
 
+    def test_grouped_and_depthwise_conv2d_match_python_native(self):
+        cases = (
+            (2, 4, 6, 2, 5, 6, 2, 3, 2, 1),
+            (3, 3, 6, 1, 4, 5, 3, 3, 1, 1),
+        )
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        results = []
+        for groups, in_channels, out_channels, weight_channels, height, width, kh, kw, stride, padding in cases:
+            image = [
+                [
+                    [
+                        [
+                            (batch + channel * 2 + row - col) / 7.0
+                            for col in range(width)
+                        ]
+                        for row in range(height)
+                    ]
+                    for channel in range(in_channels)
+                ]
+                for batch in range(2)
+            ]
+            weights = [
+                [
+                    [
+                        [
+                            (out_channel + channel + row - 2 * col) / 11.0
+                            for col in range(kw)
+                        ]
+                        for row in range(kh)
+                    ]
+                    for channel in range(weight_channels)
+                ]
+                for out_channel in range(out_channels)
+            ]
+            bias_values = [0.1 * (channel - 2) for channel in range(out_channels)]
+            case_results = []
+            for backend in backends:
+                with self.subTest(groups=groups, backend=backend):
+                    try:
+                        set_backend(backend)
+                    except RuntimeErrorUray as error:
+                        if backend != "python":
+                            continue
+                        raise
+                    source = GradTensor(image, requires_grad=True)
+                    weight = GradTensor(weights, requires_grad=True)
+                    bias = GradTensor(bias_values, requires_grad=True)
+                    output = source.conv2d(
+                        weight, bias, stride, padding, groups
+                    )
+                    probe = [
+                        [
+                            [
+                                [
+                                    (batch + channel + row - col) / 13.0
+                                    for col in range(output.shape()[3])
+                                ]
+                                for row in range(output.shape()[2])
+                            ]
+                            for channel in range(out_channels)
+                        ]
+                        for batch in range(2)
+                    ]
+                    output.mul(probe).sum_all().backward()
+                    case_results.append((
+                        output.data, source.grad, weight.grad, bias.grad
+                    ))
+            results.append(case_results)
+
+        for case_results in results:
+            for candidate in case_results[1:]:
+                for left, right in zip(case_results[0], candidate):
+                    for left_value, right_value in zip(
+                        _flatten_nested(left), _flatten_nested(right)
+                    ):
+                        self.assertAlmostEqual(
+                            left_value, right_value, places=10
+                        )
+
+    def test_grouped_conv2d_gradients_match_finite_difference(self):
+        image = [
+            [
+                [[(channel + row - col) / 9.0 for col in range(4)]
+                 for row in range(4)]
+                for channel in range(4)
+            ]
+        ]
+        weights = [
+            [
+                [[(out + channel + row - col) / 7.0 for col in range(2)]
+                 for row in range(2)]
+                for channel in range(2)
+            ]
+            for out in range(4)
+        ]
+
+        def weight_objective(value):
+            return GradTensor(image).conv2d(
+                GradTensor(value), groups=2
+            ).mean().item()
+
+        def input_objective(value):
+            return GradTensor(value).conv2d(
+                GradTensor(weights), groups=2
+            ).mean().item()
+
+        source = GradTensor(image, requires_grad=True)
+        weight = GradTensor(weights, requires_grad=True)
+        source.conv2d(weight, groups=2).mean().backward()
+        self.assertAlmostEqual(
+            weight.grad[2][1][1][0],
+            _finite_difference(weight_objective, weights, [2, 1, 1, 0]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            source.grad[0][3][2][1],
+            _finite_difference(input_objective, image, [0, 3, 2, 1]),
+            places=6,
+        )
+
+    def test_grouped_conv2d_rejects_incompatible_groups(self):
+        source = GradTensor([[[[1.0]], [[2.0]], [[3.0]]]])
+        weights = GradTensor([[[[1.0]]], [[[2.0]]]])
+        for groups in (0, -1, True, 2):
+            with self.subTest(groups=groups):
+                with self.assertRaises(RuntimeErrorUray):
+                    source.conv2d(weights, groups=groups)
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)
@@ -1735,6 +1868,52 @@ class AutogradTests(unittest.TestCase):
         params = self.nn.members["parameters"].fn([model])
         self.assertEqual(len(params), 4)
         self.assertTrue(all(param.grad is not None for param in params))
+
+    def test_grouped_conv2d_layer_forward_backward_and_checkpoint(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        self.nn.members["rand_seed"].fn([23])
+        layer = self.nn.members["conv2d_layer"].fn(
+            [4, 4, 3, 1, 1, 2]
+        )
+        self.assertEqual(layer["groups"], 2)
+        self.assertEqual(layer["W"].shape(), [4, 2, 3, 3])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["conv2d_layer"].fn([3, 4, 3, 1, 1, 2])
+        model = self.nn.members["sequential"].fn([[
+            layer,
+            self.nn.members["activation_layer"].fn(["relu"]),
+            self.nn.members["max_pool2d_layer"].fn([2, 2]),
+        ]])
+        image = GradTensor(
+            [[
+                [[(channel + row - col) / 9.0 for col in range(5)]
+                 for row in range(5)]
+                for channel in range(4)
+            ]],
+            requires_grad=True,
+        )
+        output = self.nn.members["forward_layers"].fn([model, image])
+        self.assertEqual(output.shape(), [1, 4, 2, 2])
+        functional_output = self.nn.members["conv2d"].fn([
+            image, layer["W"], layer["b"], 1, 1, 2,
+        ])
+        self.assertEqual(functional_output.shape(), [1, 4, 5, 5])
+        output.mean().backward()
+        self.assertIsNotNone(layer["W"].grad)
+        self.assertIsNotNone(layer["b"].grad)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "grouped-cnn.json")
+            self.nn.members["save_layers"].fn([model, path])
+            loaded = self.nn.members["load_layers"].fn([path])
+        loaded_layer = loaded["layers"][0]
+        self.assertEqual(loaded_layer["groups"], 2)
+        reloaded = self.nn.members["forward_layers"].fn(
+            [loaded, GradTensor(image.data)]
+        )
+        self.assertEqual(reloaded.data, output.data)
 
     def test_batched_image_reshape_fast_paths_preserve_gradients(self):
         image_batch = [

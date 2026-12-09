@@ -111,6 +111,13 @@ stdin_repl_output="$(
 )"
 check_cli "cli_stdin_repl" "$stdin_repl_output" "4"
 
+grouped_conv2d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/grouped_conv2d.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_grouped_conv2d" "$grouped_conv2d_output" \
+    "Grouped Conv2D: <Tensor shape=[1, 4, 3, 3]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

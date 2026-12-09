@@ -609,6 +609,18 @@ class NativeBackend:
             _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
         ]
         self.library.uray_conv2d_backward.restype = ctypes.c_int
+        self.library.uray_grouped_conv2d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_grouped_conv2d_forward.restype = ctypes.c_int
+        self.library.uray_grouped_conv2d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P, _VOID_P,
+        ]
+        self.library.uray_grouped_conv2d_backward.restype = ctypes.c_int
         self.library.uray_conv1d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _SIZE_T,
@@ -2254,7 +2266,8 @@ class NativeBackend:
         return result
 
     def conv2d_forward(
-        self, x_data, weight_data, bias_data, stride, padding, as_buffer=False
+        self, x_data, weight_data, bias_data, stride, padding, as_buffer=False,
+        groups=1,
     ):
         from tensor import NativeTensorBuffer, Tensor
 
@@ -2264,8 +2277,12 @@ class NativeBackend:
             raise RuntimeErrorUray("Нативная conv2d ожидает NCHW-вход и OIHW-веса")
         batches, in_channels, height, width = x_shape
         out_channels, weight_channels, kernel_h, kernel_w = weight_shape
-        if in_channels != weight_channels:
-            raise RuntimeErrorUray("conv2d: число каналов не совпадает")
+        if (
+            not isinstance(groups, int) or isinstance(groups, bool) or groups <= 0
+            or in_channels % groups != 0 or out_channels % groups != 0
+            or weight_channels != in_channels // groups
+        ):
+            raise RuntimeErrorUray("conv2d: несовместимые группы и каналы")
         out_h = (height + 2 * padding - kernel_h) // stride + 1
         out_w = (width + 2 * padding - kernel_w) // stride + 1
         if out_h <= 0 or out_w <= 0:
@@ -2276,15 +2293,56 @@ class NativeBackend:
             self._flat_numeric_array(bias_data, "conv2d bias")
             if bias_data is not None else None
         )
+        output_values = array.array(
+            "d", [0.0]
+        ) * (batches * out_channels * out_h * out_w)
+        if groups != 1:
+            input_pointer, input_ref = _array_pointer(
+                input_values, ctypes.c_double
+            )
+            weight_pointer, weight_ref = _array_pointer(
+                weight_values, ctypes.c_double
+            )
+            bias_pointer, bias_ref = (
+                _array_pointer(bias_values, ctypes.c_double)
+                if bias_values is not None else (_VOID_P(), None)
+            )
+            output_pointer, output_ref = _array_pointer(
+                output_values, ctypes.c_double
+            )
+            status = self.library.uray_grouped_conv2d_forward(
+                batches, in_channels, height, width,
+                out_channels, kernel_h, kernel_w, stride, padding, groups,
+                input_pointer, weight_pointer, bias_pointer, output_pointer,
+            )
+            if status:
+                raise RuntimeErrorUray(
+                    "Нативная grouped conv2d завершилась с кодом ошибки "
+                    f"{status}"
+                )
+            context = {
+                "shape": (batches, in_channels, height, width),
+                "weight_shape": weight_shape,
+                "stride": stride,
+                "padding": padding,
+                "groups": groups,
+                "input_values": input_values,
+                "weight_values": weight_values,
+            }
+            output_shape = [batches, out_channels, out_h, out_w]
+            output = (
+                NativeTensorBuffer(output_values, output_shape)
+                if as_buffer
+                else _nested_from_flat(output_values, output_shape)
+            )
+            return output, context
+
         im2col = array.array(
             "d", [0.0]
         ) * (batches * out_h * out_w * in_channels * kernel_h * kernel_w)
         weights_col = array.array(
             "d", [0.0]
         ) * (in_channels * kernel_h * kernel_w * out_channels)
-        output_values = array.array(
-            "d", [0.0]
-        ) * (batches * out_channels * out_h * out_w)
         input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
         weight_pointer, weight_ref = _array_pointer(weight_values, ctypes.c_double)
         bias_pointer, bias_ref = (
@@ -2308,9 +2366,10 @@ class NativeBackend:
             )
         context = {
             "shape": (batches, in_channels, height, width),
-            "weight_shape": (out_channels, in_channels, kernel_h, kernel_w),
+            "weight_shape": weight_shape,
             "stride": stride,
             "padding": padding,
+            "groups": 1,
             "im2col": im2col,
             "weights_col": weights_col,
         }
@@ -2475,19 +2534,67 @@ class NativeBackend:
         from tensor import NativeTensorBuffer
 
         batches, in_channels, height, width = context["shape"]
-        out_channels, _, kernel_h, kernel_w = context["weight_shape"]
+        out_channels, weight_channels, kernel_h, kernel_w = context["weight_shape"]
         stride = context["stride"]
         padding = context["padding"]
+        groups = context.get("groups", 1)
         out_h = (height + 2 * padding - kernel_h) // stride + 1
         out_w = (width + 2 * padding - kernel_w) // stride + 1
         grad_input = array.array("d", [0.0]) * (
             batches * in_channels * height * width
         )
         grad_weights = array.array("d", [0.0]) * (
-            out_channels * in_channels * kernel_h * kernel_w
+            out_channels * weight_channels * kernel_h * kernel_w
         )
         grad_bias = array.array("d", [0.0]) * out_channels
         grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        if groups != 1:
+            input_pointer, input_ref = _array_pointer(
+                context["input_values"], ctypes.c_double
+            )
+            weight_pointer, weight_ref = _array_pointer(
+                context["weight_values"], ctypes.c_double
+            )
+            input_grad_pointer, input_grad_ref = _array_pointer(
+                grad_input, ctypes.c_double
+            )
+            weight_grad_pointer, weight_grad_ref = _array_pointer(
+                grad_weights, ctypes.c_double
+            )
+            bias_grad_pointer, bias_grad_ref = _array_pointer(
+                grad_bias, ctypes.c_double
+            )
+            status = self.library.uray_grouped_conv2d_backward(
+                batches, in_channels, height, width,
+                out_channels, kernel_h, kernel_w, stride, padding, groups,
+                input_pointer, weight_pointer, grad_pointer,
+                input_grad_pointer, weight_grad_pointer, bias_grad_pointer,
+            )
+            if status:
+                raise RuntimeErrorUray(
+                    "Нативный backward grouped conv2d завершился с кодом "
+                    f"ошибки {status}"
+                )
+            input_shape = [batches, in_channels, height, width]
+            weight_shape = [out_channels, in_channels // groups, kernel_h, kernel_w]
+            input_gradient = (
+                NativeTensorBuffer(grad_input, input_shape)
+                if as_buffer
+                else _nested_from_flat(grad_input, input_shape)
+            )
+            weight_gradient = (
+                NativeTensorBuffer(grad_weights, weight_shape)
+                if as_buffer
+                else _nested_from_flat(grad_weights, weight_shape)
+            )
+            result = (input_gradient, weight_gradient)
+            if include_bias:
+                result += (
+                    NativeTensorBuffer(grad_bias, [out_channels])
+                    if as_buffer else list(grad_bias),
+                )
+            return result
+
         im2col_pointer, im2col_ref = _array_pointer(
             context["im2col"], ctypes.c_double
         )

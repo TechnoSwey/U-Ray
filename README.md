@@ -76,7 +76,8 @@ python3 main.py examples/save_load.ur
 
 Без имени файла `uray` тоже открывает REPL. Стандартный `python` backend не
 требует сторонних библиотек. `--backend=native` использует встроенные C-ядра
-для обучения, оценки и предсказания MLP, а также `matmul`, Conv2D, ReLU и
+для обучения, оценки и предсказания MLP, а также `matmul`, grouped/depthwise
+Conv2D, ReLU и
 pooling в CNN/autodiff-моделях. Conv1D, AvgPool1D/2D, MaxPool1D и graph message
 passing доступны как дифференцируемые операции: Conv1D и pooling используют
 встроенные C forward/backward kernels, а graph message passing собирается из

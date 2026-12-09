@@ -1627,7 +1627,7 @@ class GradTensor(Tensor):
 
         return self._result(loss, (self, target), backward)
 
-    def conv2d(self, weight, bias=None, stride=1, padding=0):
+    def conv2d(self, weight, bias=None, stride=1, padding=0, groups=1):
         weight = as_grad_tensor(weight)
         bias_tensor = as_grad_tensor(bias) if bias is not None else None
         parents = (self, weight) + ((bias_tensor,) if bias_tensor is not None else ())
@@ -1647,12 +1647,23 @@ class GradTensor(Tensor):
         if (
             not isinstance(stride, int) or isinstance(stride, bool) or stride <= 0
             or not isinstance(padding, int) or isinstance(padding, bool) or padding < 0
+            or not isinstance(groups, int) or isinstance(groups, bool) or groups <= 0
         ):
-            raise RuntimeErrorUray("conv2d: stride должен быть >0, padding >=0")
+            raise RuntimeErrorUray(
+                "conv2d: stride/groups должны быть >0, padding >=0"
+            )
         batches, in_channels, height, width = x_shape
         out_channels, weight_channels, kernel_h, kernel_w = w_shape
-        if in_channels != weight_channels:
-            raise RuntimeErrorUray("conv2d: число входных каналов не совпадает с весами")
+        if (
+            in_channels <= 0 or out_channels <= 0 or kernel_h <= 0
+            or kernel_w <= 0 or in_channels % groups != 0
+            or out_channels % groups != 0
+            or weight_channels != in_channels // groups
+        ):
+            raise RuntimeErrorUray(
+                "conv2d: groups должны делить входные и выходные каналы; "
+                "число каналов весов должно быть in_channels/groups"
+            )
         out_h = (height + 2 * padding - kernel_h) // stride + 1
         out_w = (width + 2 * padding - kernel_w) // stride + 1
         if out_h <= 0 or out_w <= 0:
@@ -1670,26 +1681,64 @@ class GradTensor(Tensor):
             windows = np.lib.stride_tricks.sliding_window_view(
                 padded, (kernel_h, kernel_w), axis=(2, 3)
             )[:, :, ::stride, ::stride, :, :]
-            output = np.einsum("nchwkl,ockl->nohw", windows, w_array)
+            if groups == 1:
+                output = np.einsum("nchwkl,ockl->nohw", windows, w_array)
+            else:
+                output = np.zeros(
+                    (batches, out_channels, out_h, out_w), dtype=float
+                )
+                out_per_group = out_channels // groups
+                in_per_group = in_channels // groups
+                for group in range(groups):
+                    out_start = group * out_per_group
+                    out_end = out_start + out_per_group
+                    in_start = group * in_per_group
+                    in_end = in_start + in_per_group
+                    output[:, out_start:out_end] = np.einsum(
+                        "nchwkl,ockl->nohw",
+                        windows[:, in_start:in_end],
+                        w_array[out_start:out_end],
+                    )
             if bias_tensor is not None:
                 output += np.asarray(bias_tensor.data, dtype=float)[None, :, None, None]
             output_data = output.tolist()
 
             def backward(grad):
                 grad_array = np.asarray(grad, dtype=float)
-                grad_weight = np.einsum("nchwkl,nohw->ockl", windows, grad_array)
+                if groups == 1:
+                    grad_weight = np.einsum(
+                        "nchwkl,nohw->ockl", windows, grad_array
+                    )
+                else:
+                    grad_weight = np.zeros_like(w_array)
                 grad_input_padded = np.zeros_like(padded)
-                for row in range(kernel_h):
-                    for col in range(kernel_w):
-                        contribution = np.einsum(
-                            "nohw,oc->nchw",
-                            grad_array,
-                            w_array[:, :, row, col],
+                out_per_group = out_channels // groups
+                in_per_group = in_channels // groups
+                for group in range(groups):
+                    out_start = group * out_per_group
+                    out_end = out_start + out_per_group
+                    in_start = group * in_per_group
+                    in_end = in_start + in_per_group
+                    group_grad = grad_array[:, out_start:out_end]
+                    group_weights = w_array[out_start:out_end]
+                    if groups != 1:
+                        grad_weight[out_start:out_end] = np.einsum(
+                            "nchwkl,nohw->ockl",
+                            windows[:, in_start:in_end],
+                            group_grad,
                         )
-                        grad_input_padded[
-                            :, :, row:row + out_h * stride:stride,
-                            col:col + out_w * stride:stride,
-                        ] += contribution
+                    for row in range(kernel_h):
+                        for col in range(kernel_w):
+                            contribution = np.einsum(
+                                "nohw,oc->nchw",
+                                group_grad,
+                                group_weights[:, :, row, col],
+                            )
+                            grad_input_padded[
+                                :, in_start:in_end,
+                                row:row + out_h * stride:stride,
+                                col:col + out_w * stride:stride,
+                            ] += contribution
                 if padding:
                     grad_input = grad_input_padded[
                         :, :, padding:-padding, padding:-padding
@@ -1711,6 +1760,7 @@ class GradTensor(Tensor):
                 bias_tensor._data if bias_tensor is not None else None,
                 stride,
                 padding,
+                groups=groups,
                 as_buffer=True,
             )
 
@@ -1751,17 +1801,21 @@ class GradTensor(Tensor):
                 ]
                 for _ in range(batches)
             ]
+            out_per_group = out_channels // groups
+            in_per_group = in_channels // groups
             for n in range(batches):
                 for oc in range(out_channels):
+                    input_channel_start = (oc // out_per_group) * in_per_group
                     for oh in range(out_h):
                         for ow in range(out_w):
                             value = bias_tensor.data[oc] if bias_tensor is not None else 0.0
-                            for ic in range(in_channels):
+                            for local_ic in range(in_per_group):
+                                ic = input_channel_start + local_ic
                                 for kh in range(kernel_h):
                                     for kw in range(kernel_w):
                                         value += (
                                             padded[n][ic][oh * stride + kh][ow * stride + kw]
-                                            * weight.data[oc][ic][kh][kw]
+                                            * weight.data[oc][local_ic][kh][kw]
                                         )
                             output_data[n][oc][oh][ow] = value
 
@@ -1772,17 +1826,19 @@ class GradTensor(Tensor):
                 grad_batches = [grad] if squeeze_batch else grad
                 for n in range(batches):
                     for oc in range(out_channels):
+                        input_channel_start = (oc // out_per_group) * in_per_group
                         for oh in range(out_h):
                             for ow in range(out_w):
                                 g = grad_batches[n][oc][oh][ow]
                                 grad_bias[oc] += g
-                                for ic in range(in_channels):
+                                for local_ic in range(in_per_group):
+                                    ic = input_channel_start + local_ic
                                     for kh in range(kernel_h):
                                         for kw in range(kernel_w):
                                             ih = oh * stride + kh
                                             iw = ow * stride + kw
-                                            grad_weight[oc][ic][kh][kw] += padded[n][ic][ih][iw] * g
-                                            grad_input_pad[n][ic][ih][iw] += weight.data[oc][ic][kh][kw] * g
+                                            grad_weight[oc][local_ic][kh][kw] += padded[n][ic][ih][iw] * g
+                                            grad_input_pad[n][ic][ih][iw] += weight.data[oc][local_ic][kh][kw] * g
                 if padding:
                     grad_input = [
                         [
