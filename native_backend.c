@@ -5742,6 +5742,238 @@ int uray_avg_pool2d_backward(
     return uray_all_finite(input_count, grad_input) ? 0 : 2;
 }
 
+static int pool3d_dimensions(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t kernel, size_t stride,
+    size_t *out_d, size_t *out_h, size_t *out_w,
+    size_t *input_count, size_t *output_count, size_t *kernel_volume
+) {
+    if (batches == 0 || channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || kernel == 0 || stride == 0 || kernel > depth ||
+        kernel > height || kernel > width ||
+        kernel > SIZE_MAX / kernel) {
+        return 1;
+    }
+    size_t kernel_area = kernel * kernel;
+    if (kernel_area > SIZE_MAX / kernel) return 1;
+    *kernel_volume = kernel_area * kernel;
+    *out_d = (depth - kernel) / stride + 1;
+    *out_h = (height - kernel) / stride + 1;
+    *out_w = (width - kernel) / stride + 1;
+    if (!checked_product(batches, channels, input_count) ||
+        !checked_product(*input_count, depth, input_count) ||
+        !checked_product(*input_count, height, input_count) ||
+        !checked_product(*input_count, width, input_count) ||
+        !checked_product(batches, channels, output_count) ||
+        !checked_product(*output_count, *out_d, output_count) ||
+        !checked_product(*output_count, *out_h, output_count) ||
+        !checked_product(*output_count, *out_w, output_count) ||
+        *input_count > SIZE_MAX / sizeof(double) ||
+        *output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    return 0;
+}
+
+int uray_max_pool3d_forward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t kernel, size_t stride, const double *input, double *output,
+    size_t *indices
+) {
+    if (input == NULL || output == NULL || indices == NULL) return 1;
+    size_t out_d, out_h, out_w, input_count, output_count, kernel_volume;
+    if (pool3d_dimensions(
+            batches, channels, depth, height, width, kernel, stride,
+            &out_d, &out_h, &out_w, &input_count, &output_count,
+            &kernel_volume) ||
+        output_count > SIZE_MAX / sizeof(size_t)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t oz = 0; oz < out_d; ++oz) {
+                for (size_t oy = 0; oy < out_h; ++oy) {
+                    for (size_t ox = 0; ox < out_w; ++ox) {
+                        size_t start_z = oz * stride;
+                        size_t start_y = oy * stride;
+                        size_t start_x = ox * stride;
+                        size_t best_index = 0;
+                        size_t input_base =
+                            ((batch * channels + channel) * depth + start_z) *
+                                height * width +
+                            start_y * width + start_x;
+                        double best = input[input_base];
+                        for (size_t kz = 0; kz < kernel; ++kz) {
+                            for (size_t ky = 0; ky < kernel; ++ky) {
+                                for (size_t kx = 0; kx < kernel; ++kx) {
+                                    size_t window_index =
+                                        (kz * kernel + ky) * kernel + kx;
+                                    size_t input_index =
+                                        input_base + kz * height * width +
+                                        ky * width + kx;
+                                    if (input[input_index] > best) {
+                                        best = input[input_index];
+                                        best_index = window_index;
+                                    }
+                                }
+                            }
+                        }
+                        size_t output_index =
+                            ((batch * channels + channel) * out_d + oz) *
+                                out_h * out_w +
+                            oy * out_w + ox;
+                        output[output_index] = best;
+                        indices[output_index] = best_index;
+                    }
+                }
+            }
+        }
+    }
+    (void)kernel_volume;
+    return 0;
+}
+
+int uray_max_pool3d_backward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t kernel, size_t stride, const double *grad_output,
+    const size_t *indices, double *grad_input
+) {
+    if (grad_output == NULL || indices == NULL || grad_input == NULL) return 1;
+    size_t out_d, out_h, out_w, input_count, output_count, kernel_volume;
+    if (pool3d_dimensions(
+            batches, channels, depth, height, width, kernel, stride,
+            &out_d, &out_h, &out_w, &input_count, &output_count,
+            &kernel_volume) ||
+        output_count > SIZE_MAX / sizeof(size_t)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    memset(grad_input, 0, input_count * sizeof(double));
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t oz = 0; oz < out_d; ++oz) {
+                for (size_t oy = 0; oy < out_h; ++oy) {
+                    for (size_t ox = 0; ox < out_w; ++ox) {
+                        size_t output_index =
+                            ((batch * channels + channel) * out_d + oz) *
+                                out_h * out_w +
+                            oy * out_w + ox;
+                        size_t best = indices[output_index];
+                        if (best >= kernel_volume) return 1;
+                        size_t kz = best / (kernel * kernel);
+                        size_t ky = (best / kernel) % kernel;
+                        size_t kx = best % kernel;
+                        size_t input_index =
+                            ((batch * channels + channel) * depth +
+                             oz * stride + kz) * height * width +
+                            (oy * stride + ky) * width + ox * stride + kx;
+                        grad_input[input_index] += grad_output[output_index];
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
+int uray_avg_pool3d_forward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t kernel, size_t stride, const double *input, double *output
+) {
+    if (input == NULL || output == NULL) return 1;
+    size_t out_d, out_h, out_w, input_count, output_count, kernel_volume;
+    if (pool3d_dimensions(
+            batches, channels, depth, height, width, kernel, stride,
+            &out_d, &out_h, &out_w, &input_count, &output_count,
+            &kernel_volume)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    double scale = 1.0 / (double)kernel_volume;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t oz = 0; oz < out_d; ++oz) {
+                for (size_t oy = 0; oy < out_h; ++oy) {
+                    for (size_t ox = 0; ox < out_w; ++ox) {
+                        size_t start_z = oz * stride;
+                        size_t start_y = oy * stride;
+                        size_t start_x = ox * stride;
+                        double total = 0.0;
+                        for (size_t kz = 0; kz < kernel; ++kz) {
+                            for (size_t ky = 0; ky < kernel; ++ky) {
+                                const double *row =
+                                    input +
+                                    ((batch * channels + channel) * depth +
+                                     start_z + kz) * height * width +
+                                    (start_y + ky) * width + start_x;
+                                for (size_t kx = 0; kx < kernel; ++kx) {
+                                    total += row[kx];
+                                }
+                            }
+                        }
+                        size_t output_index =
+                            ((batch * channels + channel) * out_d + oz) *
+                                out_h * out_w +
+                            oy * out_w + ox;
+                        output[output_index] = total * scale;
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_avg_pool3d_backward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t kernel, size_t stride, const double *grad_output,
+    double *grad_input
+) {
+    if (grad_output == NULL || grad_input == NULL) return 1;
+    size_t out_d, out_h, out_w, input_count, output_count, kernel_volume;
+    if (pool3d_dimensions(
+            batches, channels, depth, height, width, kernel, stride,
+            &out_d, &out_h, &out_w, &input_count, &output_count,
+            &kernel_volume)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    memset(grad_input, 0, input_count * sizeof(double));
+    double scale = 1.0 / (double)kernel_volume;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            for (size_t oz = 0; oz < out_d; ++oz) {
+                for (size_t oy = 0; oy < out_h; ++oy) {
+                    for (size_t ox = 0; ox < out_w; ++ox) {
+                        size_t start_z = oz * stride;
+                        size_t start_y = oy * stride;
+                        size_t start_x = ox * stride;
+                        size_t output_index =
+                            ((batch * channels + channel) * out_d + oz) *
+                                out_h * out_w +
+                            oy * out_w + ox;
+                        double contribution = grad_output[output_index] * scale;
+                        for (size_t kz = 0; kz < kernel; ++kz) {
+                            for (size_t ky = 0; ky < kernel; ++ky) {
+                                double *row =
+                                    grad_input +
+                                    ((batch * channels + channel) * depth +
+                                     start_z + kz) * height * width +
+                                    (start_y + ky) * width + start_x;
+                                for (size_t kx = 0; kx < kernel; ++kx) {
+                                    row[kx] += contribution;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
 int uray_max_pool1d_forward(
     size_t batches, size_t channels, size_t length,
     size_t kernel, size_t stride, const double *input,

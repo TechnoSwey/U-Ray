@@ -15,6 +15,7 @@
 | [`conv1d_sequence.ur`](conv1d_sequence.ur) | Обучает Conv1D на синтетической последовательности без внешних ML-зависимостей | `./uray examples/conv1d_sequence.ur --backend=native` |
 | [`grouped_conv2d.ur`](grouped_conv2d.ur) | Показывает grouped/depthwise Conv2D на встроенном native backend | `./uray examples/grouped_conv2d.ur --backend=native` |
 | [`conv3d_volume.ur`](conv3d_volume.ur) | Выполняет 3D-свёртку над NCDHW-объёмом без NumPy | `./uray examples/conv3d_volume.ur --backend=native` |
+| [`pooling3d_volume.ur`](pooling3d_volume.ur) | Объединяет MaxPool3D и AvgPool3D с native forward/backward | `./uray examples/pooling3d_volume.ur --backend=native` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |

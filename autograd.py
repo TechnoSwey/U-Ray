@@ -2636,6 +2636,251 @@ class GradTensor(Tensor):
             output_data = output_data[0]
         return self._result_owned(output_data, (self,), backward)
 
+    def max_pool3d(self, kernel_size=2, stride=None):
+        if stride is None:
+            stride = kernel_size
+        if (
+            not isinstance(kernel_size, int) or isinstance(kernel_size, bool)
+            or kernel_size <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+        ):
+            raise RuntimeErrorUray("max_pool3d: kernel и stride должны быть >0")
+        original_shape = self.shape()
+        squeeze_batch = len(original_shape) == 4
+        if squeeze_batch:
+            x_data = [self.data]
+            batches, channels, depth, height, width = [1] + original_shape
+        elif len(original_shape) == 5:
+            x_data = self.data
+            batches, channels, depth, height, width = original_shape
+        else:
+            raise RuntimeErrorUray("max_pool3d ожидает вход CDHW или NCDHW")
+        if min(batches, channels, depth, height, width) <= 0:
+            raise RuntimeErrorUray("max_pool3d требует непустые размеры")
+        out_d = (depth - kernel_size) // stride + 1
+        out_h = (height - kernel_size) // stride + 1
+        out_w = (width - kernel_size) // stride + 1
+        if kernel_size > min(depth, height, width) or min(out_d, out_h, out_w) <= 0:
+            raise RuntimeErrorUray("max_pool3d: окно больше входа")
+        numpy = get_numpy()
+        native = get_native()
+        if numpy is not None:
+            input_array = numpy.asarray(x_data, dtype=float)
+            windows = numpy.lib.stride_tricks.sliding_window_view(
+                input_array, (kernel_size, kernel_size, kernel_size),
+                axis=(2, 3, 4),
+            )[:, :, ::stride, ::stride, ::stride, :, :, :]
+            flat = windows.reshape(
+                batches, channels, out_d, out_h, out_w, kernel_size ** 3
+            )
+            indices = numpy.argmax(flat, axis=-1)
+            output_data = numpy.max(flat, axis=-1).tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = numpy.zeros_like(input_array)
+                ni, ci, zi, yi, xi = numpy.indices(indices.shape)
+                offsets_d = indices // (kernel_size * kernel_size)
+                offsets_h = (indices // kernel_size) % kernel_size
+                offsets_w = indices % kernel_size
+                numpy.add.at(
+                    grad_input,
+                    (
+                        ni, ci,
+                        zi * stride + offsets_d,
+                        yi * stride + offsets_h,
+                        xi * stride + offsets_w,
+                    ),
+                    grad_array,
+                )
+                result = grad_input[0].tolist() if squeeze_batch else grad_input.tolist()
+                return (result,)
+        elif native is not None:
+            output_data, context = native.max_pool3d_forward(
+                x_data, kernel_size, stride
+            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = native.max_pool3d_backward(context, grad_batches)
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        else:
+            output_data = [
+                [
+                    [
+                        [[0.0] * out_w for _ in range(out_h)]
+                        for _ in range(out_d)
+                    ]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            indices = [
+                [
+                    [
+                        [[0] * out_w for _ in range(out_h)]
+                        for _ in range(out_d)
+                    ]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for channel in range(channels):
+                    for oz in range(out_d):
+                        for oy in range(out_h):
+                            for ox in range(out_w):
+                                start_z = oz * stride
+                                start_y = oy * stride
+                                start_x = ox * stride
+                                best_value = x_data[batch][channel][start_z][start_y][start_x]
+                                best_index = 0
+                                for kz in range(kernel_size):
+                                    for ky in range(kernel_size):
+                                        for kx in range(kernel_size):
+                                            index = (
+                                                (kz * kernel_size + ky)
+                                                * kernel_size + kx
+                                            )
+                                            value = x_data[batch][channel][
+                                                start_z + kz
+                                            ][start_y + ky][start_x + kx]
+                                            if value > best_value:
+                                                best_value = value
+                                                best_index = index
+                                output_data[batch][channel][oz][oy][ox] = best_value
+                                indices[batch][channel][oz][oy][ox] = best_index
+
+            def backward(grad):
+                grad_input = _zeros_like(x_data)
+                grad_batches = [grad] if squeeze_batch else grad
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for oz in range(out_d):
+                            for oy in range(out_h):
+                                for ox in range(out_w):
+                                    index = indices[batch][channel][oz][oy][ox]
+                                    kz = index // (kernel_size * kernel_size)
+                                    ky = (index // kernel_size) % kernel_size
+                                    kx = index % kernel_size
+                                    grad_input[batch][channel][
+                                        oz * stride + kz
+                                    ][oy * stride + ky][ox * stride + kx] += (
+                                        grad_batches[batch][channel][oz][oy][ox]
+                                    )
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
+    def avg_pool3d(self, kernel_size=2, stride=None):
+        if stride is None:
+            stride = kernel_size
+        if (
+            not isinstance(kernel_size, int) or isinstance(kernel_size, bool)
+            or kernel_size <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+        ):
+            raise RuntimeErrorUray("avg_pool3d: kernel и stride должны быть >0")
+        original_shape = self.shape()
+        squeeze_batch = len(original_shape) == 4
+        if squeeze_batch:
+            x_data = [self.data]
+            batches, channels, depth, height, width = [1] + original_shape
+        elif len(original_shape) == 5:
+            x_data = self.data
+            batches, channels, depth, height, width = original_shape
+        else:
+            raise RuntimeErrorUray("avg_pool3d ожидает вход CDHW или NCDHW")
+        if min(batches, channels, depth, height, width) <= 0:
+            raise RuntimeErrorUray("avg_pool3d требует непустые размеры")
+        out_d = (depth - kernel_size) // stride + 1
+        out_h = (height - kernel_size) // stride + 1
+        out_w = (width - kernel_size) // stride + 1
+        if kernel_size > min(depth, height, width) or min(out_d, out_h, out_w) <= 0:
+            raise RuntimeErrorUray("avg_pool3d: окно больше входа")
+        numpy = get_numpy()
+        native = get_native()
+        if numpy is not None:
+            input_array = numpy.asarray(x_data, dtype=float)
+            windows = numpy.lib.stride_tricks.sliding_window_view(
+                input_array, (kernel_size, kernel_size, kernel_size),
+                axis=(2, 3, 4),
+            )[:, :, ::stride, ::stride, ::stride, :, :, :]
+            output_data = windows.mean(axis=(-1, -2, -3)).tolist()
+            scale = 1.0 / (kernel_size ** 3)
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = numpy.zeros_like(input_array)
+                for kz in range(kernel_size):
+                    for ky in range(kernel_size):
+                        for kx in range(kernel_size):
+                            grad_input[
+                                :, :, kz:kz + out_d * stride:stride,
+                                ky:ky + out_h * stride:stride,
+                                kx:kx + out_w * stride:stride,
+                            ] += grad_array * scale
+                result = grad_input[0].tolist() if squeeze_batch else grad_input.tolist()
+                return (result,)
+        elif native is not None:
+            output_data, context = native.avg_pool3d_forward(
+                x_data, kernel_size, stride
+            )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = native.avg_pool3d_backward(context, grad_batches)
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        else:
+            output_data = [
+                [
+                    [
+                        [[0.0] * out_w for _ in range(out_h)]
+                        for _ in range(out_d)
+                    ]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            scale = 1.0 / (kernel_size ** 3)
+            for batch in range(batches):
+                for channel in range(channels):
+                    for oz in range(out_d):
+                        for oy in range(out_h):
+                            for ox in range(out_w):
+                                total = 0.0
+                                for kz in range(kernel_size):
+                                    for ky in range(kernel_size):
+                                        for kx in range(kernel_size):
+                                            total += x_data[batch][channel][
+                                                oz * stride + kz
+                                            ][oy * stride + ky][ox * stride + kx]
+                                output_data[batch][channel][oz][oy][ox] = total * scale
+
+            def backward(grad):
+                grad_input = _zeros_like(x_data)
+                grad_batches = [grad] if squeeze_batch else grad
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for oz in range(out_d):
+                            for oy in range(out_h):
+                                for ox in range(out_w):
+                                    contribution = (
+                                        grad_batches[batch][channel][oz][oy][ox]
+                                        * scale
+                                    )
+                                    for kz in range(kernel_size):
+                                        for ky in range(kernel_size):
+                                            for kx in range(kernel_size):
+                                                grad_input[batch][channel][
+                                                    oz * stride + kz
+                                                ][oy * stride + ky][ox * stride + kx] += contribution
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
     def batch_norm(
         self,
         weight,

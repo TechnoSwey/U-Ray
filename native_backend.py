@@ -682,6 +682,26 @@ class NativeBackend:
             _VOID_P, _VOID_P,
         ]
         self.library.uray_avg_pool2d_backward.restype = ctypes.c_int
+        self.library.uray_max_pool3d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P, _SIZE_T_P,
+        ]
+        self.library.uray_max_pool3d_forward.restype = ctypes.c_int
+        self.library.uray_max_pool3d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _SIZE_T_P, _VOID_P,
+        ]
+        self.library.uray_max_pool3d_backward.restype = ctypes.c_int
+        self.library.uray_avg_pool3d_forward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool3d_forward.restype = ctypes.c_int
+        self.library.uray_avg_pool3d_backward.argtypes = [
+            _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
+            _VOID_P, _VOID_P,
+        ]
+        self.library.uray_avg_pool3d_backward.restype = ctypes.c_int
         self.library.uray_max_pool1d_forward.argtypes = [
             _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T, _SIZE_T,
             _VOID_P, _VOID_P, _SIZE_T_P,
@@ -2920,6 +2940,149 @@ class NativeBackend:
             )
         return _nested_from_flat(
             grad_input, [batches, channels, height, width]
+        )
+
+    def max_pool3d_forward(self, x_data, kernel, stride):
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 5:
+            raise RuntimeErrorUray("Нативный max_pool3d ожидает NCDHW-вход")
+        batches, channels, depth, height, width = shape
+        if (
+            not isinstance(kernel, int) or isinstance(kernel, bool)
+            or kernel <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+            or min(batches, channels, depth, height, width) <= 0
+            or kernel > depth or kernel > height or kernel > width
+        ):
+            raise RuntimeErrorUray("max_pool3d: некорректные kernel/stride")
+        out_d = (depth - kernel) // stride + 1
+        out_h = (height - kernel) // stride + 1
+        out_w = (width - kernel) // stride + 1
+        input_values = _flat_5d_array(x_data)
+        output_count = batches * channels * out_d * out_h * out_w
+        output_values = array.array("d", [0.0]) * output_count
+        indices = (ctypes.c_size_t * output_count)()
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_max_pool3d_forward(
+            batches, channels, depth, height, width, kernel, stride,
+            input_pointer, output_pointer, indices,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный max_pool3d завершился с кодом ошибки {status}"
+            )
+        context = {
+            "shape": shape,
+            "kernel": kernel,
+            "stride": stride,
+            "indices": indices,
+        }
+        output_shape = [batches, channels, out_d, out_h, out_w]
+        return _nested_from_flat(output_values, output_shape), context
+
+    def max_pool3d_backward(self, context, grad_output):
+        batches, channels, depth, height, width = context["shape"]
+        kernel = context["kernel"]
+        stride = context["stride"]
+        grad_values = _flat_5d_array(grad_output)
+        out_d = (depth - kernel) // stride + 1
+        out_h = (height - kernel) // stride + 1
+        out_w = (width - kernel) // stride + 1
+        expected_count = batches * channels * out_d * out_h * out_w
+        if len(grad_values) != expected_count:
+            raise RuntimeErrorUray("max_pool3d: неверная форма градиента")
+        grad_input = array.array("d", [0.0]) * (
+            batches * channels * depth * height * width
+        )
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        input_pointer, input_ref = _array_pointer(grad_input, ctypes.c_double)
+        status = self.library.uray_max_pool3d_backward(
+            batches, channels, depth, height, width, kernel, stride,
+            grad_pointer, context["indices"], input_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход max_pool3d завершился с кодом ошибки {status}"
+            )
+        return _nested_from_flat(
+            grad_input, [batches, channels, depth, height, width]
+        )
+
+    def avg_pool3d_forward(self, x_data, kernel, stride):
+        from tensor import Tensor
+
+        shape = Tensor._shape_list(x_data)
+        if len(shape) != 5:
+            raise RuntimeErrorUray("Нативный avg_pool3d ожидает NCDHW-вход")
+        batches, channels, depth, height, width = shape
+        if (
+            not isinstance(kernel, int) or isinstance(kernel, bool)
+            or kernel <= 0 or not isinstance(stride, int)
+            or isinstance(stride, bool) or stride <= 0
+            or min(batches, channels, depth, height, width) <= 0
+            or kernel > depth or kernel > height or kernel > width
+        ):
+            raise RuntimeErrorUray("avg_pool3d: некорректные kernel/stride")
+        out_d = (depth - kernel) // stride + 1
+        out_h = (height - kernel) // stride + 1
+        out_w = (width - kernel) // stride + 1
+        input_values = _flat_5d_array(x_data)
+        output_values = array.array("d", [0.0]) * (
+            batches * channels * out_d * out_h * out_w
+        )
+        input_pointer, input_ref = _array_pointer(input_values, ctypes.c_double)
+        output_pointer, output_ref = _array_pointer(output_values, ctypes.c_double)
+        status = self.library.uray_avg_pool3d_forward(
+            batches, channels, depth, height, width, kernel, stride,
+            input_pointer, output_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Нативный avg_pool3d завершился с кодом ошибки {status}"
+            )
+        context = {
+            "shape": shape,
+            "kernel": kernel,
+            "stride": stride,
+            "out_d": out_d,
+            "out_h": out_h,
+            "out_w": out_w,
+        }
+        return (
+            _nested_from_flat(
+                output_values, [batches, channels, out_d, out_h, out_w]
+            ),
+            context,
+        )
+
+    def avg_pool3d_backward(self, context, grad_output):
+        batches, channels, depth, height, width = context["shape"]
+        output_count = (
+            batches * channels
+            * context["out_d"] * context["out_h"] * context["out_w"]
+        )
+        grad_values = _flat_5d_array(grad_output)
+        if len(grad_values) != output_count:
+            raise RuntimeErrorUray("avg_pool3d: неверная форма градиента")
+        grad_input = array.array("d", [0.0]) * (
+            batches * channels * depth * height * width
+        )
+        grad_pointer, grad_ref = _array_pointer(grad_values, ctypes.c_double)
+        input_pointer, input_ref = _array_pointer(grad_input, ctypes.c_double)
+        status = self.library.uray_avg_pool3d_backward(
+            batches, channels, depth, height, width,
+            context["kernel"], context["stride"],
+            grad_pointer, input_pointer,
+        )
+        if status:
+            raise RuntimeErrorUray(
+                f"Обратный проход avg_pool3d завершился с кодом ошибки {status}"
+            )
+        return _nested_from_flat(
+            grad_input, [batches, channels, depth, height, width]
         )
 
     def max_pool1d_forward(self, x_data, kernel, stride):

@@ -1011,6 +1011,122 @@ class AutogradTests(unittest.TestCase):
             output.data,
         )
 
+    def test_pool3d_matches_python_native_and_numpy(self):
+        image = [
+            [
+                [
+                    [
+                        [float(batch * 100 + channel * 40 + depth * 9 + row * 3 + col)
+                         for col in range(3)]
+                        for row in range(3)
+                    ]
+                    for depth in range(3)
+                ]
+                for channel in range(2)
+            ]
+            for batch in range(1)
+        ]
+        probe = [
+            [
+                [
+                    [
+                        [
+                            (channel + depth + row - col + 1) / 7.0
+                            for col in range(2)
+                        ]
+                        for row in range(2)
+                    ]
+                    for depth in range(2)
+                ]
+                for channel in range(2)
+            ]
+        ]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        for operation in ("max_pool3d", "avg_pool3d"):
+            results = []
+            for backend in backends:
+                with self.subTest(operation=operation, backend=backend):
+                    try:
+                        set_backend(backend)
+                    except RuntimeErrorUray:
+                        continue
+                    source = GradTensor(image, requires_grad=True)
+                    output = getattr(source, operation)(2, 1)
+                    self.assertEqual(output.shape(), [1, 2, 2, 2, 2])
+                    output.mul(probe).sum_all().backward()
+                    results.append((output.data, source.grad))
+            self.assertGreaterEqual(len(results), 2)
+            for candidate in results[1:]:
+                for reference_value, candidate_value in zip(results[0], candidate):
+                    for left, right in zip(
+                        _flatten_nested(reference_value),
+                        _flatten_nested(candidate_value),
+                    ):
+                        self.assertAlmostEqual(left, right, places=10)
+
+    def test_pool3d_functional_layers_and_checkpoint(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[[
+            [[float(z * 16 + y * 4 + x) for x in range(4)]
+             for y in range(4)]
+            for z in range(4)
+        ]]]
+        source = GradTensor(source_data, requires_grad=True)
+        max_result = self.nn.members["max_pool3d"].fn([source, 2, 1])
+        avg_result = self.nn.members["avg_pool3d"].fn([source, 2, 2])
+        self.assertEqual(max_result.shape(), [1, 1, 3, 3, 3])
+        self.assertEqual(avg_result.shape(), [1, 1, 2, 2, 2])
+        max_result.mean().backward()
+        self.assertTrue(all(
+            value >= 0.0 for value in _flatten_nested(source.grad)
+        ))
+
+        max_layer = self.nn.members["max_pool3d_layer"].fn([2, 1])
+        avg_layer = self.nn.members["avg_pool3d_layer"].fn([2, 2])
+        model = self.nn.members["sequential"].fn([[max_layer, avg_layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 1, 1, 1, 1])
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "pool3d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.avg_pool3d(5)
+
+    def test_avg_pool3d_gradient_matches_finite_difference(self):
+        set_backend("python")
+        image = [[[
+            [[float(z * 9 + y * 3 + x) for x in range(3)]
+             for y in range(3)]
+            for z in range(3)
+        ]]]
+        probe = [[[[[float(1 + z + y + x) for x in range(2)]
+                    for y in range(2)]
+                   for z in range(2)]]]
+
+        def objective(value):
+            return GradTensor(value).avg_pool3d(2, 1).mul(probe).sum_all().item()
+
+        source = GradTensor(image, requires_grad=True)
+        source.avg_pool3d(2, 1).mul(probe).sum_all().backward()
+        self.assertAlmostEqual(
+            source.grad[0][0][1][1][1],
+            _finite_difference(objective, image, [0, 0, 1, 1, 1]),
+            places=6,
+        )
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

@@ -125,6 +125,13 @@ conv3d_output="$(
 check_cli "cli_conv3d" "$conv3d_output" \
     "Conv3D output: <Tensor shape=[1, 2, 2, 2, 2]>"
 
+pooling3d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/pooling3d_volume.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_pooling3d" "$pooling3d_output" \
+    "Pool3D output: <Tensor shape=[1, 1, 2, 2, 2]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

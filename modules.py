@@ -396,6 +396,22 @@ class ModuleRegistry:
                 args[1], stride
             )
 
+        def grad_max_pool3d(args):
+            if len(args) not in (2, 3):
+                raise R("nn.max_pool3d ожидает input, kernel_size и stride?")
+            stride = args[2] if len(args) == 3 else None
+            return _grad_operand("max_pool3d", args[0]).max_pool3d(
+                args[1], stride
+            )
+
+        def grad_avg_pool3d(args):
+            if len(args) not in (2, 3):
+                raise R("nn.avg_pool3d ожидает input, kernel_size и stride?")
+            stride = args[2] if len(args) == 3 else None
+            return _grad_operand("avg_pool3d", args[0]).avg_pool3d(
+                args[1], stride
+            )
+
         def grad_max_pool1d(args):
             if len(args) not in (2, 3):
                 raise R("nn.max_pool1d ожидает input, kernel_size и stride?")
@@ -2020,6 +2036,25 @@ class ModuleRegistry:
             layer["stride"] = stride
             return layer
 
+        def pool3d_layer(args, kind):
+            if len(args) not in (1, 2):
+                raise R(f"nn.{kind}_layer ожидает kernel_size и stride?")
+            kernel = args[0]
+            stride = args[1] if len(args) == 2 else kernel
+            _positive_int(f"{kind}_layer", kernel)
+            _positive_int(f"{kind}_layer", stride)
+            layer = DictValue()
+            layer["kind"] = kind
+            layer["kernel"] = kernel
+            layer["stride"] = stride
+            return layer
+
+        def max_pool3d_layer(args):
+            return pool3d_layer(args, "max_pool3d")
+
+        def avg_pool3d_layer(args):
+            return pool3d_layer(args, "avg_pool3d")
+
         def pool1d_layer(args):
             if len(args) not in (1, 2):
                 raise R("nn.max_pool1d_layer ожидает kernel_size и stride?")
@@ -2642,6 +2677,10 @@ class ModuleRegistry:
                     output = output.max_pool2d(layer["kernel"], layer["stride"])
                 elif kind == "avg_pool2d":
                     output = output.avg_pool2d(layer["kernel"], layer["stride"])
+                elif kind == "max_pool3d":
+                    output = output.max_pool3d(layer["kernel"], layer["stride"])
+                elif kind == "avg_pool3d":
+                    output = output.avg_pool3d(layer["kernel"], layer["stride"])
                 elif kind == "max_pool1d":
                     output = output.max_pool1d(layer["kernel"], layer["stride"])
                 elif kind == "avg_pool1d":
@@ -4519,6 +4558,12 @@ class ModuleRegistry:
                 elif kind == "avg_pool2d":
                     plain["kernel"] = layer["kernel"]
                     plain["stride"] = layer["stride"]
+                elif kind == "max_pool3d":
+                    plain["kernel"] = layer["kernel"]
+                    plain["stride"] = layer["stride"]
+                elif kind == "avg_pool3d":
+                    plain["kernel"] = layer["kernel"]
+                    plain["stride"] = layer["stride"]
                 elif kind == "max_pool1d":
                     plain["kernel"] = layer["kernel"]
                     plain["stride"] = layer["stride"]
@@ -4591,6 +4636,7 @@ class ModuleRegistry:
                     "linear", "conv1d", "conv2d", "conv3d", "embedding",
                     "graph_conv", "positional_encoding", "rnn", "lstm",
                     "gru", "flatten", "max_pool1d", "avg_pool1d",
+                    "max_pool3d", "avg_pool3d",
                     "cross_attention",
                 ):
                     raise R(f"nn.save_layers: неизвестный тип слоя {kind!r}")
@@ -4845,6 +4891,20 @@ class ModuleRegistry:
                     _positive_int("load_layers avg_pool2d stride", stride)
                     layer["kernel"] = kernel
                     layer["stride"] = stride
+                elif kind == "max_pool3d":
+                    kernel = plain.get("kernel")
+                    stride = plain.get("stride")
+                    _positive_int("load_layers max_pool3d kernel", kernel)
+                    _positive_int("load_layers max_pool3d stride", stride)
+                    layer["kernel"] = kernel
+                    layer["stride"] = stride
+                elif kind == "avg_pool3d":
+                    kernel = plain.get("kernel")
+                    stride = plain.get("stride")
+                    _positive_int("load_layers avg_pool3d kernel", kernel)
+                    _positive_int("load_layers avg_pool3d stride", stride)
+                    layer["kernel"] = kernel
+                    layer["stride"] = stride
                 elif kind == "max_pool1d":
                     kernel = plain.get("kernel")
                     stride = plain.get("stride")
@@ -5092,7 +5152,8 @@ class ModuleRegistry:
                     layer["dropout"] = float(dropout)
                 elif kind not in (
                     "linear", "conv1d", "conv2d", "conv3d", "graph_conv", "embedding",
-                    "positional_encoding", "rnn", "lstm", "gru", "flatten"
+                    "positional_encoding", "rnn", "lstm", "gru", "flatten",
+                    "max_pool3d", "avg_pool3d",
                 ):
                     raise R(f"nn.load_layers: неизвестный тип слоя {kind!r}")
                 return layer
@@ -6477,6 +6538,8 @@ class ModuleRegistry:
             "avg_pool1d": Builtin("avg_pool1d", grad_avg_pool1d),
             "avg_pool2d": Builtin("avg_pool2d", grad_avg_pool2d),
             "max_pool2d": Builtin("max_pool2d", grad_max_pool2d),
+            "avg_pool3d": Builtin("avg_pool3d", grad_avg_pool3d),
+            "max_pool3d": Builtin("max_pool3d", grad_max_pool3d),
             "linear_layer": Builtin("linear_layer", linear_layer),
             "graph_conv_layer": Builtin("graph_conv_layer", graph_conv_layer),
             "embedding_layer": Builtin("embedding_layer", embedding_layer),
@@ -6495,6 +6558,8 @@ class ModuleRegistry:
             "max_pool1d_layer": Builtin("max_pool1d_layer", pool1d_layer),
             "avg_pool1d_layer": Builtin("avg_pool1d_layer", avg_pool1d_layer),
             "avg_pool2d_layer": Builtin("avg_pool2d_layer", avg_pool2d_layer),
+            "avg_pool3d_layer": Builtin("avg_pool3d_layer", avg_pool3d_layer),
+            "max_pool3d_layer": Builtin("max_pool3d_layer", max_pool3d_layer),
             "batch_norm_layer": Builtin("batch_norm_layer", batch_norm_layer),
             "dropout_layer": Builtin("dropout_layer", dropout_layer),
             "residual_layer": Builtin("residual_layer", residual_layer),

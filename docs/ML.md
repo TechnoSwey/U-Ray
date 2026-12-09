@@ -828,6 +828,16 @@ depthwise convolution (число выходных каналов должно �
 ./uray examples/conv3d_volume.ur --backend=native
 ```
 
+Для downsampling 3D-объёмов доступны `nn.max_pool3d` и `nn.avg_pool3d`, а также
+`nn.max_pool3d_layer(kernel, stride)` и `nn.avg_pool3d_layer(kernel, stride)`.
+Вход может иметь форму CDHW или NCDHW; kernel и stride — положительные скаляры,
+padding пока отсутствует. Native C backend реализует forward/backward обеих
+операций. Пример объединяет оба слоя:
+
+```
+./uray examples/pooling3d_volume.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и
