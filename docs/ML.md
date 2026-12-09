@@ -862,6 +862,18 @@ kernel]` для весов; длина выхода вычисляется по 
 ./uray examples/conv_transpose1d.ur --backend=native
 ```
 
+Для volumetric decoder-блоков доступен `nn.conv_transpose3d` и
+`nn.conv_transpose3d_layer(in_channels, out_channels, kernel, stride, padding,
+output_padding)`. Вход принимает CDHW/NCDHW, веса имеют форму
+`[in_channels, out_channels, kernel_d, kernel_h, kernel_w]`. Kernel — число
+или тройка; stride/padding/output_padding пока одинаковы по всем трём осям.
+Native C backend поддерживает прямой и обратный проход, `output_padding <
+stride`; groups и dilation пока не реализованы.
+
+```
+./uray examples/conv_transpose3d.ur --backend=native
+```
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

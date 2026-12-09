@@ -146,6 +146,13 @@ conv_transpose1d_output="$(
 check_cli "cli_conv_transpose1d" "$conv_transpose1d_output" \
     "ConvTranspose1D output: <Tensor shape=[1, 2, 6]>"
 
+conv_transpose3d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/conv_transpose3d.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_conv_transpose3d" "$conv_transpose3d_output" \
+    "ConvTranspose3D output: <Tensor shape=[1, 2, 5, 2, 2]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"
