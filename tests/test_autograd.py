@@ -1531,6 +1531,20 @@ class AutogradTests(unittest.TestCase):
         threshold_outputs[1].sum_all().backward()
         self.assertAlmostEqual(trainable_threshold.grad[0], -0.4)
 
+        neuron_thresholds = GradTensor([1.0, 0.55], True)
+        multi_neuron = self.nn.members["lif_step"].fn([
+            GradTensor([0.5, 0.5], True),
+            GradTensor([0.2, 0.2], True),
+            1.0,
+            neuron_thresholds,
+            0.5,
+        ])
+        self.assertEqual(multi_neuron[1].data, [0.0, 1.0])
+        multi_neuron[1].sum_all().backward()
+        self.assertEqual(len(neuron_thresholds.grad), 2)
+        self.assertLess(neuron_thresholds.grad[0], 0.0)
+        self.assertLess(neuron_thresholds.grad[1], 0.0)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

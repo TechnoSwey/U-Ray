@@ -211,7 +211,8 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 сохраняют градиенты к памяти и управляющим query/key.
 `lif_step` выполняет leaky integrate-and-fire update, threshold spike и soft
 reset; triangular surrogate gradient протягивает градиенты через spike, а
-scalar `threshold` может быть trainable tensor.
+`threshold` может быть scalar или per-neuron trainable tensor формы как
+`membrane`.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
@@ -227,8 +228,8 @@ inverse roundtrip проверяется численно. Произвольн�
 write на компактной матрице слотов.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
-`spiking_lif.ur` обучает LIF neuron по последовательности состояний с
-целевыми spike labels.
+`spiking_lif.ur` обучает dense-connected двухнейронный LIF layer и отдельные
+thresholds для нейронов по короткой временной последовательности.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
