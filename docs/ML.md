@@ -112,6 +112,8 @@ nn.rbf_features(x, centers, gamma=1.0)
 
 nn.som_bmu(sample, codebook)
 nn.som_update(codebook, sample, learning_rate, radius)
+nn.gng_step(nodes, edges, errors, sample, winner_rate, neighbor_rate, max_edge_age)
+nn.gng_insert(nodes, edges, errors, alpha)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -122,6 +124,14 @@ nn.pnn_predict(sample, prototypes, labels, sigma, num_classes)
 Probabilistic Neural Network inference: суммирует Gaussian Parzen kernels по
 классам и возвращает нормированные вероятности. Это непараметрический
 классификатор с сохранёнными prototypes, не обучаемый градиентным спуском.
+
+Growing Neural Gas примитивы работают с узлами `[N,D]`, рёбрами `[E,3]`
+(`i`, `j`, `age`) и накопленными ошибками `[N]`. `gng_step` находит два
+ближайших узла, адаптирует победителя и его соседей, увеличивает/обрезает
+возраст рёбер и сбрасывает ребро между двумя победителями. `gng_insert`
+вставляет midpoint между узлом с максимальной ошибкой и его самым ошибочным
+соседом, разделяя ребро и обновляя ошибки. Планирование частоты вставки и
+глобальное затухание ошибки задаются U-Ray training loop.
 
 nn.bce(yhat, y)
 

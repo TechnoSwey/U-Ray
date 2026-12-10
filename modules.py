@@ -664,6 +664,173 @@ class ModuleRegistry:
             score_sum = sum(class_scores)
             return [score / score_sum for score in class_scores]
 
+        def gng_state(nodes_source, edges_source, errors_source, operation):
+            nodes = som_plain_data(nodes_source)
+            edges = som_plain_data(edges_source)
+            errors = som_plain_data(errors_source)
+            if not isinstance(nodes, (list, tuple)) or len(nodes) < 2:
+                raise R(f"nn.{operation}: nodes должен содержать хотя бы 2 узла")
+            if not isinstance(edges, (list, tuple)):
+                raise R(f"nn.{operation}: edges должен иметь форму [E,3]")
+            if not isinstance(errors, (list, tuple)) or len(errors) != len(nodes):
+                raise R(f"nn.{operation}: errors должен иметь форму [N]")
+            dimensions = None
+            clean_nodes = []
+            for node in nodes:
+                if not isinstance(node, (list, tuple)) or not node:
+                    raise R(f"nn.{operation}: каждый узел должен иметь форму [D]")
+                if dimensions is None:
+                    dimensions = len(node)
+                if len(node) != dimensions:
+                    raise R(f"nn.{operation}: все узлы должны иметь одинаковую размерность")
+                clean_nodes.append([
+                    som_number(value, f"nn.{operation}: node")
+                    for value in node
+                ])
+            clean_edges = []
+            seen_edges = set()
+            for edge in edges:
+                if not isinstance(edge, (list, tuple)) or len(edge) != 3:
+                    raise R(f"nn.{operation}: каждое ребро должно быть [i,j,age]")
+                left, right, age = edge
+                if (
+                    not isinstance(left, int) or isinstance(left, bool)
+                    or not isinstance(right, int) or isinstance(right, bool)
+                    or left < 0 or right < 0
+                    or left >= len(nodes) or right >= len(nodes)
+                    or left == right
+                ):
+                    raise R(f"nn.{operation}: индексы ребра вне диапазона")
+                if not isinstance(age, int) or isinstance(age, bool) or age < 0:
+                    raise R(f"nn.{operation}: возраст ребра должен быть целым >= 0")
+                key = (min(left, right), max(left, right))
+                if key in seen_edges:
+                    raise R(f"nn.{operation}: дублирующееся ребро")
+                seen_edges.add(key)
+                clean_edges.append([key[0], key[1], age])
+            clean_errors = [
+                som_number(value, f"nn.{operation}: error")
+                for value in errors
+            ]
+            if any(value < 0.0 for value in clean_errors):
+                raise R(f"nn.{operation}: errors не могут быть отрицательными")
+            return clean_nodes, clean_edges, clean_errors, dimensions
+
+        def gng_step(args):
+            if len(args) != 7:
+                raise R(
+                    "nn.gng_step ожидает nodes, edges, errors, sample, "
+                    "winner_rate, neighbor_rate и max_edge_age"
+                )
+            nodes, edges, errors, dimensions = gng_state(
+                args[0], args[1], args[2], "gng_step"
+            )
+            sample = som_plain_data(args[3])
+            if not isinstance(sample, (list, tuple)) or len(sample) != dimensions:
+                raise R("nn.gng_step: sample должен иметь форму [D]")
+            sample = [
+                som_number(value, "nn.gng_step: sample")
+                for value in sample
+            ]
+            winner_rate = som_number(args[4], "nn.gng_step: winner_rate")
+            neighbor_rate = som_number(args[5], "nn.gng_step: neighbor_rate")
+            max_edge_age = args[6]
+            if not 0.0 < winner_rate <= 1.0:
+                raise R("nn.gng_step: winner_rate должен быть в (0, 1]")
+            if not 0.0 <= neighbor_rate <= 1.0:
+                raise R("nn.gng_step: neighbor_rate должен быть в [0, 1]")
+            if (
+                not isinstance(max_edge_age, int)
+                or isinstance(max_edge_age, bool)
+                or max_edge_age < 0
+            ):
+                raise R("nn.gng_step: max_edge_age должен быть целым >= 0")
+            distances = [
+                sum((sample[d] - node[d]) ** 2 for d in range(dimensions))
+                for node in nodes
+            ]
+            if any(not _pymath.isfinite(value) for value in distances):
+                raise R("nn.gng_step: squared distance переполнена")
+            order = sorted(range(len(nodes)), key=lambda index: (distances[index], index))
+            winner, runner_up = order[0], order[1]
+            updated_edges = []
+            neighbors = set()
+            for left, right, age in edges:
+                if left == winner or right == winner:
+                    age += 1
+                if age <= max_edge_age:
+                    updated_edges.append([left, right, age])
+                    if left == winner:
+                        neighbors.add(right)
+                    elif right == winner:
+                        neighbors.add(left)
+            updated_nodes = [node[:] for node in nodes]
+            for dimension in range(dimensions):
+                updated_nodes[winner][dimension] += winner_rate * (
+                    sample[dimension] - nodes[winner][dimension]
+                )
+                for neighbor in neighbors:
+                    updated_nodes[neighbor][dimension] += neighbor_rate * (
+                        sample[dimension] - nodes[neighbor][dimension]
+                    )
+            updated_errors = errors[:]
+            updated_errors[winner] += distances[winner]
+            if not _pymath.isfinite(updated_errors[winner]):
+                raise R("nn.gng_step: накопленная ошибка переполнена")
+            pair = (min(winner, runner_up), max(winner, runner_up))
+            pair_index = next(
+                (
+                    index for index, edge in enumerate(updated_edges)
+                    if (edge[0], edge[1]) == pair
+                ),
+                None,
+            )
+            if pair_index is None:
+                updated_edges.append([pair[0], pair[1], 0])
+            else:
+                updated_edges[pair_index][2] = 0
+            updated_edges.sort(key=lambda edge: (edge[0], edge[1]))
+            return [updated_nodes, updated_edges, updated_errors, [winner, runner_up]]
+
+        def gng_insert(args):
+            if len(args) != 4:
+                raise R("nn.gng_insert ожидает nodes, edges, errors и alpha")
+            nodes, edges, errors, dimensions = gng_state(
+                args[0], args[1], args[2], "gng_insert"
+            )
+            alpha = som_number(args[3], "nn.gng_insert: alpha")
+            if not 0.0 <= alpha <= 1.0:
+                raise R("nn.gng_insert: alpha должен быть в [0, 1]")
+            winner = max(range(len(nodes)), key=lambda index: (errors[index], -index))
+            neighbors = sorted(
+                edge[1] if edge[0] == winner else edge[0]
+                for edge in edges
+                if edge[0] == winner or edge[1] == winner
+            )
+            if not neighbors:
+                raise R("nn.gng_insert: узел с максимальной ошибкой не имеет соседей")
+            neighbor = max(neighbors, key=lambda index: (errors[index], -index))
+            new_index = len(nodes)
+            new_node = [
+                (nodes[winner][dimension] + nodes[neighbor][dimension]) * 0.5
+                for dimension in range(dimensions)
+            ]
+            updated_edges = [
+                edge for edge in edges
+                if (edge[0], edge[1]) != (min(winner, neighbor), max(winner, neighbor))
+            ]
+            updated_edges.extend([
+                [min(winner, new_index), max(winner, new_index), 0],
+                [min(neighbor, new_index), max(neighbor, new_index), 0],
+            ])
+            updated_edges.sort(key=lambda edge: (edge[0], edge[1]))
+            updated_nodes = [node[:] for node in nodes] + [new_node]
+            updated_errors = errors[:]
+            updated_errors[winner] *= alpha
+            updated_errors[neighbor] *= alpha
+            updated_errors.append(updated_errors[winner])
+            return [updated_nodes, updated_edges, updated_errors, [winner, neighbor, new_index]]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7513,6 +7680,8 @@ class ModuleRegistry:
             "som_bmu": Builtin("som_bmu", som_bmu),
             "som_update": Builtin("som_update", som_update),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
+            "gng_step": Builtin("gng_step", gng_step),
+            "gng_insert": Builtin("gng_insert", gng_insert),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

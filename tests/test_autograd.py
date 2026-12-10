@@ -1004,6 +1004,51 @@ class AutogradTests(unittest.TestCase):
                 [0.0, 0.0], prototypes, [0, 2, 0, 1], 0.3, 2,
             ])
 
+    def test_gng_step_updates_winners_topology_and_error(self):
+        nodes = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+        edges = [[0, 1, 0]]
+        errors = [0.0, 0.0, 0.0]
+        result = self.nn.members["gng_step"].fn([
+            nodes, edges, errors, [0.1, 0.0], 0.5, 0.1, 3,
+        ])
+        updated_nodes, updated_edges, updated_errors, winners = result
+        self.assertEqual(winners, [0, 1])
+        self.assertAlmostEqual(updated_nodes[0][0], 0.05)
+        self.assertAlmostEqual(updated_nodes[1][0], 0.91)
+        self.assertEqual(updated_edges, [[0, 1, 0]])
+        self.assertAlmostEqual(updated_errors[0], 0.01)
+        self.assertEqual(nodes[0], [0.0, 0.0])
+        self.assertEqual(edges, [[0, 1, 0]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["gng_step"].fn([
+                nodes, edges, errors, [0.1], 0.5, 0.1, 3,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["gng_step"].fn([
+                nodes, [[0, 1, -1]], errors, [0.1, 0.0], 0.5, 0.1, 3,
+            ])
+
+    def test_gng_insert_splits_high_error_edge(self):
+        nodes = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+        edges = [[0, 1, 2], [0, 2, 0]]
+        errors = [4.0, 2.0, 1.0]
+        result = self.nn.members["gng_insert"].fn([
+            nodes, edges, errors, 0.5,
+        ])
+        updated_nodes, updated_edges, updated_errors, inserted = result
+        self.assertEqual(inserted, [0, 1, 3])
+        self.assertEqual(updated_nodes[3], [0.5, 0.0])
+        self.assertEqual(
+            updated_edges,
+            [[0, 2, 0], [0, 3, 0], [1, 3, 0]],
+        )
+        self.assertEqual(updated_errors, [2.0, 1.0, 1.0, 2.0])
+        self.assertEqual(nodes, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["gng_insert"].fn([
+                nodes, [], errors, 0.5,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

@@ -32,6 +32,7 @@
 | [`rbf_xor.ur`](rbf_xor.ur) | Обучает целиком RBF-сеть на XOR без сторонних ML-библиотек | `./uray examples/rbf_xor.ur --backend=native` |
 | [`som_train.ur`](som_train.ur) | Обучает небольшой Self-Organizing Map без ML-зависимостей | `./uray examples/som_train.ur` |
 | [`pnn_classify.ur`](pnn_classify.ur) | Классифицирует по Gaussian Parzen-kernel без внешних ML-пакетов | `./uray examples/pnn_classify.ur` |
+| [`gng_train.ur`](gng_train.ur) | Обучает Growing Neural Gas: адаптирует граф и вставляет узел по ошибке | `./uray examples/gng_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |

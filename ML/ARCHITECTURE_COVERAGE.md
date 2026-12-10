@@ -75,7 +75,9 @@ linear и cosine noise schedules, дифференцируемые forward `q_sa
 reverse `p_sample`, плюс учебный epsilon-predictor на синтетических данных.
 RBF-сети получили дифференцируемое Gaussian basis mapping `nn.rbf_features`
 с градиентами к входам и центрам; SOM — `nn.som_bmu` и Gaussian-neighborhood
-`nn.som_update`; PNN — Gaussian-kernel inference через `nn.pnn_predict`.
+`nn.som_update`; PNN — Gaussian-kernel inference через `nn.pnn_predict`;
+Growing Neural Gas — online winner/neighborhood adaptation `nn.gng_step`
+и разделение наиболее ошибочного ребра `nn.gng_insert`.
 
 ## Очерёдность расширения
 

@@ -297,6 +297,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+gng_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/gng_train.ur" 2>&1
+)"
+if [[ "$gng_output" == *"GNG nodes:"* ]] && \
+    [[ "$gng_output" == *"GNG edges:"* ]]; then
+    echo "PASS cli_gng_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_gng_train"
+    echo "$gng_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"
