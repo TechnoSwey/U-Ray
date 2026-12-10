@@ -1520,6 +1520,17 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(over_threshold[1].data, [1.0])
         self.assertAlmostEqual(over_threshold[0].data[0], 0.12)
 
+        trainable_threshold = GradTensor([1.0], True)
+        threshold_outputs = self.nn.members["lif_step"].fn([
+            GradTensor([0.5], True),
+            GradTensor([0.2], True),
+            0.8,
+            trainable_threshold,
+            0.5,
+        ])
+        threshold_outputs[1].sum_all().backward()
+        self.assertAlmostEqual(trainable_threshold.grad[0], -0.4)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

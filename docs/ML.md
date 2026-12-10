@@ -210,7 +210,8 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 интерполирует выбранные слоты в сторону записываемого вектора. Обе операции
 сохраняют градиенты к памяти и управляющим query/key.
 `lif_step` выполняет leaky integrate-and-fire update, threshold spike и soft
-reset; triangular surrogate gradient протягивает градиенты через spike.
+reset; triangular surrogate gradient протягивает градиенты через spike, а
+scalar `threshold` может быть trainable tensor.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.

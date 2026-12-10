@@ -5753,14 +5753,19 @@ class GradTensor(Tensor):
     ):
         membrane = as_grad_tensor(membrane)
         current = as_grad_tensor(current)
+        threshold_tensor = as_grad_tensor(threshold)
         shape = membrane.shape()
         if shape != current.shape() or not shape:
             raise RuntimeErrorUray(
                 "lif_step ожидает membrane/current одинаковой непустой формы"
             )
+        if threshold_tensor.shape() not in ([], [1]):
+            raise RuntimeErrorUray(
+                "lif_step threshold должен быть скалярным trainable tensor"
+            )
+        threshold_value = _flatten(threshold_tensor.data)[0]
         for name, value in (
             ("decay", decay),
-            ("threshold", threshold),
             ("surrogate_slope", surrogate_slope),
         ):
             if (
@@ -5773,7 +5778,11 @@ class GradTensor(Tensor):
                 )
         if not 0.0 <= decay <= 1.0:
             raise RuntimeErrorUray("lif_step decay должен быть в [0,1]")
-        if threshold <= 0.0 or surrogate_slope <= 0.0:
+        if (
+            not math.isfinite(threshold_value)
+            or threshold_value <= 0.0
+            or surrogate_slope <= 0.0
+        ):
             raise RuntimeErrorUray(
                 "lif_step threshold и surrogate_slope должны быть > 0"
             )
@@ -5789,18 +5798,18 @@ class GradTensor(Tensor):
             for index in range(len(membrane_values))
         ]
         spikes = [
-            1.0 if value >= threshold else 0.0
+            1.0 if value >= threshold_value else 0.0
             for value in potential
         ]
         next_membrane = [
-            potential[index] - spikes[index] * threshold
+            potential[index] - spikes[index] * threshold_value
             for index in range(len(potential))
         ]
         surrogate_derivatives = [
             surrogate_slope
             * max(
                 0.0,
-                1.0 - abs(value - threshold) * surrogate_slope,
+                1.0 - abs(value - threshold_value) * surrogate_slope,
             )
             for value in potential
         ]
@@ -5809,14 +5818,25 @@ class GradTensor(Tensor):
             grad_next = _flatten(gradient)
             grad_potential = [
                 grad_next[index]
-                * (1.0 - threshold * surrogate_derivatives[index])
+                * (1.0 - threshold_value * surrogate_derivatives[index])
                 for index in range(len(potential))
             ]
+            grad_threshold = sum(
+                grad_next[index]
+                * (
+                    -spikes[index]
+                    + threshold_value * surrogate_derivatives[index]
+                )
+                for index in range(len(potential))
+            )
             return (
                 _from_flat(
                     [decay * value for value in grad_potential], shape
                 ),
                 _from_flat(grad_potential, shape),
+                grad_threshold
+                if threshold_tensor.shape() == []
+                else [grad_threshold],
             )
 
         def spikes_backward(gradient):
@@ -5825,22 +5845,29 @@ class GradTensor(Tensor):
                 grad_spikes[index] * surrogate_derivatives[index]
                 for index in range(len(potential))
             ]
+            grad_threshold = -sum(
+                grad_spikes[index] * surrogate_derivatives[index]
+                for index in range(len(potential))
+            )
             return (
                 _from_flat(
                     [decay * value for value in grad_potential], shape
                 ),
                 _from_flat(grad_potential, shape),
+                grad_threshold
+                if threshold_tensor.shape() == []
+                else [grad_threshold],
             )
 
         return [
             membrane._result_owned(
                 _from_flat(next_membrane, shape),
-                (membrane, current),
+                (membrane, current, threshold_tensor),
                 next_membrane_backward,
             ),
             membrane._result_owned(
                 _from_flat(spikes, shape),
-                (membrane, current),
+                (membrane, current, threshold_tensor),
                 spikes_backward,
             ),
         ]
