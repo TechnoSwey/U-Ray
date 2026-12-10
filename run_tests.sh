@@ -410,6 +410,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+actnorm_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/actnorm_train.ur" 2>&1
+)"
+if [[ "$actnorm_train_output" == *"ActNorm generated sample shape:"* ]]; then
+    echo "PASS cli_actnorm_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_actnorm_train"
+    echo "$actnorm_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

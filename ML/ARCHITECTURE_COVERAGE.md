@@ -31,7 +31,7 @@
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
-| 10 | Normalizing flows | Частично | Full Glow ActNorm/multiscale blocks, differentiable MAF inverse and spline flows |
+| 10 | Normalizing flows | Частично | Spatial/multiscale Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
@@ -85,9 +85,9 @@ Hopfield — Hebbian storage, associative recall и energy calculation чере�
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
 RealNVP-style conditioned affine block и MAF с causal conditioner получили
-обучаемый forward; inverse MAF пока inference-only. Для Glow есть обучаемый
-vector-level invertible mixing с autograd и log-determinant, но нет полного
-image/multiscale pipeline и ActNorm. Spline flows и richer base distributions
+обучаемый forward; inverse MAF пока inference-only. Для Glow есть ActNorm и
+обучаемый vector-level invertible mixing с autograd/log-determinant, но нет
+полного image/multiscale pipeline. Spline flows и richer base distributions
 тоже остаются пробелом.
 RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;
 persistent CD, exact likelihood и log-likelihood evaluation пока не реализованы.

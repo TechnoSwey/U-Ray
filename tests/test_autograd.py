@@ -1258,6 +1258,41 @@ class AutogradTests(unittest.TestCase):
                 values, [[1.0, 2.0], [2.0, 4.0]],
             ])
 
+    def test_actnorm_data_init_roundtrip_and_gradients(self):
+        batch = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+        shift_values, log_scale_values = self.nn.members["actnorm_init"].fn([
+            batch,
+        ])
+        shift = GradTensor(shift_values, True)
+        log_scale = GradTensor(log_scale_values, True)
+        normalized = []
+        for row in batch:
+            values = GradTensor(row, True)
+            transformed, logdet = self.nn.members["actnorm_forward"].fn([
+                values, shift, log_scale,
+            ])
+            normalized.append(transformed.data)
+            objective = transformed.sum_all().add(logdet)
+            objective.backward()
+        for column in range(2):
+            column_values = [row[column] for row in normalized]
+            mean = sum(column_values) / len(column_values)
+            variance = sum((value - mean) ** 2 for value in column_values) / len(column_values)
+            self.assertAlmostEqual(mean, 0.0, places=12)
+            self.assertAlmostEqual(variance, 1.0, places=12)
+        restored, inverse_logdet = self.nn.members["actnorm_inverse"].fn([
+            normalized[1], shift_values, log_scale_values,
+        ])
+        for actual, expected in zip(restored, batch[1]):
+            self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(
+            log_scale_values[0] + log_scale_values[1] + inverse_logdet,
+            0.0,
+            places=12,
+        )
+        self.assertIsNotNone(shift.grad)
+        self.assertIsNotNone(log_scale.grad)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

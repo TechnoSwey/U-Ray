@@ -1432,6 +1432,76 @@ class ModuleRegistry:
             ]
             return [restored, -log_abs_det]
 
+        def actnorm_init(args):
+            if len(args) not in (1, 2):
+                raise R("nn.actnorm_init ожидает batch и необязательный epsilon")
+            batch = som_plain_data(args[0])
+            epsilon = (
+                som_number(args[1], "nn.actnorm_init: epsilon")
+                if len(args) == 2 else 1e-6
+            )
+            if epsilon <= 0.0:
+                raise R("nn.actnorm_init: epsilon должен быть > 0")
+            shape = Tensor._shape_list(batch)
+            if len(shape) != 2 or shape[0] == 0 or shape[1] == 0:
+                raise R("nn.actnorm_init: batch должен иметь форму [N,D]")
+            width = shape[1]
+            shifts = []
+            log_scales = []
+            for column in range(width):
+                values = [batch[row][column] for row in range(shape[0])]
+                if any(
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not _pymath.isfinite(value)
+                    for value in values
+                ):
+                    raise R("nn.actnorm_init: значения должны быть конечными")
+                mean = sum(values) / len(values)
+                variance = sum((value - mean) ** 2 for value in values) / len(values)
+                standard_deviation = max(_pymath.sqrt(variance), epsilon)
+                log_scale = -_pymath.log(standard_deviation)
+                log_scales.append(log_scale)
+                shifts.append(-mean * _pymath.exp(log_scale))
+            return [shifts, log_scales]
+
+        def actnorm_forward(args):
+            if len(args) != 3:
+                raise R("nn.actnorm_forward ожидает values, shift, log_scale")
+            values = _grad_operand("actnorm_forward", args[0])
+            shift = _grad_operand("actnorm_forward", args[1])
+            log_scale = _grad_operand("actnorm_forward", args[2])
+            try:
+                return values.autoregressive_affine(shift, log_scale)
+            except R as error:
+                raise R(f"nn.actnorm_forward: {error}")
+
+        def actnorm_inverse(args):
+            if len(args) != 3:
+                raise R("nn.actnorm_inverse ожидает values, shift, log_scale")
+            values = _grad_operand("actnorm_inverse", args[0])
+            shift = _grad_operand("actnorm_inverse", args[1])
+            log_scale = _grad_operand("actnorm_inverse", args[2])
+            if (
+                len(values.shape()) != 1
+                or values.shape() != shift.shape()
+                or values.shape() != log_scale.shape()
+            ):
+                raise R("nn.actnorm_inverse: нужны vectors одинаковой формы [D]")
+            if any(
+                not _pymath.isfinite(value)
+                for value in values.data + shift.data + log_scale.data
+            ):
+                raise R("nn.actnorm_inverse: значения должны быть конечными")
+            if any(abs(value) > 700.0 for value in log_scale.data):
+                raise R("nn.actnorm_inverse: |log_scale| больше 700")
+            restored = [
+                (values.data[index] - shift.data[index])
+                * _pymath.exp(-log_scale.data[index])
+                for index in range(values.shape()[0])
+            ]
+            return [restored, -sum(log_scale.data)]
+
         def rbm_cd1_meanfield(args):
             if len(args) != 5:
                 raise R(
@@ -8602,6 +8672,9 @@ class ModuleRegistry:
             "glow_mix_inverse": Builtin(
                 "glow_mix_inverse", glow_mix_inverse
             ),
+            "actnorm_init": Builtin("actnorm_init", actnorm_init),
+            "actnorm_forward": Builtin("actnorm_forward", actnorm_forward),
+            "actnorm_inverse": Builtin("actnorm_inverse", actnorm_inverse),
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),
