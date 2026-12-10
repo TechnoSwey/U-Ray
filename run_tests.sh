@@ -362,6 +362,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+flow_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/flow_train.ur" 2>&1
+)"
+if [[ "$flow_train_output" == *"Flow generated base sample shape:"* ]]; then
+    echo "PASS cli_flow_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_flow_train"
+    echo "$flow_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

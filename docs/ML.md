@@ -122,6 +122,7 @@ nn.hopfield_recall(state, weights, max_sweeps)
 nn.hopfield_energy(state, weights)
 nn.affine_coupling(values, shift, log_scale, mask)
 nn.affine_coupling_inverse(values, shift, log_scale, mask)
+nn.normal_log_prob(values)
 nn.rbm_cd(visible, weights, visible_bias, hidden_bias, learning_rate, gibbs_steps, seed)
 nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
@@ -164,9 +165,12 @@ Hopfield associative memory принимает bipolar patterns (`-1`/`1`).
 
 Affine coupling для normalizing flows оставляет элементы с `mask=1` без
 изменений, а для `mask=0` применяет `y=x·exp(log_scale)+shift`; возвращает
-`[values, log_abs_det_jacobian]`. Inverse восстанавливает вход и даёт
-противоположный log-determinant. Conditioner и его обучение пока пользователь
-собирает отдельно; end-to-end flow training ещё не реализован.
+`[values, log_abs_det_jacobian]`. Forward/inverse сохраняют autograd-графы
+для values, shift и log_scale. `normal_log_prob` вычисляет differentiable
+log-density стандартного Gaussian base. `flow_train.ur` обучает стек affine
+flows максимизацией log-likelihood и декодирует base sample.
+Нелинейный data-dependent conditioner и широкие RealNVP/Glow варианты пока
+не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

@@ -31,7 +31,7 @@
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
-| 10 | Normalizing flows | Частично | Обучаемый conditioner, differentiable log-density и полноценный flow trainer |
+| 10 | Normalizing flows | Частично | Нелинейный data-dependent conditioner, RealNVP/Glow-подобные блоки и разнообразные base distributions |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
@@ -82,8 +82,9 @@ hidden mapping `nn.elm_features` и closed-form ridge output solve `nn.elm_solve
 ART1 — бинарный resonance category search/update через `nn.art1_step`.
 Hopfield — Hebbian storage, associative recall и energy calculation через
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
-Affine normalizing flow получил обратимый coupling transform и Jacobian
-log-determinant; conditioner пока задаётся извне, end-to-end training не заявлен.
+Affine normalizing flow получил обратимый и differentiable coupling transform,
+Gaussian log-density и end-to-end maximum-likelihood обучение; условные
+нелинейные conditioners и RealNVP/Glow блоки пока остаются пробелом.
 RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;
 persistent CD, exact likelihood и log-likelihood evaluation пока не реализованы.
 

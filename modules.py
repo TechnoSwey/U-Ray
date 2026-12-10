@@ -1148,6 +1148,15 @@ class ModuleRegistry:
                 raise R(
                     f"nn.{operation} ожидает values, shift, log_scale и mask"
                 )
+            if any(
+                isinstance(args[index], GradTensor)
+                for index in range(3)
+            ):
+                return _grad_operand(
+                    operation, args[0]
+                ).affine_coupling(
+                    args[1], args[2], args[3], inverse=inverse
+                )
             values = som_plain_data(args[0])
             shifts = som_plain_data(args[1])
             log_scales = som_plain_data(args[2])
@@ -1215,6 +1224,17 @@ class ModuleRegistry:
 
         def affine_coupling_backward(args):
             return affine_coupling(args, inverse=True)
+
+        def normal_log_prob(args):
+            if len(args) != 1:
+                raise R("nn.normal_log_prob ожидает один вектор")
+            values = _grad_operand("normal_log_prob", args[0])
+            shape = values.shape()
+            if len(shape) != 1 or not shape[0]:
+                raise R("nn.normal_log_prob: ожидается непустой вектор [D]")
+            quadratic = values.mul(values).sum_all().scalar_mul(-0.5)
+            constant = -0.5 * shape[0] * _pymath.log(2.0 * _pymath.pi)
+            return quadratic.add(as_grad_tensor(constant))
 
         def rbm_cd1_meanfield(args):
             if len(args) != 5:
@@ -8373,6 +8393,7 @@ class ModuleRegistry:
             "affine_coupling_inverse": Builtin(
                 "affine_coupling_inverse", affine_coupling_backward
             ),
+            "normal_log_prob": Builtin("normal_log_prob", normal_log_prob),
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),

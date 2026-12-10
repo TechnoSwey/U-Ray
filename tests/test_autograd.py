@@ -1152,6 +1152,31 @@ class AutogradTests(unittest.TestCase):
                 values, shift, [701.0, 0.0, 0.0, 0.0], mask,
             ])
 
+    def test_affine_coupling_and_gaussian_log_prob_autograd(self):
+        values = GradTensor([0.2, -0.4, 0.7, 1.1], True)
+        shift = GradTensor([0.0, 0.3, 0.0, -0.2], True)
+        log_scale = GradTensor([
+            0.0, math.log(2.0), 0.0, math.log(0.5),
+        ], True)
+        transformed, logdet = self.nn.members["affine_coupling"].fn([
+            values, shift, log_scale, [1, 0, 1, 0],
+        ])
+        objective = transformed.sum_all().add(logdet)
+        objective.backward()
+        self.assertEqual(values.grad, [1.0, 2.0, 1.0, 0.5])
+        self.assertEqual(shift.grad, [0.0, 1.0, 0.0, 1.0])
+        self.assertAlmostEqual(log_scale.grad[1], 0.2)
+        self.assertAlmostEqual(log_scale.grad[3], 1.55)
+        self.assertEqual(log_scale.grad[0], 0.0)
+        self.assertEqual(log_scale.grad[2], 0.0)
+
+        gaussian_input = GradTensor([1.0, -2.0], True)
+        log_probability = self.nn.members["normal_log_prob"].fn([
+            gaussian_input,
+        ])
+        log_probability.backward()
+        self.assertEqual(gaussian_input.grad, [-1.0, 2.0])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

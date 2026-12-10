@@ -1719,6 +1719,94 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("mean от пустого тензора")
         return self.sum_all().scalar_mul(1.0 / size)
 
+    def affine_coupling(self, shift, log_scale, mask, inverse=False):
+        shift = as_grad_tensor(shift)
+        log_scale = as_grad_tensor(log_scale)
+        if self.shape() != shift.shape() or self.shape() != log_scale.shape():
+            raise RuntimeErrorUray("affine_coupling требует векторы одинаковой формы")
+        if len(self.shape()) != 1:
+            raise RuntimeErrorUray("affine_coupling пока принимает только [D]")
+        values_data = self.data
+        shift_data = shift.data
+        scale_data = log_scale.data
+        if not isinstance(mask, (list, tuple)) or len(mask) != len(values_data):
+            raise RuntimeErrorUray("affine_coupling mask должен иметь форму [D]")
+        clean_mask = []
+        for bit in mask:
+            if isinstance(bit, bool):
+                clean_mask.append(1 if bit else 0)
+            elif isinstance(bit, (int, float)) and bit in (0, 1):
+                clean_mask.append(int(bit))
+            else:
+                raise RuntimeErrorUray("affine_coupling mask должен содержать 0/1")
+        if 0 not in clean_mask or 1 not in clean_mask:
+            raise RuntimeErrorUray("affine_coupling mask должен делить координаты")
+        if any(
+            not math.isfinite(value)
+            for value in values_data + shift_data + scale_data
+        ):
+            raise RuntimeErrorUray("affine_coupling получил не конечные значения")
+        if any(abs(value) > 700.0 for value in scale_data):
+            raise RuntimeErrorUray("affine_coupling |log_scale| больше 700")
+        transformed = []
+        scales = []
+        determinant = 0.0
+        for index, value in enumerate(values_data):
+            scale = math.exp(-scale_data[index] if inverse else scale_data[index])
+            scales.append(scale)
+            if clean_mask[index]:
+                transformed.append(value)
+                continue
+            if inverse:
+                output = (value - shift_data[index]) * scale
+                determinant -= scale_data[index]
+            else:
+                output = value * scale + shift_data[index]
+                determinant += scale_data[index]
+            if not math.isfinite(output):
+                raise RuntimeErrorUray("affine_coupling output переполнен")
+            transformed.append(output)
+
+        def output_backward(gradient):
+            input_gradient = []
+            shift_gradient = []
+            scale_gradient = []
+            for index, grad in enumerate(gradient):
+                if clean_mask[index]:
+                    input_gradient.append(grad)
+                    shift_gradient.append(0.0)
+                    scale_gradient.append(0.0)
+                elif inverse:
+                    input_gradient.append(grad * scales[index])
+                    shift_gradient.append(-grad * scales[index])
+                    scale_gradient.append(-grad * transformed[index])
+                else:
+                    input_gradient.append(grad * scales[index])
+                    shift_gradient.append(grad)
+                    scale_gradient.append(
+                        grad * values_data[index] * scales[index]
+                    )
+            return input_gradient, shift_gradient, scale_gradient
+
+        def determinant_backward(gradient):
+            return (
+                [0.0] * len(values_data),
+                [0.0] * len(values_data),
+                [
+                    (0.0 if clean_mask[index] else
+                     (-gradient if inverse else gradient))
+                    for index in range(len(values_data))
+                ],
+            )
+
+        output_tensor = self._result_owned(
+            transformed, (self, shift, log_scale), output_backward
+        )
+        determinant_tensor = self._result_owned(
+            determinant, (self, shift, log_scale), determinant_backward
+        )
+        return [output_tensor, determinant_tensor]
+
     def scalar_mul(self, scalar):
         if not isinstance(scalar, (int, float)) or isinstance(scalar, bool):
             raise RuntimeErrorUray("Умножение требует число")

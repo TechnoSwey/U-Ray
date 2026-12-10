@@ -37,6 +37,7 @@
 | [`art1_cluster.ur`](art1_cluster.ur) | Кластеризует бинарные образцы через Adaptive Resonance Theory 1 | `./uray examples/art1_cluster.ur` |
 | [`hopfield_recall.ur`](hopfield_recall.ur) | Восстанавливает зашумлённый bipolar pattern и показывает энергию сети | `./uray examples/hopfield_recall.ur` |
 | [`affine_coupling.ur`](affine_coupling.ur) | Проверяет обратимость affine coupling и Jacobian log-determinant | `./uray examples/affine_coupling.ur` |
+| [`flow_train.ur`](flow_train.ur) | Обучает trainable affine flows по Gaussian log-likelihood и inverse-sample | `./uray examples/flow_train.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
