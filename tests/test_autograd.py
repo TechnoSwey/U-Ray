@@ -1401,6 +1401,71 @@ class AutogradTests(unittest.TestCase):
         restored.sum_all().backward()
         self.assertEqual(values.grad, [[[1.0, 1.0], [1.0, 1.0]]])
 
+    def test_content_addressable_memory_read_and_gradients(self):
+        memory_data = [[0.8, -0.2], [-0.1, 0.9], [0.4, 0.3]]
+        query_data = [0.6, -0.35]
+        upstream = [0.4, -0.7]
+        memory = GradTensor(memory_data, True)
+        query = GradTensor(query_data, True)
+        read, weights = self.nn.members["memory_read"].fn([
+            memory, query, 0.75,
+        ])
+        self.assertAlmostEqual(sum(weights.data), 1.0, places=12)
+        self.assertEqual(read.shape(), [2])
+        read.mul(upstream).sum_all().backward()
+
+        epsilon = 1e-6
+        def objective(query_values):
+            read_values = GradTensor.memory_read(
+                memory_data, query_values, 0.75
+            )[0].data
+            return sum(
+                read_values[index] * upstream[index]
+                for index in range(len(upstream))
+            )
+
+        for index in range(len(query_data)):
+            plus = list(query_data)
+            minus = list(query_data)
+            plus[index] += epsilon
+            minus[index] -= epsilon
+            numeric = (objective(plus) - objective(minus)) / (2 * epsilon)
+            self.assertAlmostEqual(query.grad[index], numeric, places=6)
+        self.assertEqual(len(memory.grad), 3)
+
+    def test_content_addressable_memory_write_and_gradients(self):
+        memory_data = [[0.8, -0.2], [-0.1, 0.9], [0.4, 0.3]]
+        key_data = [0.6, -0.35]
+        value_data = [-0.5, 0.75]
+        upstream = [[0.2, -0.4], [0.7, 0.1], [-0.3, 0.6]]
+        memory = GradTensor(memory_data, True)
+        key = GradTensor(key_data, True)
+        value = GradTensor(value_data, True)
+        written = self.nn.members["memory_write"].fn([
+            memory, key, value, 0.3, 0.75,
+        ])
+        written.mul(upstream).sum_all().backward()
+
+        epsilon = 1e-6
+        def objective(key_values):
+            output = GradTensor.memory_write(
+                memory_data, key_values, value_data, 0.3, 0.75
+            ).data
+            return sum(
+                output[row][column] * upstream[row][column]
+                for row in range(len(output))
+                for column in range(len(output[row]))
+            )
+
+        for index in range(len(key_data)):
+            plus = list(key_data)
+            minus = list(key_data)
+            plus[index] += epsilon
+            minus[index] -= epsilon
+            numeric = (objective(plus) - objective(minus)) / (2 * epsilon)
+            self.assertAlmostEqual(key.grad[index], numeric, places=6)
+        self.assertEqual(len(value.grad), 2)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

@@ -134,6 +134,8 @@ nn.glow_unsqueeze(values)
 nn.glow_split(values, split_index)
 nn.glow_merge(retained, factored)
 nn.permute(values, axes)
+nn.memory_read(memory, query, temperature=1.0)
+nn.memory_write(memory, key, value, rate=0.1, temperature=1.0)
 nn.actnorm_init(batch, epsilon=1e-6)
 nn.actnorm_forward(values, shift, log_scale)
 nn.actnorm_inverse(values, shift, log_scale)
@@ -201,6 +203,10 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 для retained и factored latent частей.
 `permute` меняет порядок осей для произвольных tensor ranks и сохраняет
 градиенты, включая channel-last/channel-first переходы.
+`memory_read` выполняет softmax content addressing по матрице слотов и
+возвращает read-вектор вместе с весами; `memory_write` дифференцируемо
+интерполирует выбранные слоты в сторону записываемого вектора. Обе операции
+сохраняют градиенты к памяти и управляющим query/key.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
@@ -212,6 +218,8 @@ Gaussian prior на каждой factor-out части и обратной ге�
 (3×3 Conv2D, tanh, затем 1×1 Conv2D) с воспроизводимой инициализацией;
 inverse roundtrip проверяется численно. Произвольное число
 уровней, spline flows и richer base distributions пока не реализованы.
+`memory_network.ur` обучает content-addressable query/read и differentiable
+write на компактной матрице слотов.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

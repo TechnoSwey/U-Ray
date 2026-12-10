@@ -5747,6 +5747,246 @@ class GradTensor(Tensor):
             output_data, (self, weight, bias), backward
         )
 
+    @staticmethod
+    def memory_read(memory, query, temperature=1.0):
+        memory = as_grad_tensor(memory)
+        query = as_grad_tensor(query)
+        memory_shape = memory.shape()
+        query_shape = query.shape()
+        if (
+            len(memory_shape) != 2
+            or memory_shape[0] <= 0
+            or memory_shape[1] <= 0
+            or query_shape != [memory_shape[1]]
+        ):
+            raise RuntimeErrorUray(
+                "memory_read ожидает memory [slots,features] и query [features]"
+            )
+        if (
+            not isinstance(temperature, (int, float))
+            or isinstance(temperature, bool)
+            or not math.isfinite(temperature)
+            or temperature <= 0.0
+        ):
+            raise RuntimeErrorUray("memory_read temperature должен быть > 0")
+        slots, features = memory_shape
+        memory_values = _flatten(memory.data)
+        query_values = _flatten(query.data)
+        if any(
+            not math.isfinite(value)
+            for value in memory_values + query_values
+        ):
+            raise RuntimeErrorUray("memory_read требует конечные значения")
+        scores = [
+            sum(
+                memory_values[slot * features + feature]
+                * query_values[feature]
+                for feature in range(features)
+            ) / temperature
+            for slot in range(slots)
+        ]
+        maximum = max(scores)
+        exponentials = [math.exp(score - maximum) for score in scores]
+        denominator = sum(exponentials)
+        attention = [value / denominator for value in exponentials]
+        read = [
+            sum(
+                attention[slot]
+                * memory_values[slot * features + feature]
+                for slot in range(slots)
+            )
+            for feature in range(features)
+        ]
+
+        def read_backward(gradient):
+            grad_read = _flatten(gradient)
+            grad_attention = [
+                sum(
+                    grad_read[feature]
+                    * memory_values[slot * features + feature]
+                    for feature in range(features)
+                )
+                for slot in range(slots)
+            ]
+            weighted_grad = sum(
+                attention[slot] * grad_attention[slot]
+                for slot in range(slots)
+            )
+            grad_scores = [
+                attention[slot]
+                * (grad_attention[slot] - weighted_grad)
+                for slot in range(slots)
+            ]
+            grad_memory = [0.0] * len(memory_values)
+            grad_query = [0.0] * features
+            for slot in range(slots):
+                for feature in range(features):
+                    index = slot * features + feature
+                    grad_memory[index] = (
+                        attention[slot] * grad_read[feature]
+                        + grad_scores[slot]
+                        * query_values[feature] / temperature
+                    )
+                    grad_query[feature] += (
+                        grad_scores[slot]
+                        * memory_values[index] / temperature
+                    )
+            return (
+                _from_flat(grad_memory, memory_shape),
+                grad_query,
+            )
+
+        def attention_backward(gradient):
+            grad_attention = _flatten(gradient)
+            weighted_grad = sum(
+                attention[slot] * grad_attention[slot]
+                for slot in range(slots)
+            )
+            grad_scores = [
+                attention[slot]
+                * (grad_attention[slot] - weighted_grad)
+                for slot in range(slots)
+            ]
+            grad_memory = [0.0] * len(memory_values)
+            grad_query = [0.0] * features
+            for slot in range(slots):
+                for feature in range(features):
+                    index = slot * features + feature
+                    grad_memory[index] = (
+                        grad_scores[slot]
+                        * query_values[feature] / temperature
+                    )
+                    grad_query[feature] += (
+                        grad_scores[slot]
+                        * memory_values[index] / temperature
+                    )
+            return (
+                _from_flat(grad_memory, memory_shape),
+                grad_query,
+            )
+
+        return [
+            memory._result_owned(
+                read, (memory, query), read_backward
+            ),
+            memory._result_owned(
+                attention, (memory, query), attention_backward
+            ),
+        ]
+
+    @staticmethod
+    def memory_write(memory, key, value, rate=0.1, temperature=1.0):
+        memory = as_grad_tensor(memory)
+        key = as_grad_tensor(key)
+        value = as_grad_tensor(value)
+        memory_shape = memory.shape()
+        if (
+            len(memory_shape) != 2
+            or memory_shape[0] <= 0
+            or memory_shape[1] <= 0
+            or key.shape() != [memory_shape[1]]
+            or value.shape() != [memory_shape[1]]
+        ):
+            raise RuntimeErrorUray(
+                "memory_write ожидает memory [slots,features] и key/value [features]"
+            )
+        if (
+            not isinstance(rate, (int, float))
+            or isinstance(rate, bool)
+            or not math.isfinite(rate)
+            or rate < 0.0
+            or rate > 1.0
+        ):
+            raise RuntimeErrorUray("memory_write rate должен быть в [0,1]")
+        if (
+            not isinstance(temperature, (int, float))
+            or isinstance(temperature, bool)
+            or not math.isfinite(temperature)
+            or temperature <= 0.0
+        ):
+            raise RuntimeErrorUray("memory_write temperature должен быть > 0")
+        slots, features = memory_shape
+        memory_values = _flatten(memory.data)
+        key_values = _flatten(key.data)
+        value_values = _flatten(value.data)
+        if any(
+            not math.isfinite(value)
+            for value in memory_values + key_values + value_values
+        ):
+            raise RuntimeErrorUray("memory_write требует конечные значения")
+        scores = [
+            sum(
+                memory_values[slot * features + feature]
+                * key_values[feature]
+                for feature in range(features)
+            ) / temperature
+            for slot in range(slots)
+        ]
+        maximum = max(scores)
+        exponentials = [math.exp(score - maximum) for score in scores]
+        denominator = sum(exponentials)
+        attention = [value / denominator for value in exponentials]
+        output = [
+            memory_values[slot * features + feature]
+            + rate * attention[slot]
+            * (
+                value_values[feature]
+                - memory_values[slot * features + feature]
+            )
+            for slot in range(slots)
+            for feature in range(features)
+        ]
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_memory = [0.0] * len(memory_values)
+            grad_key = [0.0] * features
+            grad_value = [0.0] * features
+            grad_attention = [0.0] * slots
+            for slot in range(slots):
+                for feature in range(features):
+                    index = slot * features + feature
+                    grad = grad_output[index]
+                    memory_value = memory_values[index]
+                    grad_memory[index] += (
+                        grad * (1.0 - rate * attention[slot])
+                    )
+                    grad_value[feature] += (
+                        grad * rate * attention[slot]
+                    )
+                    grad_attention[slot] += (
+                        grad * rate * (value_values[feature] - memory_value)
+                    )
+            weighted_grad = sum(
+                attention[slot] * grad_attention[slot]
+                for slot in range(slots)
+            )
+            grad_scores = [
+                attention[slot]
+                * (grad_attention[slot] - weighted_grad)
+                for slot in range(slots)
+            ]
+            for slot in range(slots):
+                for feature in range(features):
+                    index = slot * features + feature
+                    grad_memory[index] += (
+                        grad_scores[slot] * key_values[feature] / temperature
+                    )
+                    grad_key[feature] += (
+                        grad_scores[slot] * memory_values[index] / temperature
+                    )
+            return (
+                _from_flat(grad_memory, memory_shape),
+                grad_key,
+                grad_value,
+            )
+
+        return memory._result_owned(
+            _from_flat(output, memory_shape),
+            (memory, key, value),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

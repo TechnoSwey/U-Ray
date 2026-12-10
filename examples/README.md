@@ -45,6 +45,7 @@
 | [`glow_spatial_train.ur`](glow_spatial_train.ur) | Обучает spatial flow со squeeze, ActNorm, coupling и factor-out | `./uray examples/glow_spatial_train.ur` |
 | [`glow_multilevel_train.ur`](glow_multilevel_train.ur) | Обучает двухуровневый Glow-like flow на изображениях 4×4 и генерирует образец | `./uray examples/glow_multilevel_train.ur` |
 | [`glow_conv_coupling.ur`](glow_conv_coupling.ur) | Обучает двухслойный Conv2D affine conditioner и проверяет inverse roundtrip | `./uray examples/glow_conv_coupling.ur` |
+| [`memory_network.ur`](memory_network.ur) | Обучает query для differentiable content-addressable read/write | `./uray examples/memory_network.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |

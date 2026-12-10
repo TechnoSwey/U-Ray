@@ -244,6 +244,28 @@ class ModuleRegistry:
             if len(args) != 2: raise R("nn.matmul ожидает 2 аргумента")
             return _grad_operand("matmul", args[0]).matmul(args[1])
 
+        def memory_read(args):
+            if len(args) not in (2, 3):
+                raise R("nn.memory_read ожидает memory, query и temperature?")
+            memory = _grad_operand("memory_read", args[0])
+            query = _grad_operand("memory_read", args[1])
+            temperature = args[2] if len(args) == 3 else 1.0
+            return GradTensor.memory_read(memory, query, temperature)
+
+        def memory_write(args):
+            if len(args) < 3 or len(args) > 5:
+                raise R(
+                    "nn.memory_write ожидает memory, key, value, rate?, temperature?"
+                )
+            memory = _grad_operand("memory_write", args[0])
+            key = _grad_operand("memory_write", args[1])
+            value = _grad_operand("memory_write", args[2])
+            rate = args[3] if len(args) >= 4 else 0.1
+            temperature = args[4] if len(args) >= 5 else 1.0
+            return GradTensor.memory_write(
+                memory, key, value, rate, temperature
+            )
+
         def grad_reshape(args):
             if len(args) != 2: raise R("nn.reshape ожидает tensor и shape")
             if not isinstance(args[1], list):
@@ -8751,6 +8773,8 @@ class ModuleRegistry:
             "rbf_features": Builtin("rbf_features", rbf_features),
             "som_bmu": Builtin("som_bmu", som_bmu),
             "som_update": Builtin("som_update", som_update),
+            "memory_read": Builtin("memory_read", memory_read),
+            "memory_write": Builtin("memory_write", memory_write),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
             "gng_insert": Builtin("gng_insert", gng_insert),

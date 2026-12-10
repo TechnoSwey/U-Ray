@@ -33,7 +33,7 @@
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
 | 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
-| 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
+| 12 | Сети с внешней памятью | Основа есть | Erase modes, temporal links and controller integration |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
 | 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
 | 15 | State Space Models | Пробел | Быстрый scan, state update и селективные переходы |
@@ -82,6 +82,9 @@ hidden mapping `nn.elm_features` и closed-form ridge output solve `nn.elm_solve
 ART1 — бинарный resonance category search/update через `nn.art1_step`.
 Hopfield — Hebbian storage, associative recall и energy calculation через
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
+Content-addressable memory получил differentiable softmax read weights и
+weighted write interpolation через `nn.memory_read`/`nn.memory_write`; сложные
+erase modes и temporal links пока не реализованы.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
 RealNVP-style conditioned affine block и MAF с causal conditioner получили
