@@ -34,10 +34,8 @@ for epoch in range(20) {
     for sample_index in range(len(images)) {
         nn.zero_grad(parameters)
         packed = nn.glow_squeeze(images[sample_index])
-        flat = nn.reshape(packed, [4])
-        normalized = nn.actnorm_forward(flat, shift, log_scale)
-        spatial = nn.reshape(normalized[0], [1, 1, 4])
-        mixed = nn.glow_mix(spatial, mixing)
+        normalized = nn.actnorm_forward(packed, shift, log_scale)
+        mixed = nn.glow_mix(normalized[0], mixing)
         coupled = nn.realnvp_coupling(
             mixed[0], coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
         )
@@ -64,11 +62,7 @@ uncoupled = nn.realnvp_coupling_inverse(
     base, coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
 )
 unmixed = nn.glow_mix_inverse(uncoupled[0], mixing)
-decoded_flat = nn.actnorm_inverse(
-    nn.reshape(unmixed[0], [4]), shift, log_scale
-)
-generated = nn.glow_unsqueeze(
-    nn.reshape(decoded_flat[0], [1, 1, 4])
-)
+decoded = nn.actnorm_inverse(unmixed[0], shift, log_scale)
+generated = nn.glow_unsqueeze(decoded[0])
 print("Spatial Glow packed shape:", nn.shape(packed))
 print("Spatial Glow generated shape:", nn.shape(generated))

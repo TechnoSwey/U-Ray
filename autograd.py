@@ -1914,13 +1914,27 @@ class GradTensor(Tensor):
         shift = as_grad_tensor(shift)
         log_scale = as_grad_tensor(log_scale)
         shape = self.shape()
-        if len(shape) != 1 or shape != shift.shape() or shape != log_scale.shape():
+        if not shape:
             raise RuntimeErrorUray(
-                "autoregressive_affine требует vectors одинаковой формы [D]"
+                "autoregressive_affine требует tensor [...,D]"
             )
-        values_data = self.data
-        shift_data = shift.data
-        scale_data = log_scale.data
+        width = shape[-1]
+        shared_shift = shift.shape() == [width]
+        shared_scale = log_scale.shape() == [width]
+        if not shared_shift and shift.shape() != shape:
+            raise RuntimeErrorUray(
+                "autoregressive_affine shift должен иметь форму [D] или [...,D]"
+            )
+        if not shared_scale and log_scale.shape() != shape:
+            raise RuntimeErrorUray(
+                "autoregressive_affine log_scale должен иметь форму [D] или [...,D]"
+            )
+        values_data = _flatten(self.data)
+        shift_source = _flatten(shift.data)
+        scale_source = _flatten(log_scale.data)
+        row_count = len(values_data) // width
+        shift_data = shift_source * row_count if shared_shift else shift_source
+        scale_data = scale_source * row_count if shared_scale else scale_source
         if any(
             not math.isfinite(value)
             for value in values_data + shift_data + scale_data
@@ -1942,28 +1956,59 @@ class GradTensor(Tensor):
         determinant = sum(scale_data)
 
         def output_backward(gradient):
+            gradient_flat = _flatten(gradient)
+            input_gradient = [
+                gradient_flat[index] * scales[index]
+                for index in range(len(values_data))
+            ]
+            shift_gradient_flat = list(gradient_flat)
+            scale_gradient_flat = [
+                gradient_flat[index] * values_data[index] * scales[index]
+                for index in range(len(values_data))
+            ]
+            if shared_shift:
+                shift_gradient = [0.0] * width
+                for row in range(row_count):
+                    for channel in range(width):
+                        shift_gradient[channel] += shift_gradient_flat[
+                            row * width + channel
+                        ]
+            else:
+                shift_gradient = _from_flat(shift_gradient_flat, shape)
+            if shared_scale:
+                scale_gradient = [0.0] * width
+                for row in range(row_count):
+                    for channel in range(width):
+                        scale_gradient[channel] += scale_gradient_flat[
+                            row * width + channel
+                        ]
+            else:
+                scale_gradient = _from_flat(scale_gradient_flat, shape)
             return (
-                [
-                    gradient[index] * scales[index]
-                    for index in range(len(values_data))
-                ],
-                list(gradient),
-                [
-                    gradient[index] * values_data[index] * scales[index]
-                    for index in range(len(values_data))
-                ],
+                _from_flat(input_gradient, shape),
+                shift_gradient,
+                scale_gradient,
             )
 
         def determinant_backward(gradient):
+            scale_gradient_flat = [gradient] * len(values_data)
+            if shared_scale:
+                scale_gradient = [gradient * row_count] * width
+            else:
+                scale_gradient = _from_flat(scale_gradient_flat, shape)
             return (
-                [0.0] * len(values_data),
-                [0.0] * len(values_data),
-                [gradient] * len(values_data),
+                _from_flat([0.0] * len(values_data), shape),
+                [0.0] * width if shared_shift else _from_flat(
+                    [0.0] * len(values_data), shape
+                ),
+                scale_gradient,
             )
 
         return [
             self._result_owned(
-                output, (self, shift, log_scale), output_backward
+                _from_flat(output, shape),
+                (self, shift, log_scale),
+                output_backward,
             ),
             self._result_owned(
                 determinant, (self, shift, log_scale), determinant_backward

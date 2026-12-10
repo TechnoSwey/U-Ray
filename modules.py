@@ -12,7 +12,13 @@ from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
 from data_loader import DataLoader, TransformedView
 from tensor import NativeTensorBuffer, Tensor, get_numpy, get_native
-from autograd import GradTensor, as_grad_tensor, _matrix_inverse_logdet
+from autograd import (
+    GradTensor,
+    as_grad_tensor,
+    _flatten as _autograd_flatten,
+    _from_flat as _autograd_unflatten,
+    _matrix_inverse_logdet,
+)
 from mnist import MNISTView, load_mnist_directory
 from datasets import download_mnist_directory, load_csv_dataset
 
@@ -1556,25 +1562,42 @@ class ModuleRegistry:
             values = _grad_operand("actnorm_inverse", args[0])
             shift = _grad_operand("actnorm_inverse", args[1])
             log_scale = _grad_operand("actnorm_inverse", args[2])
-            if (
-                len(values.shape()) != 1
-                or values.shape() != shift.shape()
-                or values.shape() != log_scale.shape()
-            ):
-                raise R("nn.actnorm_inverse: нужны vectors одинаковой формы [D]")
+            shape = values.shape()
+            if not shape:
+                raise R("nn.actnorm_inverse: values должен иметь форму [...,D]")
+            width = shape[-1]
+            shared_shift = shift.shape() == [width]
+            shared_scale = log_scale.shape() == [width]
+            if not shared_shift and shift.shape() != shape:
+                raise R("nn.actnorm_inverse: shift должен иметь форму [D] или [...,D]")
+            if not shared_scale and log_scale.shape() != shape:
+                raise R(
+                    "nn.actnorm_inverse: log_scale должен иметь форму [D] или [...,D]"
+                )
+            value_data = _autograd_flatten(values.data)
+            shift_data = _autograd_flatten(shift.data)
+            scale_data = _autograd_flatten(log_scale.data)
+            row_count = (
+                _pymath.prod(shape[:-1]) if len(shape) > 1 else 1
+            )
+            if shared_shift:
+                shift_data = shift_data * row_count
+            if shared_scale:
+                scale_data = scale_data * row_count
             if any(
                 not _pymath.isfinite(value)
-                for value in values.data + shift.data + log_scale.data
+                for value in value_data + shift_data + scale_data
             ):
                 raise R("nn.actnorm_inverse: значения должны быть конечными")
-            if any(abs(value) > 700.0 for value in log_scale.data):
+            if any(abs(value) > 700.0 for value in scale_data):
                 raise R("nn.actnorm_inverse: |log_scale| больше 700")
             restored = [
-                (values.data[index] - shift.data[index])
-                * _pymath.exp(-log_scale.data[index])
-                for index in range(values.shape()[0])
+                (value_data[index] - shift_data[index])
+                * _pymath.exp(-scale_data[index])
+                for index in range(len(value_data))
             ]
-            return [restored, -sum(log_scale.data)]
+            restored = _autograd_unflatten(restored, shape)
+            return [restored, -sum(scale_data)]
 
         def rbm_cd1_meanfield(args):
             if len(args) != 5:

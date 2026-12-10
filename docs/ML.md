@@ -182,7 +182,7 @@ Affine coupling для normalizing flows оставляет элементы с 
 для values, shift и log_scale. `normal_log_prob` вычисляет differentiable
 log-density стандартного Gaussian base. `flow_train.ur` обучает стек affine
 flows максимизацией log-likelihood и декодирует base sample.
-`realnvp_coupling` принимает `[... ,D]` и строит на каждой позиции
+`realnvp_coupling` принимает `[...,D]` и строит на каждой позиции
 data-dependent conditioner
 `tanh(masked_values · W + b)`, разделяет его выход на shift/log-scale и
 обучается end-to-end; ограничение масштаба задаёт `scale_limit`.

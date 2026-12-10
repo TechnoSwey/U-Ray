@@ -1367,6 +1367,27 @@ class AutogradTests(unittest.TestCase):
         merged.sum_all().backward()
         self.assertEqual(values.grad, [[[1.0, 1.0, 1.0, 1.0]]])
 
+    def test_spatial_actnorm_shared_channel_parameters(self):
+        values = GradTensor([[[0.2, -0.1], [0.4, 0.7]]], True)
+        shift = GradTensor([0.1, -0.2], True)
+        log_scale = GradTensor([0.05, -0.03], True)
+        transformed, logdet = self.nn.members["actnorm_forward"].fn([
+            values, shift, log_scale,
+        ])
+        self.assertEqual(transformed.shape(), [1, 2, 2])
+        self.assertAlmostEqual(logdet.item(), 2 * (0.05 - 0.03))
+        inverse, inverse_logdet = self.nn.members["actnorm_inverse"].fn([
+            transformed, shift, log_scale,
+        ])
+        for row, expected_row in zip(inverse, values.data):
+            for actual, expected in zip(row, expected_row):
+                for actual_value, expected_value in zip(actual, expected):
+                    self.assertAlmostEqual(actual_value, expected_value, places=12)
+        self.assertAlmostEqual(logdet.item() + inverse_logdet, 0.0, places=12)
+        transformed.sum_all().add(logdet).backward()
+        self.assertEqual(len(shift.grad), 2)
+        self.assertEqual(len(log_scale.grad), 2)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
