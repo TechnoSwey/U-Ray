@@ -1466,6 +1466,42 @@ class AutogradTests(unittest.TestCase):
             self.assertAlmostEqual(key.grad[index], numeric, places=6)
         self.assertEqual(len(value.grad), 2)
 
+    def test_memory_erase_add_update_gradients(self):
+        memory_data = [[0.8, -0.2], [-0.1, 0.9]]
+        attention_data = [0.7, 0.3]
+        erase_data = [0.2, 0.5]
+        add_data = [0.1, -0.4]
+        upstream = [[0.2, -0.4], [0.7, 0.1]]
+        memory = GradTensor(memory_data, True)
+        attention = GradTensor(attention_data, True)
+        erase = GradTensor(erase_data, True)
+        add = GradTensor(add_data, True)
+        updated = self.nn.members["memory_update"].fn([
+            memory, attention, erase, add,
+        ])
+        updated.mul(upstream).sum_all().backward()
+
+        epsilon = 1e-6
+        def objective(erase_values):
+            output = GradTensor.memory_update(
+                memory_data, attention_data, erase_values, add_data
+            ).data
+            return sum(
+                output[row][column] * upstream[row][column]
+                for row in range(len(output))
+                for column in range(len(output[row]))
+            )
+
+        for index in range(len(erase_data)):
+            plus = list(erase_data)
+            minus = list(erase_data)
+            plus[index] += epsilon
+            minus[index] -= epsilon
+            numeric = (objective(plus) - objective(minus)) / (2 * epsilon)
+            self.assertAlmostEqual(erase.grad[index], numeric, places=6)
+        self.assertEqual(len(attention.grad), 2)
+        self.assertEqual(len(add.grad), 2)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

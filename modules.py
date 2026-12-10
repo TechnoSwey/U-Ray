@@ -266,6 +266,19 @@ class ModuleRegistry:
                 memory, key, value, rate, temperature
             )
 
+        def memory_update(args):
+            if len(args) != 4:
+                raise R(
+                    "nn.memory_update ожидает memory, attention, erase, add"
+                )
+            memory = _grad_operand("memory_update", args[0])
+            attention = _grad_operand("memory_update", args[1])
+            erase = _grad_operand("memory_update", args[2])
+            add = _grad_operand("memory_update", args[3])
+            return GradTensor.memory_update(
+                memory, attention, erase, add
+            )
+
         def grad_reshape(args):
             if len(args) != 2: raise R("nn.reshape ожидает tensor и shape")
             if not isinstance(args[1], list):
@@ -8775,6 +8788,7 @@ class ModuleRegistry:
             "som_update": Builtin("som_update", som_update),
             "memory_read": Builtin("memory_read", memory_read),
             "memory_write": Builtin("memory_write", memory_write),
+            "memory_update": Builtin("memory_update", memory_update),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
             "gng_insert": Builtin("gng_insert", gng_insert),

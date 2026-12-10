@@ -5987,6 +5987,92 @@ class GradTensor(Tensor):
             backward,
         )
 
+    @staticmethod
+    def memory_update(memory, attention, erase, add):
+        memory = as_grad_tensor(memory)
+        attention = as_grad_tensor(attention)
+        erase = as_grad_tensor(erase)
+        add = as_grad_tensor(add)
+        memory_shape = memory.shape()
+        if (
+            len(memory_shape) != 2
+            or memory_shape[0] <= 0
+            or memory_shape[1] <= 0
+            or attention.shape() != [memory_shape[0]]
+            or erase.shape() != [memory_shape[1]]
+            or add.shape() != [memory_shape[1]]
+        ):
+            raise RuntimeErrorUray(
+                "memory_update ожидает memory [slots,features], "
+                "attention [slots], erase/add [features]"
+            )
+        slots, features = memory_shape
+        memory_values = _flatten(memory.data)
+        attention_values = _flatten(attention.data)
+        erase_values = _flatten(erase.data)
+        add_values = _flatten(add.data)
+        if any(
+            not math.isfinite(value)
+            for value in (
+                memory_values + attention_values + erase_values + add_values
+            )
+        ):
+            raise RuntimeErrorUray("memory_update требует конечные значения")
+        if any(value < 0.0 or value > 1.0 for value in attention_values):
+            raise RuntimeErrorUray(
+                "memory_update attention должен быть в диапазоне [0,1]"
+            )
+        if any(value < 0.0 or value > 1.0 for value in erase_values):
+            raise RuntimeErrorUray(
+                "memory_update erase должен быть в диапазоне [0,1]"
+            )
+        output = [
+            memory_values[slot * features + feature]
+            * (1.0 - attention_values[slot] * erase_values[feature])
+            + attention_values[slot] * add_values[feature]
+            for slot in range(slots)
+            for feature in range(features)
+        ]
+        if any(not math.isfinite(value) for value in output):
+            raise RuntimeErrorUray("memory_update output переполнен")
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_memory = [0.0] * len(memory_values)
+            grad_attention = [0.0] * slots
+            grad_erase = [0.0] * features
+            grad_add = [0.0] * features
+            for slot in range(slots):
+                for feature in range(features):
+                    index = slot * features + feature
+                    grad = grad_output[index]
+                    memory_value = memory_values[index]
+                    weight = attention_values[slot]
+                    erase_value = erase_values[feature]
+                    add_value = add_values[feature]
+                    grad_memory[index] = (
+                        grad * (1.0 - weight * erase_value)
+                    )
+                    grad_attention[slot] += grad * (
+                        -memory_value * erase_value + add_value
+                    )
+                    grad_erase[feature] -= (
+                        grad * weight * memory_value
+                    )
+                    grad_add[feature] += grad * weight
+            return (
+                _from_flat(grad_memory, memory_shape),
+                grad_attention,
+                grad_erase,
+                grad_add,
+            )
+
+        return memory._result_owned(
+            _from_flat(output, memory_shape),
+            (memory, attention, erase, add),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,
