@@ -375,6 +375,45 @@ class ModuleRegistry:
                 noise, schedule["alpha_bars"], timesteps
             )
 
+        def diffusion_p_sample(args):
+            if len(args) not in (4, 5):
+                raise R(
+                    "nn.diffusion_p_sample ожидает schedule, noisy, timesteps, "
+                    "predicted_noise и необязательный noise"
+                )
+            schedule, noisy_source, timesteps, predicted_source = args[:4]
+            if (
+                not isinstance(schedule, DictValue)
+                or "kind" not in schedule
+                or schedule["kind"] != "diffusion_schedule"
+                or "betas" not in schedule
+                or "alpha_bars" not in schedule
+            ):
+                raise R("nn.diffusion_p_sample: требуется diffusion_schedule")
+            noisy = _grad_operand("diffusion_p_sample", noisy_source)
+            predicted_noise = _grad_operand(
+                "diffusion_p_sample", predicted_source
+            )
+            if len(args) == 5:
+                noise = _grad_operand("diffusion_p_sample", args[4])
+            else:
+                def random_normal(shape):
+                    if not shape:
+                        return _pyrandom.gauss(0.0, 1.0)
+                    return [
+                        random_normal(shape[1:])
+                        for _ in range(shape[0])
+                    ]
+
+                noise = random_normal(noisy.shape())
+            return noisy.diffusion_p_sample(
+                predicted_noise,
+                schedule["betas"],
+                schedule["alpha_bars"],
+                timesteps,
+                noise,
+            )
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7213,6 +7252,9 @@ class ModuleRegistry:
             ),
             "diffusion_q_sample": Builtin(
                 "diffusion_q_sample", diffusion_q_sample
+            ),
+            "diffusion_p_sample": Builtin(
+                "diffusion_p_sample", diffusion_p_sample
             ),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(

@@ -922,10 +922,16 @@ beta_start=0.0001, beta_end=0.02)` и дифференцируемый
 линейные betas и cumulative alpha-bars; `timesteps` — индекс для одного
 тензора или список индексов по первой batch-оси. Forward вычисляет
 `sqrt(alpha_bar[t])*clean + sqrt(1-alpha_bar[t])*noise`, backward передаёт
-градиенты к `clean` и `noise`. Reverse samplers и полноценный noise-prediction
-trainer пока не реализованы; пример
+градиенты к `clean` и `noise`.
+
+`nn.diffusion_p_sample(schedule, noisy, timesteps, predicted_noise[, noise])`
+делает один DDPM reverse step по оценке шума модели. Если `noise` передан,
+результат воспроизводим; иначе U-Ray создаёт Gaussian noise встроенным
+генератором. Градиенты проходят к `noisy` и `predicted_noise`. Полный цикл
+обратного сэмплирования и готовый noise-prediction trainer пока не реализованы;
+пример
 [`examples/diffusion_forward.ur`](../examples/diffusion_forward.ur) проверяет
-forward-process и градиенты.
+forward-process, reverse step и градиенты.
 
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 

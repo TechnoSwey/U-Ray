@@ -827,6 +827,63 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["diffusion_schedule"].fn([4, 0.1, 1.0])
 
+    def test_diffusion_p_sample_and_gradients(self):
+        schedule = self.nn.members["diffusion_schedule"].fn([
+            3, 0.1, 0.3,
+        ])
+        noisy = [[0.8, -0.2], [0.3, 0.9]]
+        predicted = [[0.4, -0.7], [-0.1, 0.6]]
+        noise = [[1.0, -1.0], [0.5, 2.0]]
+        probe = [[0.7, -0.3], [1.2, 0.4]]
+
+        def evaluate(x_value, predicted_value, noise_value):
+            return self.nn.members["diffusion_p_sample"].fn([
+                schedule, x_value, [0, 2], predicted_value, noise_value,
+            ])
+
+        def objective_noisy(value):
+            return evaluate(value, predicted, noise).mul(probe).sum_all().item()
+
+        def objective_predicted(value):
+            return evaluate(noisy, value, noise).mul(probe).sum_all().item()
+
+        def objective_noise(value):
+            return evaluate(noisy, predicted, value).mul(probe).sum_all().item()
+
+        noisy_tensor = GradTensor(noisy, requires_grad=True)
+        predicted_tensor = GradTensor(predicted, requires_grad=True)
+        noise_tensor = GradTensor(noise, requires_grad=True)
+        sample = self.nn.members["diffusion_p_sample"].fn([
+            schedule, noisy_tensor, [0, 2], predicted_tensor, noise_tensor,
+        ])
+        beta = schedule["betas"][0]
+        alpha_bar = schedule["alpha_bars"][0]
+        expected_t0 = (
+            noisy[0][0] - beta / math.sqrt(1.0 - alpha_bar) * predicted[0][0]
+        ) / math.sqrt(1.0 - beta)
+        self.assertAlmostEqual(sample.data[0][0], expected_t0, places=7)
+        sample.mul(probe).sum_all().backward()
+        self.assertAlmostEqual(
+            noisy_tensor.grad[1][0],
+            _finite_difference(objective_noisy, noisy, [1, 0]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            predicted_tensor.grad[0][1],
+            _finite_difference(objective_predicted, predicted, [0, 1]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            noise_tensor.grad[1][1],
+            _finite_difference(objective_noise, noise, [1, 1]),
+            places=6,
+        )
+        self.assertEqual(noise_tensor.grad[0], [0.0, 0.0])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_p_sample"].fn([
+                schedule, noisy, [0, 3], predicted, noise,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

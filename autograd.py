@@ -793,6 +793,173 @@ class GradTensor(Tensor):
 
         return self._result_owned(result, (self, noise), backward)
 
+    def diffusion_p_sample(self, predicted_noise, betas, alpha_bars,
+                           timesteps, noise):
+        """One DDPM reverse step with gradients to x_t and predicted epsilon."""
+        predicted_noise = as_grad_tensor(predicted_noise)
+        noise = as_grad_tensor(noise)
+        shape = self.shape()
+        if (
+            shape != predicted_noise.shape()
+            or shape != noise.shape()
+            or not shape
+        ):
+            raise RuntimeErrorUray(
+                "diffusion_p_sample: noisy, predicted_noise и noise должны "
+                "иметь одинаковую непустую форму"
+            )
+        if (
+            not isinstance(betas, (list, tuple))
+            or not betas
+            or not isinstance(alpha_bars, (list, tuple))
+            or len(alpha_bars) != len(betas)
+        ):
+            raise RuntimeErrorUray(
+                "diffusion_p_sample: betas и alpha_bars должны быть "
+                "непустыми списками одинаковой длины"
+            )
+
+        checked = []
+        for index, (beta, alpha_bar) in enumerate(zip(betas, alpha_bars)):
+            if (
+                not isinstance(beta, (int, float))
+                or isinstance(beta, bool)
+                or not math.isfinite(beta)
+                or beta <= 0.0
+                or beta >= 1.0
+                or not isinstance(alpha_bar, (int, float))
+                or isinstance(alpha_bar, bool)
+                or not math.isfinite(alpha_bar)
+                or alpha_bar <= 0.0
+                or alpha_bar > 1.0
+            ):
+                raise RuntimeErrorUray(
+                    f"diffusion_p_sample: некорректный schedule в индексе {index}"
+                )
+            checked.append((float(beta), float(alpha_bar)))
+
+        batched = len(shape) > 1
+        batch_size = shape[0] if batched else 1
+        if isinstance(timesteps, int) and not isinstance(timesteps, bool):
+            timestep_values = [timesteps] * batch_size
+        elif (
+            batched
+            and isinstance(timesteps, (list, tuple))
+            and len(timesteps) == batch_size
+        ):
+            timestep_values = list(timesteps)
+        else:
+            raise RuntimeErrorUray(
+                "diffusion_p_sample: t должен быть целым индексом или "
+                "списком индексов по batch"
+            )
+
+        coefficients = []
+        for timestep in timestep_values:
+            if (
+                not isinstance(timestep, int)
+                or isinstance(timestep, bool)
+                or timestep < 0
+                or timestep >= len(checked)
+            ):
+                raise RuntimeErrorUray(
+                    "diffusion_p_sample: timestep вне диапазона schedule"
+                )
+            beta, alpha_bar = checked[timestep]
+            alpha = 1.0 - beta
+            alpha_bar_previous = (
+                checked[timestep - 1][1] if timestep > 0 else 1.0
+            )
+            denominator = math.sqrt(max(0.0, 1.0 - alpha_bar))
+            if alpha <= 0.0 or denominator <= 0.0:
+                raise RuntimeErrorUray(
+                    "diffusion_p_sample: schedule даёт нулевой знаменатель"
+                )
+            mean_x_scale = 1.0 / math.sqrt(alpha)
+            mean_noise_scale = (
+                -beta / (math.sqrt(alpha) * denominator)
+            )
+            variance = (
+                beta * (1.0 - alpha_bar_previous) / (1.0 - alpha_bar)
+            )
+            coefficients.append((
+                mean_x_scale,
+                mean_noise_scale,
+                math.sqrt(max(0.0, variance)),
+            ))
+
+        noisy_data = (
+            self.data.to_nested()
+            if isinstance(self.data, NativeTensorBuffer) else self.data
+        )
+        predicted_data = (
+            predicted_noise.data.to_nested()
+            if isinstance(predicted_noise.data, NativeTensorBuffer)
+            else predicted_noise.data
+        )
+        noise_data = (
+            noise.data.to_nested()
+            if isinstance(noise.data, NativeTensorBuffer) else noise.data
+        )
+
+        def reverse_step(x_t, epsilon, z, scales):
+            x_scale, epsilon_scale, variance_scale = scales
+            return _zip_map(
+                _zip_map(
+                    _map(x_t, lambda value: value * x_scale),
+                    _map(epsilon, lambda value: value * epsilon_scale),
+                    lambda left, right: left + right,
+                ),
+                _map(z, lambda value: value * variance_scale),
+                lambda mean, random_component: mean + random_component,
+            )
+
+        if batched:
+            result = [
+                reverse_step(
+                    noisy_data[index],
+                    predicted_data[index],
+                    noise_data[index],
+                    coefficients[index],
+                )
+                for index in range(batch_size)
+            ]
+        else:
+            result = reverse_step(
+                noisy_data,
+                predicted_data,
+                noise_data,
+                coefficients[0],
+            )
+
+        def backward(grad):
+            if isinstance(grad, NativeTensorBuffer):
+                grad = grad.to_nested()
+
+            def scaled_batch_grad(scale_index):
+                if batched:
+                    return [
+                        _map(
+                            grad[index],
+                            lambda value: value * coefficients[index][scale_index],
+                        )
+                        for index in range(batch_size)
+                    ]
+                return _map(
+                    grad,
+                    lambda value: value * coefficients[0][scale_index],
+                )
+
+            return (
+                scaled_batch_grad(0),
+                scaled_batch_grad(1),
+                scaled_batch_grad(2),
+            )
+
+        return self._result_owned(
+            result, (self, predicted_noise, noise), backward
+        )
+
     def matmul(self, other):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()

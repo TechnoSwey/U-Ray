@@ -219,7 +219,9 @@ diffusion_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/diffusion_forward.ur" 2>&1
 )"
 if [[ "$diffusion_output" == *"Forward process sum:"* ]] && \
-    [[ "$diffusion_output" == *"Noise gradient:"* ]]; then
+    [[ "$diffusion_output" == *"Noise gradient:"* ]] && \
+    [[ "$diffusion_output" == *"Reverse step sum:"* ]] && \
+    [[ "$diffusion_output" == *"Predicted-noise gradient:"* ]]; then
     echo "PASS cli_diffusion_forward"
     PASS=$((PASS + 1))
 else
