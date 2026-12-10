@@ -903,6 +903,16 @@ Backward распределяет градиент по четырём сосе�
 ./uray examples/upsample_trilinear3d.ur --backend=native
 ```
 
+Для VAE доступны `nn.reparameterize(mean, log_variance[, epsilon])` и
+`nn.kl_divergence_standard_normal(mean, log_variance)`. При отсутствии `epsilon`
+первый вызов использует стандартный normal sampler из встроенного RNG
+(`nn.rand_seed` задаёт seed); явный `epsilon` позволяет воспроизводить тесты.
+Оба входа должны иметь одинаковую непустую форму. KL складывает латентные
+признаки по последней оси и усредняет по ведущим batch-осям, с аналитическими
+градиентами для `mean` и `log_variance`. Эти кирпичики не означают, что U-Ray
+уже поставляет готовую каноническую VAE: encoder, decoder и reconstruction
+objective собираются из остальных дифференцируемых операций.
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

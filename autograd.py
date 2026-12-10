@@ -585,6 +585,109 @@ class GradTensor(Tensor):
             backward,
         )
 
+    def reparameterize(self, log_variance, epsilon):
+        """Sample z = mean + exp(log_variance / 2) * epsilon."""
+        log_variance = as_grad_tensor(log_variance)
+        epsilon = as_grad_tensor(epsilon)
+        mean_shape = self.shape()
+        if (
+            mean_shape != log_variance.shape()
+            or mean_shape != epsilon.shape()
+            or not mean_shape
+        ):
+            raise RuntimeErrorUray(
+                "reparameterize: mean, log_variance и epsilon должны иметь "
+                "одинаковую непустую форму"
+            )
+        try:
+            std = _map(
+                log_variance.data,
+                lambda value: math.exp(0.5 * float(value)),
+            )
+            scaled_noise = _zip_map(
+                std, epsilon.data, lambda scale, noise: scale * float(noise)
+            )
+            result = _zip_map(
+                self.data, scaled_noise, lambda mean, noise: float(mean) + noise
+            )
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RuntimeErrorUray(
+                f"reparameterize: некорректное log_variance/epsilon: {error}"
+            ) from error
+        if any(
+            not math.isfinite(value)
+            for value in _flatten(result)
+        ):
+            raise RuntimeErrorUray("reparameterize: результат не конечен")
+
+        def backward(grad):
+            grad_mean = _map(grad, float)
+            grad_log_variance = _zip_map(
+                grad,
+                _zip_map(
+                    std,
+                    epsilon.data,
+                    lambda scale, noise: 0.5 * scale * float(noise),
+                ),
+                lambda value, local: float(value) * local,
+            )
+            return grad_mean, grad_log_variance
+
+        return self._result_owned(result, (self, log_variance), backward)
+
+    def kl_divergence_standard_normal(self, log_variance):
+        """KL(q||N(0,1)): sum latent features, mean over leading samples."""
+        log_variance = as_grad_tensor(log_variance)
+        shape = self.shape()
+        if shape != log_variance.shape() or not shape:
+            raise RuntimeErrorUray(
+                "kl_divergence_standard_normal: mean и log_variance должны "
+                "иметь одинаковую непустую форму"
+            )
+        sample_count = math.prod(shape[:-1]) if len(shape) > 1 else 1
+        try:
+            terms = _zip_map(
+                self.data,
+                log_variance.data,
+                lambda mean, log_var: 0.5 * (
+                    float(mean) * float(mean)
+                    + math.exp(float(log_var))
+                    - 1.0
+                    - float(log_var)
+                ),
+            )
+            result = _sum_data(terms) / sample_count
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RuntimeErrorUray(
+                f"kl_divergence_standard_normal: некорректный вход: {error}"
+            ) from error
+        if not math.isfinite(result):
+            raise RuntimeErrorUray(
+                "kl_divergence_standard_normal: результат не конечен"
+            )
+
+        def backward(grad):
+            if not isinstance(grad, (int, float)) or not math.isfinite(grad):
+                raise RuntimeErrorUray(
+                    "kl_divergence_standard_normal: градиент должен быть конечным scalar"
+                )
+            grad_mean = _map(
+                self.data,
+                lambda mean: float(grad) * float(mean) / sample_count,
+            )
+            grad_log_variance = _map(
+                log_variance.data,
+                lambda value: float(grad)
+                * 0.5
+                * (math.exp(float(value)) - 1.0)
+                / sample_count,
+            )
+            return grad_mean, grad_log_variance
+
+        return self._result_owned(
+            float(result), (self, log_variance), backward
+        )
+
     def matmul(self, other):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()

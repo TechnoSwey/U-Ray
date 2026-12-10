@@ -1,6 +1,7 @@
 import array
 import copy
 import math
+import random
 import tempfile
 import unittest
 import weakref
@@ -677,6 +678,97 @@ class AutogradTests(unittest.TestCase):
         self.assertTrue(math.isfinite(loss.item()))
         for row in logits.grad:
             self.assertAlmostEqual(sum(row), 0.0, places=12)
+
+    def test_vae_reparameterize_gradient_matches_finite_difference(self):
+        mean = [[0.1, -0.2], [0.3, 0.4]]
+        log_variance = [[-0.5, 0.2], [0.1, -0.3]]
+        epsilon = [[1.0, -1.0], [0.5, 2.0]]
+        probe = [[0.7, -0.3], [1.2, 0.4]]
+
+        def objective_mean(value):
+            return GradTensor(value).reparameterize(
+                log_variance, epsilon
+            ).mul(probe).sum_all().item()
+
+        def objective_log_variance(value):
+            return GradTensor(mean).reparameterize(
+                value, epsilon
+            ).mul(probe).sum_all().item()
+
+        mean_tensor = GradTensor(mean, requires_grad=True)
+        logvar_tensor = GradTensor(log_variance, requires_grad=True)
+        sampled = self.nn.members["reparameterize"].fn([
+            mean_tensor, logvar_tensor, epsilon,
+        ])
+        sampled.mul(probe).sum_all().backward()
+        self.assertEqual(sampled.shape(), [2, 2])
+        self.assertAlmostEqual(
+            mean_tensor.grad[1][0],
+            _finite_difference(objective_mean, mean, [1, 0]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            logvar_tensor.grad[0][1],
+            _finite_difference(
+                objective_log_variance, log_variance, [0, 1]
+            ),
+            places=6,
+        )
+
+        random_state = random.getstate()
+        try:
+            self.nn.members["rand_seed"].fn([8127])
+            first = self.nn.members["reparameterize"].fn([
+                mean, log_variance,
+            ]).data
+            self.nn.members["rand_seed"].fn([8127])
+            second = self.nn.members["reparameterize"].fn([
+                mean, log_variance,
+            ]).data
+            self.assertEqual(first, second)
+        finally:
+            random.setstate(random_state)
+
+        with self.assertRaises(RuntimeErrorUray):
+            mean_tensor.reparameterize(logvar_tensor, [[0.0]])
+
+    def test_vae_kl_divergence_gradient_matches_finite_difference(self):
+        mean = [[0.1, -0.2], [0.3, 0.4]]
+        log_variance = [[-0.5, 0.2], [0.1, -0.3]]
+
+        def objective_mean(value):
+            return GradTensor(value).kl_divergence_standard_normal(
+                log_variance
+            ).item()
+
+        def objective_log_variance(value):
+            return GradTensor(mean).kl_divergence_standard_normal(value).item()
+
+        mean_tensor = GradTensor(mean, requires_grad=True)
+        logvar_tensor = GradTensor(log_variance, requires_grad=True)
+        loss = self.nn.members["kl_divergence_standard_normal"].fn([
+            mean_tensor, logvar_tensor,
+        ])
+        loss.backward()
+        self.assertTrue(math.isfinite(loss.item()))
+        self.assertAlmostEqual(
+            mean_tensor.grad[1][0],
+            _finite_difference(objective_mean, mean, [1, 0]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            logvar_tensor.grad[0][1],
+            _finite_difference(
+                objective_log_variance, log_variance, [0, 1]
+            ),
+            places=6,
+        )
+        zero_mean = GradTensor([[0.0, 0.0]], requires_grad=True)
+        zero_logvar = GradTensor([[0.0, 0.0]], requires_grad=True)
+        zero_kl = zero_mean.kl_divergence_standard_normal(zero_logvar)
+        self.assertAlmostEqual(zero_kl.item(), 0.0)
+        with self.assertRaises(RuntimeErrorUray):
+            mean_tensor.kl_divergence_standard_normal([[0.0]])
 
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)

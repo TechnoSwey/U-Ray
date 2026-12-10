@@ -27,7 +27,7 @@
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
-| 6 | Вариационные автоэнкодеры | Частично | Сэмплирование, reparameterization и KL-divergence |
+| 6 | Вариационные автоэнкодеры | Частично | Canonical trainable model, decoder and reconstruction objective |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Пробел | Noise schedules, сэмплеры и variance-preserving losses |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
@@ -69,7 +69,8 @@ BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
 Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное sinusoidal
 positional encoding, differentiable `nn.index_select`/`nn.index_add` для
 gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает
-целочисленные token IDs.
+целочисленные token IDs. VAE-путь включает `nn.reparameterize` и
+`nn.kl_divergence_standard_normal` с аналитическими градиентами.
 
 ## Очерёдность расширения
 

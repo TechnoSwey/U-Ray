@@ -188,6 +188,19 @@ upsample_trilinear3d_output="$(
 check_cli "cli_upsample_trilinear3d" "$upsample_trilinear3d_output" \
     "Trilinear upsample output: <Tensor shape=[1, 4, 4, 4]>"
 
+vae_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/vae_reparameterization.ur" 2>&1
+)"
+if [[ "$vae_output" == *"VAE KL:"* ]] && \
+    [[ "$vae_output" == *"Mean gradient:"* ]]; then
+    echo "PASS cli_vae_reparameterization"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_vae_reparameterization"
+    echo "$vae_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

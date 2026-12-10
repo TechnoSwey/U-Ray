@@ -271,6 +271,41 @@ class ModuleRegistry:
             if len(args) != 1: raise R("nn.mean ожидает 1 аргумент")
             return _grad_operand("mean", args[0]).mean()
 
+        def grad_reparameterize(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.reparameterize ожидает mean, log_variance "
+                    "и необязательный epsilon"
+                )
+            mean = _grad_operand("reparameterize", args[0])
+            log_variance = _grad_operand("reparameterize", args[1])
+            if len(args) == 3:
+                epsilon = _grad_operand("reparameterize", args[2])
+            else:
+                shape = mean.shape()
+
+                def random_normal(shape):
+                    if not shape:
+                        return _pyrandom.gauss(0.0, 1.0)
+                    return [
+                        random_normal(shape[1:])
+                        for _ in range(shape[0])
+                    ]
+
+                epsilon = random_normal(shape)
+            return mean.reparameterize(log_variance, epsilon)
+
+        def grad_kl_divergence_standard_normal(args):
+            if len(args) != 2:
+                raise R(
+                    "nn.kl_divergence_standard_normal ожидает mean и log_variance"
+                )
+            mean = _grad_operand("kl_divergence_standard_normal", args[0])
+            log_variance = _grad_operand(
+                "kl_divergence_standard_normal", args[1]
+            )
+            return mean.kl_divergence_standard_normal(log_variance)
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7097,6 +7132,13 @@ class ModuleRegistry:
             "index_add": Builtin("index_add", grad_index_add),
             "reduce_sum": Builtin("reduce_sum", grad_sum),
             "mean": Builtin("mean", grad_mean),
+            "reparameterize": Builtin(
+                "reparameterize", grad_reparameterize
+            ),
+            "kl_divergence_standard_normal": Builtin(
+                "kl_divergence_standard_normal",
+                grad_kl_divergence_standard_normal,
+            ),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices
