@@ -538,6 +538,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+selective_ssm_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/selective_ssm.ur" 2>&1
+)"
+if [[ "$selective_ssm_output" == *"Selective SSM output shape: [4, 1]"* ]] && \
+    [[ "$selective_ssm_output" == *"Selective SSM gate shape: [1, 1]"* ]]; then
+    echo "PASS cli_selective_ssm"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_selective_ssm"
+    echo "$selective_ssm_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

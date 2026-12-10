@@ -7057,6 +7057,243 @@ class GradTensor(Tensor):
             ),
         ]
 
+    @staticmethod
+    def selective_ssm_scan(
+        inputs, input_kernel, decay_kernel, output_kernel, initial_state=None
+    ):
+        inputs = as_grad_tensor(inputs)
+        input_kernel = as_grad_tensor(input_kernel)
+        decay_kernel = as_grad_tensor(decay_kernel)
+        output_kernel = as_grad_tensor(output_kernel)
+        inputs_shape = inputs.shape()
+        input_kernel_shape = input_kernel.shape()
+        decay_kernel_shape = decay_kernel.shape()
+        output_kernel_shape = output_kernel.shape()
+        if (
+            len(inputs_shape) != 2
+            or inputs_shape[0] <= 0
+            or inputs_shape[1] <= 0
+            or len(input_kernel_shape) != 2
+            or input_kernel_shape[0] != inputs_shape[1]
+            or input_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "selective_ssm_scan ожидает inputs [time,input] "
+                "и input_kernel [input,state]"
+            )
+        steps, input_size = inputs_shape
+        state_size = input_kernel_shape[1]
+        if (
+            decay_kernel_shape != [input_size, state_size]
+            or len(output_kernel_shape) != 2
+            or output_kernel_shape[0] != state_size
+            or output_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "selective_ssm_scan ожидает decay_kernel [input,state] "
+                "и output_kernel [state,output]"
+            )
+        output_size = output_kernel_shape[1]
+        if initial_state is None:
+            initial_state = as_grad_tensor([0.0] * state_size)
+        else:
+            initial_state = as_grad_tensor(initial_state)
+        if initial_state.shape() != [state_size]:
+            raise RuntimeErrorUray(
+                "selective_ssm_scan initial_state должен иметь форму [state]"
+            )
+        input_values = _flatten(inputs.data)
+        input_kernel_values = _flatten(input_kernel.data)
+        decay_kernel_values = _flatten(decay_kernel.data)
+        output_kernel_values = _flatten(output_kernel.data)
+        initial_values = _flatten(initial_state.data)
+        all_values = (
+            input_values
+            + input_kernel_values
+            + decay_kernel_values
+            + output_kernel_values
+            + initial_values
+        )
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray(
+                "selective_ssm_scan требует конечные значения"
+            )
+
+        previous_states = []
+        candidate_states = []
+        gates = []
+        states = []
+        output_values = []
+        state = list(initial_values)
+        for step in range(steps):
+            input_offset = step * input_size
+            current_input = input_values[
+                input_offset:input_offset + input_size
+            ]
+            candidate = [
+                sum(
+                    current_input[input_index]
+                    * input_kernel_values[
+                        input_index * state_size + state_index
+                    ]
+                    for input_index in range(input_size)
+                )
+                for state_index in range(state_size)
+            ]
+            logits = [
+                sum(
+                    current_input[input_index]
+                    * decay_kernel_values[
+                        input_index * state_size + state_index
+                    ]
+                    for input_index in range(input_size)
+                )
+                for state_index in range(state_size)
+            ]
+            gate = [
+                (
+                    1.0 / (1.0 + math.exp(-value))
+                    if value >= 0.0
+                    else math.exp(value) / (1.0 + math.exp(value))
+                )
+                for value in logits
+            ]
+            next_state = [
+                gate[index] * state[index]
+                + (1.0 - gate[index]) * candidate[index]
+                for index in range(state_size)
+            ]
+            previous_states.append(list(state))
+            candidate_states.append(candidate)
+            gates.append(gate)
+            states.append(next_state)
+            output_values.extend(
+                sum(
+                    next_state[state_index]
+                    * output_kernel_values[
+                        state_index * output_size + output_index
+                    ]
+                    for state_index in range(state_size)
+                )
+                for output_index in range(output_size)
+            )
+            state = next_state
+        final_state = list(state)
+        if any(
+            not math.isfinite(value)
+            for value in output_values + final_state
+        ):
+            raise RuntimeErrorUray(
+                "selective_ssm_scan output переполнен"
+            )
+
+        def backward(grad_output=None, grad_final=None):
+            grad_outputs = (
+                [0.0] * (steps * output_size)
+                if grad_output is None
+                else _flatten(grad_output)
+            )
+            grad_final_values = (
+                [0.0] * state_size
+                if grad_final is None
+                else _flatten(grad_final)
+            )
+            grad_inputs = [0.0] * len(input_values)
+            grad_input_kernel = [0.0] * len(input_kernel_values)
+            grad_decay_kernel = [0.0] * len(decay_kernel_values)
+            grad_output_kernel = [0.0] * len(output_kernel_values)
+            grad_state = list(grad_final_values)
+            for step in range(steps - 1, -1, -1):
+                input_offset = step * input_size
+                output_offset = step * output_size
+                current_input = input_values[
+                    input_offset:input_offset + input_size
+                ]
+                previous_state = previous_states[step]
+                candidate = candidate_states[step]
+                gate = gates[step]
+                current_state = states[step]
+                grad_pre_state = list(grad_state)
+                for state_index in range(state_size):
+                    for output_index in range(output_size):
+                        grad = grad_outputs[output_offset + output_index]
+                        kernel_index = (
+                            state_index * output_size + output_index
+                        )
+                        grad_pre_state[state_index] += (
+                            grad
+                            * output_kernel_values[kernel_index]
+                        )
+                        grad_output_kernel[kernel_index] += (
+                            current_state[state_index] * grad
+                        )
+                next_grad_state = [0.0] * state_size
+                for state_index in range(state_size):
+                    grad = grad_pre_state[state_index]
+                    grad_gate = (
+                        grad
+                        * (
+                            previous_state[state_index]
+                            - candidate[state_index]
+                        )
+                    )
+                    grad_candidate = (
+                        grad * (1.0 - gate[state_index])
+                    )
+                    next_grad_state[state_index] = (
+                        grad * gate[state_index]
+                    )
+                    grad_logit = (
+                        grad_gate
+                        * gate[state_index]
+                        * (1.0 - gate[state_index])
+                    )
+                    for input_index in range(input_size):
+                        input_index_flat = input_offset + input_index
+                        input_kernel_index = (
+                            input_index * state_size + state_index
+                        )
+                        grad_inputs[input_index_flat] += (
+                            grad_candidate
+                            * input_kernel_values[input_kernel_index]
+                            + grad_logit
+                            * decay_kernel_values[input_kernel_index]
+                        )
+                        grad_input_kernel[input_kernel_index] += (
+                            current_input[input_index] * grad_candidate
+                        )
+                        grad_decay_kernel[input_kernel_index] += (
+                            current_input[input_index] * grad_logit
+                        )
+                grad_state = next_grad_state
+            return (
+                _from_flat(grad_inputs, inputs_shape),
+                _from_flat(grad_input_kernel, input_kernel_shape),
+                _from_flat(grad_decay_kernel, decay_kernel_shape),
+                _from_flat(grad_output_kernel, output_kernel_shape),
+                _from_flat(grad_state, [state_size]),
+            )
+
+        parents = (
+            inputs,
+            input_kernel,
+            decay_kernel,
+            output_kernel,
+            initial_state,
+        )
+        return [
+            inputs._result_owned(
+                _from_flat(output_values, [steps, output_size]),
+                parents,
+                lambda gradient: backward(grad_output=gradient),
+            ),
+            inputs._result_owned(
+                _from_flat(final_state, [state_size]),
+                parents,
+                lambda gradient: backward(grad_final=gradient),
+            ),
+        ]
+
     def multihead_attention(
         self,
         weights,

@@ -36,7 +36,7 @@
 | 12 | Сети с внешней памятью | Основа есть | Full differentiable controller integration |
 | 13 | Спайковые сети | Частично | Heterosynaptic plasticity and broader STDP variants |
 | 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
-| 15 | State Space Models | Частично | Parallel/associative scan and input-selective transitions |
+| 15 | State Space Models | Частично | Parallel/associative scan and structured long-sequence kernels |
 | 16 | Liquid-сети | Пробел | Непрерывное время и обучаемая динамика состояния |
 | 17 | Гибридные сети | Частично | Примитивы из соответствующих базовых семейств |
 | 18 | Модульные и динамические сети | Частично | Conditional routing, sparse experts и переменные пути |
@@ -100,8 +100,9 @@ Trace-based pair STDP with bounded weights is available through
 and broader STDP variants пока не реализованы.
 Diagonal state-space recurrence is available through `nn.ssm_scan` with
 differentiable BPTT across input, state-decay, projection and initial-state
-parameters. Parallel scans and input-selective SSM transitions are not yet
-implemented.
+parameters. Input-selective diagonal gates are available through
+`nn.selective_ssm_scan`; parallel/associative scans and structured
+long-sequence kernels remain open.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
 RealNVP-style conditioned affine block и MAF с causal conditioner получили

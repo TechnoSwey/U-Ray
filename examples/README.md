@@ -51,6 +51,7 @@
 | [`spiking_lif.ur`](spiking_lif.ur) | Обучает двухнейронный recurrent LIF layer через BPTT | `./uray examples/spiking_lif.ur` |
 | [`spiking_stdp.ur`](spiking_stdp.ur) | Обновляет синапсы по pre/post traces и reward-модуляции | `./uray examples/spiking_stdp.ur` |
 | [`ssm_scan.ur`](ssm_scan.ur) | Обучает diagonal state-space sequence model через BPTT | `./uray examples/ssm_scan.ur` |
+| [`selective_ssm.ur`](selective_ssm.ur) | Обучает input-selective SSM с BPTT | `./uray examples/selective_ssm.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |

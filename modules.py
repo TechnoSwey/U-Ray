@@ -370,6 +370,29 @@ class ModuleRegistry:
                 initial_state,
             )
 
+        def selective_ssm_scan(args):
+            if len(args) not in (4, 5):
+                raise R(
+                    "nn.selective_ssm_scan ожидает inputs, input_kernel, "
+                    "decay_kernel, output_kernel, initial_state?"
+                )
+            inputs, input_kernel, decay_kernel, output_kernel = [
+                _grad_operand("selective_ssm_scan", value)
+                for value in args[:4]
+            ]
+            initial_state = (
+                _grad_operand("selective_ssm_scan", args[4])
+                if len(args) == 5
+                else None
+            )
+            return GradTensor.selective_ssm_scan(
+                inputs,
+                input_kernel,
+                decay_kernel,
+                output_kernel,
+                initial_state,
+            )
+
         def memory_usage_update(args):
             if len(args) not in (3, 4):
                 raise R(
@@ -8926,6 +8949,9 @@ class ModuleRegistry:
                 "memory_read_weights", memory_read_weights
             ),
             "ssm_scan": Builtin("ssm_scan", ssm_scan),
+            "selective_ssm_scan": Builtin(
+                "selective_ssm_scan", selective_ssm_scan
+            ),
             "memory_usage_update": Builtin(
                 "memory_usage_update", memory_usage_update
             ),
