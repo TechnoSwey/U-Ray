@@ -1415,9 +1415,10 @@ class ModuleRegistry:
                 raise R("nn.glow_mix_inverse ожидает values и invertible_matrix")
             values = _grad_operand("glow_mix_inverse", args[0])
             matrix = _grad_operand("glow_mix_inverse", args[1])
-            if len(values.shape()) != 1:
-                raise R("nn.glow_mix_inverse: values должен иметь форму [D]")
-            width = values.shape()[0]
+            shape = values.shape()
+            if not shape:
+                raise R("nn.glow_mix_inverse: values должен иметь форму [...,D]")
+            width = shape[-1]
             if matrix.shape() != [width, width]:
                 raise R("nn.glow_mix_inverse: matrix должен иметь форму [D,D]")
             try:
@@ -1425,12 +1426,55 @@ class ModuleRegistry:
             except R as error:
                 raise R(f"nn.glow_mix_inverse: {error}")
             source = values.data
-            restored = [
-                sum(source[row] * inverse[row][column]
-                    for row in range(width))
-                for column in range(width)
-            ]
-            return [restored, -log_abs_det]
+            source_flat = source if len(shape) == 1 else None
+            if source_flat is None:
+                def flatten_items(item):
+                    if isinstance(item, list):
+                        result = []
+                        for child in item:
+                            result.extend(flatten_items(child))
+                        return result
+                    return [item]
+                source_flat = flatten_items(source)
+            row_count = len(source_flat) // width
+            restored_flat = [0.0] * len(source_flat)
+            for row in range(row_count):
+                offset = row * width
+                for column in range(width):
+                    restored_flat[offset + column] = sum(
+                        source_flat[offset + index] * inverse[index][column]
+                        for index in range(width)
+                    )
+            if len(shape) == 1:
+                restored = restored_flat
+            else:
+                def rebuild(items, dimensions):
+                    if len(dimensions) == 1:
+                        return items[:dimensions[0]]
+                    block = _pymath.prod(dimensions[1:])
+                    return [
+                        rebuild(items[index * block:(index + 1) * block],
+                                dimensions[1:])
+                        for index in range(dimensions[0])
+                    ]
+                restored = rebuild(restored_flat, shape)
+            return [restored, -log_abs_det * row_count]
+
+        def glow_squeeze(args):
+            if len(args) != 1:
+                raise R("nn.glow_squeeze ожидает image [H,W,C]")
+            try:
+                return _grad_operand("glow_squeeze", args[0]).glow_squeeze()
+            except R as error:
+                raise R(f"nn.glow_squeeze: {error}")
+
+        def glow_unsqueeze(args):
+            if len(args) != 1:
+                raise R("nn.glow_unsqueeze ожидает tensor [H,W,4C]")
+            try:
+                return _grad_operand("glow_unsqueeze", args[0]).glow_unsqueeze()
+            except R as error:
+                raise R(f"nn.glow_unsqueeze: {error}")
 
         def actnorm_init(args):
             if len(args) not in (1, 2):
@@ -8672,6 +8716,8 @@ class ModuleRegistry:
             "glow_mix_inverse": Builtin(
                 "glow_mix_inverse", glow_mix_inverse
             ),
+            "glow_squeeze": Builtin("glow_squeeze", glow_squeeze),
+            "glow_unsqueeze": Builtin("glow_unsqueeze", glow_unsqueeze),
             "actnorm_init": Builtin("actnorm_init", actnorm_init),
             "actnorm_forward": Builtin("actnorm_forward", actnorm_forward),
             "actnorm_inverse": Builtin("actnorm_inverse", actnorm_inverse),

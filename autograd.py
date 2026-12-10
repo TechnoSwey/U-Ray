@@ -1919,41 +1919,50 @@ class GradTensor(Tensor):
     def glow_mix(self, matrix):
         matrix = as_grad_tensor(matrix)
         shape = self.shape()
-        if len(shape) != 1 or matrix.shape() != [shape[0], shape[0]]:
+        if not shape or matrix.shape() != [shape[-1], shape[-1]]:
             raise RuntimeErrorUray(
-                "glow_mix ожидает vector [D] и матрицу [D,D]"
+                "glow_mix ожидает tensor [...,D] и матрицу [D,D]"
             )
-        values_data = self.data
+        values_data = _flatten(self.data)
         matrix_data = matrix.data
         inverse, log_abs_det = _matrix_inverse_logdet(matrix_data)
-        width = shape[0]
-        output = [
-            sum(values_data[row] * matrix_data[row][column]
-                for row in range(width))
-            for column in range(width)
-        ]
+        width = shape[-1]
+        row_count = len(values_data) // width
+        output_flat = [0.0] * len(values_data)
+        for row in range(row_count):
+            offset = row * width
+            for column in range(width):
+                output_flat[offset + column] = sum(
+                    values_data[offset + index] * matrix_data[index][column]
+                    for index in range(width)
+                )
+        output = _from_flat(output_flat, shape)
 
         def output_backward(gradient):
-            input_gradient = [
-                sum(gradient[column] * matrix_data[row][column]
-                    for column in range(width))
-                for row in range(width)
-            ]
-            matrix_gradient = [
-                [
-                    values_data[row] * gradient[column]
-                    for column in range(width)
-                ]
-                for row in range(width)
-            ]
-            return input_gradient, matrix_gradient
+            gradient_flat = _flatten(gradient)
+            input_gradient = [0.0] * len(values_data)
+            matrix_gradient = [[0.0] * width for _ in range(width)]
+            for row in range(row_count):
+                offset = row * width
+                for input_index in range(width):
+                    input_gradient[offset + input_index] = sum(
+                        gradient_flat[offset + output_index]
+                        * matrix_data[input_index][output_index]
+                        for output_index in range(width)
+                    )
+                    for output_index in range(width):
+                        matrix_gradient[input_index][output_index] += (
+                            values_data[offset + input_index]
+                            * gradient_flat[offset + output_index]
+                        )
+            return _from_flat(input_gradient, shape), matrix_gradient
 
         def determinant_backward(gradient):
             return (
-                [0.0] * width,
+                _from_flat([0.0] * len(values_data), shape),
                 [
                     [
-                        gradient * inverse[column][row]
+                        gradient * row_count * inverse[column][row]
                         for column in range(width)
                     ]
                     for row in range(width)
@@ -1962,8 +1971,113 @@ class GradTensor(Tensor):
 
         return [
             self._result_owned(output, (self, matrix), output_backward),
-            self._result_owned(log_abs_det, (self, matrix), determinant_backward),
+            self._result_owned(
+                log_abs_det * row_count,
+                (self, matrix),
+                determinant_backward,
+            ),
         ]
+
+    def glow_squeeze(self):
+        shape = self.shape()
+        if (
+            len(shape) != 3
+            or min(shape) <= 0
+            or shape[0] % 2
+            or shape[1] % 2
+        ):
+            raise RuntimeErrorUray(
+                "glow_squeeze ожидает image [H,W,C] с чётными H и W"
+            )
+        height, width, channels = shape
+        source = self.data
+        output = [
+            [
+                [0.0] * (channels * 4)
+                for _ in range(width // 2)
+            ]
+            for _ in range(height // 2)
+        ]
+        for row in range(height // 2):
+            for column in range(width // 2):
+                for delta_row in range(2):
+                    for delta_column in range(2):
+                        offset = (delta_row * 2 + delta_column) * channels
+                        for channel in range(channels):
+                            output[row][column][offset + channel] = source[
+                                row * 2 + delta_row
+                            ][column * 2 + delta_column][channel]
+
+        def backward(gradient):
+            restored = [
+                [[0.0] * channels for _ in range(width)]
+                for _ in range(height)
+            ]
+            for row in range(height // 2):
+                for column in range(width // 2):
+                    for delta_row in range(2):
+                        for delta_column in range(2):
+                            offset = (
+                                delta_row * 2 + delta_column
+                            ) * channels
+                            for channel in range(channels):
+                                restored[row * 2 + delta_row][
+                                    column * 2 + delta_column
+                                ][channel] = gradient[row][column][
+                                    offset + channel
+                                ]
+            return (restored,)
+
+        return self._result_owned(output, (self,), backward)
+
+    def glow_unsqueeze(self):
+        shape = self.shape()
+        if (
+            len(shape) != 3
+            or shape[0] == 0
+            or shape[1] == 0
+            or shape[2] == 0
+            or shape[2] % 4
+        ):
+            raise RuntimeErrorUray(
+                "glow_unsqueeze ожидает [H,W,4C] с C > 0"
+            )
+        height, width, packed_channels = shape
+        channels = packed_channels // 4
+        source = self.data
+        output = [
+            [[0.0] * channels for _ in range(width * 2)]
+            for _ in range(height * 2)
+        ]
+        for row in range(height):
+            for column in range(width):
+                for delta_row in range(2):
+                    for delta_column in range(2):
+                        offset = (delta_row * 2 + delta_column) * channels
+                        for channel in range(channels):
+                            output[row * 2 + delta_row][
+                                column * 2 + delta_column
+                            ][channel] = source[row][column][offset + channel]
+
+        def backward(gradient):
+            packed = [
+                [[0.0] * packed_channels for _ in range(width)]
+                for _ in range(height)
+            ]
+            for row in range(height):
+                for column in range(width):
+                    for delta_row in range(2):
+                        for delta_column in range(2):
+                            offset = (
+                                delta_row * 2 + delta_column
+                            ) * channels
+                            for channel in range(channels):
+                                packed[row][column][offset + channel] = gradient[
+                                    row * 2 + delta_row
+                                ][column * 2 + delta_column][channel]
+            return (packed,)
+
+        return self._result_owned(output, (self,), backward)
 
     def scalar_mul(self, scalar):
         if not isinstance(scalar, (int, float)) or isinstance(scalar, bool):

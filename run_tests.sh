@@ -422,6 +422,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+glow_spatial_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/glow_spatial_train.ur" 2>&1
+)"
+if [[ "$glow_spatial_output" == *"Spatial Glow generated shape:"* ]]; then
+    echo "PASS cli_glow_spatial_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_glow_spatial_train"
+    echo "$glow_spatial_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

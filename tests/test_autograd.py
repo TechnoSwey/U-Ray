@@ -1293,6 +1293,34 @@ class AutogradTests(unittest.TestCase):
         self.assertIsNotNone(shift.grad)
         self.assertIsNotNone(log_scale.grad)
 
+    def test_glow_squeeze_spatial_mix_and_inverse_gradients(self):
+        image = GradTensor([[[1.0], [2.0]], [[3.0], [4.0]]], True)
+        squeezed = self.nn.members["glow_squeeze"].fn([image])
+        self.assertEqual(squeezed.shape(), [1, 1, 4])
+        self.assertEqual(squeezed.data, [[[1.0, 2.0, 3.0, 4.0]]])
+        restored = self.nn.members["glow_unsqueeze"].fn([squeezed])
+        self.assertEqual(restored.data, image.data)
+        restored.sum_all().backward()
+        self.assertEqual(image.grad, [[[1.0], [1.0]], [[1.0], [1.0]]])
+
+        packed = GradTensor([[[0.2, -0.1], [0.4, 0.7]]], True)
+        matrix = GradTensor([[1.1, 0.2], [-0.1, 0.9]], True)
+        mixed, logdet = self.nn.members["glow_mix"].fn([packed, matrix])
+        inverse, inverse_logdet = self.nn.members["glow_mix_inverse"].fn([
+            mixed, matrix,
+        ])
+        for actual_batch, expected_batch in zip(inverse, packed.data):
+            for actual_row, expected_row in zip(actual_batch, expected_batch):
+                for actual, expected in zip(actual_row, expected_row):
+                    self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(
+            logdet.item() + inverse_logdet,
+            0.0,
+            places=12,
+        )
+        mixed.sum_all().add(logdet).backward()
+        self.assertIsNotNone(matrix.grad)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
