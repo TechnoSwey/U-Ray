@@ -349,6 +349,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+flow_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/affine_coupling.ur" 2>&1
+)"
+if [[ "$flow_output" == *"Flow transformed:"* ]] && \
+    [[ "$flow_output" == *"Flow restored:"* ]]; then
+    echo "PASS cli_affine_coupling"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_affine_coupling"
+    echo "$flow_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

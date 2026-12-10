@@ -1140,6 +1140,82 @@ class ModuleRegistry:
             energy = hopfield_energy_value(state, weights)
             return [state, energy]
 
+        def affine_coupling(args, inverse=False):
+            operation = (
+                "affine_coupling_inverse" if inverse else "affine_coupling"
+            )
+            if len(args) != 4:
+                raise R(
+                    f"nn.{operation} ожидает values, shift, log_scale и mask"
+                )
+            values = som_plain_data(args[0])
+            shifts = som_plain_data(args[1])
+            log_scales = som_plain_data(args[2])
+            mask = som_plain_data(args[3])
+            if (
+                not isinstance(values, (list, tuple)) or not values
+                or not isinstance(shifts, (list, tuple))
+                or not isinstance(log_scales, (list, tuple))
+                or not isinstance(mask, (list, tuple))
+            ):
+                raise R(f"nn.{operation}: ожидаются векторы [D]")
+            dimensions = len(values)
+            if (
+                len(shifts) != dimensions
+                or len(log_scales) != dimensions
+                or len(mask) != dimensions
+            ):
+                raise R(f"nn.{operation}: размеры векторов должны совпадать")
+            clean_values = [
+                som_number(value, f"nn.{operation}: value") for value in values
+            ]
+            clean_shifts = [
+                som_number(value, f"nn.{operation}: shift") for value in shifts
+            ]
+            clean_log_scales = [
+                som_number(value, f"nn.{operation}: log_scale")
+                for value in log_scales
+            ]
+            clean_mask = []
+            for value in mask:
+                if isinstance(value, bool):
+                    clean_mask.append(1 if value else 0)
+                elif isinstance(value, (int, float)) and value in (0, 1):
+                    clean_mask.append(int(value))
+                else:
+                    raise R(f"nn.{operation}: mask должен содержать только 0 или 1")
+            if 0 not in clean_mask or 1 not in clean_mask:
+                raise R(f"nn.{operation}: mask должен разделять unchanged/transform")
+            if any(abs(value) > 700.0 for value in clean_log_scales):
+                raise R(f"nn.{operation}: |log_scale| должен быть не больше 700")
+            output = []
+            log_determinant = 0.0
+            for index, value in enumerate(clean_values):
+                if clean_mask[index] == 1:
+                    output.append(value)
+                    continue
+                scale = _pymath.exp(clean_log_scales[index])
+                if inverse:
+                    transformed = (
+                        (value - clean_shifts[index]) / scale
+                    )
+                    log_determinant -= clean_log_scales[index]
+                else:
+                    transformed = value * scale + clean_shifts[index]
+                    log_determinant += clean_log_scales[index]
+                if not _pymath.isfinite(transformed):
+                    raise R(f"nn.{operation}: transformed value переполнено")
+                output.append(transformed)
+            if not _pymath.isfinite(log_determinant):
+                raise R(f"nn.{operation}: log-determinant переполнен")
+            return [output, log_determinant]
+
+        def affine_coupling_forward(args):
+            return affine_coupling(args, inverse=False)
+
+        def affine_coupling_backward(args):
+            return affine_coupling(args, inverse=True)
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7997,6 +8073,10 @@ class ModuleRegistry:
             "hopfield_store": Builtin("hopfield_store", hopfield_store),
             "hopfield_recall": Builtin("hopfield_recall", hopfield_recall),
             "hopfield_energy": Builtin("hopfield_energy", hopfield_energy),
+            "affine_coupling": Builtin("affine_coupling", affine_coupling_forward),
+            "affine_coupling_inverse": Builtin(
+                "affine_coupling_inverse", affine_coupling_backward
+            ),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

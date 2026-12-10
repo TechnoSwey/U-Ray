@@ -120,6 +120,8 @@ nn.art1_step(sample, prototypes, vigilance, choice_bias=0.001)
 nn.hopfield_store(patterns)
 nn.hopfield_recall(state, weights, max_sweeps)
 nn.hopfield_energy(state, weights)
+nn.affine_coupling(values, shift, log_scale, mask)
+nn.affine_coupling_inverse(values, shift, log_scale, mask)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -157,6 +159,12 @@ Hopfield associative memory принимает bipolar patterns (`-1`/`1`).
 `hopfield_recall` выполняет детерминированные asynchronous updates до
 стабилизации или лимита sweep-ов и возвращает `[state, energy]`.
 `hopfield_energy` позволяет проверить функцию Ляпунова сети.
+
+Affine coupling для normalizing flows оставляет элементы с `mask=1` без
+изменений, а для `mask=0` применяет `y=x·exp(log_scale)+shift`; возвращает
+`[values, log_abs_det_jacobian]`. Inverse восстанавливает вход и даёт
+противоположный log-determinant. Conditioner и его обучение пока пользователь
+собирает отдельно; end-to-end flow training ещё не реализован.
 
 nn.bce(yhat, y)
 

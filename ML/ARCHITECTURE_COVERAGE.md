@@ -31,7 +31,7 @@
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
-| 10 | Normalizing flows | Пробел | Invertible layers и log-determinant Jacobian |
+| 10 | Normalizing flows | Частично | Обучаемый conditioner, differentiable log-density и полноценный flow trainer |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
@@ -82,6 +82,8 @@ hidden mapping `nn.elm_features` и closed-form ridge output solve `nn.elm_solve
 ART1 — бинарный resonance category search/update через `nn.art1_step`.
 Hopfield — Hebbian storage, associative recall и energy calculation через
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
+Affine normalizing flow получил обратимый coupling transform и Jacobian
+log-determinant; conditioner пока задаётся извне, end-to-end training не заявлен.
 
 ## Очерёдность расширения
 

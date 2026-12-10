@@ -1124,6 +1124,34 @@ class AutogradTests(unittest.TestCase):
                 [1, -1], [[1.0, 0.0], [0.0, 0.0]], 2,
             ])
 
+    def test_affine_coupling_roundtrip_and_logdet(self):
+        values = [0.2, -0.4, 0.7, 1.1]
+        shift = [0.0, 0.3, 0.0, -0.2]
+        log_scale = [0.0, math.log(2.0), 0.0, math.log(0.5)]
+        mask = [1, 0, 1, 0]
+        transformed, logdet = self.nn.members["affine_coupling"].fn([
+            values, shift, log_scale, mask,
+        ])
+        self.assertAlmostEqual(transformed[0], values[0])
+        self.assertAlmostEqual(transformed[1], values[1] * 2.0 + 0.3)
+        self.assertAlmostEqual(transformed[2], values[2])
+        self.assertAlmostEqual(transformed[3], values[3] * 0.5 - 0.2)
+        self.assertAlmostEqual(logdet, math.log(2.0) + math.log(0.5))
+        restored, inverse_logdet = self.nn.members[
+            "affine_coupling_inverse"
+        ].fn([transformed, shift, log_scale, mask])
+        for actual, expected in zip(restored, values):
+            self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(logdet + inverse_logdet, 0.0)
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["affine_coupling"].fn([
+                values, shift, log_scale, [1, 1, 1, 1],
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["affine_coupling"].fn([
+                values, shift, [701.0, 0.0, 0.0, 0.0], mask,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])
