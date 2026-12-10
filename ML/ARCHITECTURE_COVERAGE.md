@@ -34,7 +34,7 @@
 | 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Основа есть | Temporal links, usage allocation and controller integration |
-| 13 | Спайковые сети | Частично | Specialized plasticity rules |
+| 13 | Спайковые сети | Частично | Reward-modulated and heterosynaptic plasticity |
 | 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
 | 15 | State Space Models | Пробел | Быстрый scan, state update и селективные переходы |
 | 16 | Liquid-сети | Пробел | Непрерывное время и обучаемая динамика состояния |
@@ -89,7 +89,9 @@ weighted write interpolation и NTM-style erase/add через `nn.memory_read`,
 Spiking networks получили LIF state update с threshold/reset и triangular
 surrogate gradients через `nn.lif_step`, per-neuron trainable thresholds,
 dense/recurrent multi-neuron connections and sequence training through time.
-Specialized temporal plasticity rules пока не реализованы.
+Trace-based pair STDP with bounded weights is available through
+`nn.stdp_step`; reward-modulated and heterosynaptic plasticity пока не
+реализованы.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
 RealNVP-style conditioned affine block и MAF с causal conditioner получили

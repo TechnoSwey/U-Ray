@@ -267,6 +267,22 @@ class ModuleRegistry:
                 membrane, current, decay, threshold, surrogate_slope
             )
 
+        def stdp_step(args):
+            if len(args) < 5 or len(args) > 11:
+                raise R(
+                    "nn.stdp_step ожидает weights, traces, spikes и до 6 параметров"
+                )
+            tensors = [
+                _grad_operand("stdp_step", value)
+                for value in args[:5]
+            ]
+            defaults = [0.01, 0.01, 0.012, 0.9, 0.0, 1.0]
+            parameters = [
+                args[index + 5] if len(args) > index + 5 else defaults[index]
+                for index in range(6)
+            ]
+            return GradTensor.stdp_step(*tensors, *parameters)
+
         def memory_write(args):
             if len(args) < 3 or len(args) > 5:
                 raise R(
@@ -8803,6 +8819,7 @@ class ModuleRegistry:
             "som_update": Builtin("som_update", som_update),
             "memory_read": Builtin("memory_read", memory_read),
             "lif_step": Builtin("lif_step", lif_step),
+            "stdp_step": Builtin("stdp_step", stdp_step),
             "memory_write": Builtin("memory_write", memory_write),
             "memory_update": Builtin("memory_update", memory_update),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),

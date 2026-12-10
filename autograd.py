@@ -5900,6 +5900,125 @@ class GradTensor(Tensor):
         ]
 
     @staticmethod
+    def stdp_step(
+        weights,
+        pre_trace,
+        post_trace,
+        pre_spikes,
+        post_spikes,
+        learning_rate=0.01,
+        potentiation=0.01,
+        depression=0.012,
+        trace_decay=0.9,
+        weight_min=0.0,
+        weight_max=1.0,
+    ):
+        weights = as_grad_tensor(weights)
+        pre_trace = as_grad_tensor(pre_trace)
+        post_trace = as_grad_tensor(post_trace)
+        pre_spikes = as_grad_tensor(pre_spikes)
+        post_spikes = as_grad_tensor(post_spikes)
+        weight_shape = weights.shape()
+        if len(weight_shape) != 2:
+            raise RuntimeErrorUray("stdp_step weights должны иметь форму [pre,post]")
+        pre_count, post_count = weight_shape
+        if (
+            pre_trace.shape() != [pre_count]
+            or pre_spikes.shape() != [pre_count]
+            or post_trace.shape() != [post_count]
+            or post_spikes.shape() != [post_count]
+        ):
+            raise RuntimeErrorUray(
+                "stdp_step: формы traces/spikes должны совпадать с осями weights"
+            )
+        parameters = (
+            ("learning_rate", learning_rate),
+            ("potentiation", potentiation),
+            ("depression", depression),
+            ("trace_decay", trace_decay),
+            ("weight_min", weight_min),
+            ("weight_max", weight_max),
+        )
+        for name, value in parameters:
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+            ):
+                raise RuntimeErrorUray(f"stdp_step {name} должен быть конечным числом")
+        if learning_rate < 0.0 or potentiation < 0.0 or depression < 0.0:
+            raise RuntimeErrorUray(
+                "stdp_step learning_rate/potentiation/depression должны быть >= 0"
+            )
+        if not 0.0 <= trace_decay <= 1.0:
+            raise RuntimeErrorUray("stdp_step trace_decay должен быть в [0,1]")
+        if weight_min > weight_max:
+            raise RuntimeErrorUray("stdp_step weight_min должен быть <= weight_max")
+
+        weight_values = _flatten(weights.data)
+        pre_trace_values = _flatten(pre_trace.data)
+        post_trace_values = _flatten(post_trace.data)
+        pre_spike_values = _flatten(pre_spikes.data)
+        post_spike_values = _flatten(post_spikes.data)
+        all_values = (
+            weight_values
+            + pre_trace_values
+            + post_trace_values
+            + pre_spike_values
+            + post_spike_values
+        )
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray("stdp_step требует конечные значения")
+        if any(value < 0.0 or value > 1.0 for value in pre_spike_values + post_spike_values):
+            raise RuntimeErrorUray("stdp_step spikes должны находиться в [0,1]")
+        if any(value < 0.0 for value in pre_trace_values + post_trace_values):
+            raise RuntimeErrorUray("stdp_step traces должны быть >= 0")
+
+        updated_weights = []
+        for pre_index in range(pre_count):
+            for post_index in range(post_count):
+                index = pre_index * post_count + post_index
+                delta = learning_rate * (
+                    potentiation
+                    * pre_trace_values[pre_index]
+                    * post_spike_values[post_index]
+                    - depression
+                    * pre_spike_values[pre_index]
+                    * post_trace_values[post_index]
+                )
+                updated_weights.append(
+                    min(
+                        weight_max,
+                        max(weight_min, weight_values[index] + delta),
+                    )
+                )
+        updated_pre_trace = [
+            trace_decay * pre_trace_values[index] + pre_spike_values[index]
+            for index in range(pre_count)
+        ]
+        updated_post_trace = [
+            trace_decay * post_trace_values[index] + post_spike_values[index]
+            for index in range(post_count)
+        ]
+        if any(
+            not math.isfinite(value)
+            for value in updated_weights + updated_pre_trace + updated_post_trace
+        ):
+            raise RuntimeErrorUray("stdp_step output переполнен")
+        return [
+            as_grad_tensor(
+                _from_flat(updated_weights, weight_shape),
+                requires_grad=weights.requires_grad,
+            ),
+            as_grad_tensor(
+                updated_pre_trace, requires_grad=pre_trace.requires_grad
+            ),
+            as_grad_tensor(
+                updated_post_trace, requires_grad=post_trace.requires_grad
+            ),
+        ]
+
+    @staticmethod
     def memory_read(memory, query, temperature=1.0):
         memory = as_grad_tensor(memory)
         query = as_grad_tensor(query)

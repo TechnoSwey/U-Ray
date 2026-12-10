@@ -485,6 +485,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+stdp_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/spiking_stdp.ur" 2>&1
+)"
+if [[ "$stdp_output" == *"STDP weight shape: [2, 2]"* ]] && \
+    [[ "$stdp_output" == *"STDP total weight:"* ]]; then
+    echo "PASS cli_spiking_stdp"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_spiking_stdp"
+    echo "$stdp_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

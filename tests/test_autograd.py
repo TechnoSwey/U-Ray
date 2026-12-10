@@ -1545,6 +1545,48 @@ class AutogradTests(unittest.TestCase):
         self.assertLess(neuron_thresholds.grad[0], 0.0)
         self.assertLess(neuron_thresholds.grad[1], 0.0)
 
+    def test_stdp_step_uses_traces_and_clips_weights(self):
+        update = self.nn.members["stdp_step"].fn([
+            [[0.5, 0.5], [0.5, 0.5]],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            0.1,
+            0.4,
+            0.5,
+            0.8,
+        ])
+        self.assertAlmostEqual(update[0].data[0][1], 0.54)
+        self.assertEqual(update[1].data, [0.8, 0.0])
+        self.assertEqual(update[2].data, [0.0, 1.8])
+
+        depression = self.nn.members["stdp_step"].fn([
+            update[0],
+            [0.0, 0.0],
+            update[2],
+            [1.0, 0.0],
+            [0.0, 0.0],
+            0.1,
+            0.4,
+            0.5,
+            0.8,
+        ])
+        self.assertAlmostEqual(depression[0].data[0][1], 0.45)
+
+        clipped = self.nn.members["stdp_step"].fn([
+            [[0.98]],
+            [10.0],
+            [0.0],
+            [0.0],
+            [1.0],
+            1.0,
+            0.5,
+            0.5,
+            0.9,
+        ])
+        self.assertEqual(clipped[0].data, [[1.0]])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

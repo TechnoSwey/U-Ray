@@ -138,6 +138,7 @@ nn.memory_read(memory, query, temperature=1.0)
 nn.memory_write(memory, key, value, rate=0.1, temperature=1.0)
 nn.memory_update(memory, attention, erase, add)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
+nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
 nn.actnorm_forward(values, shift, log_scale)
 nn.actnorm_inverse(values, shift, log_scale)
@@ -213,6 +214,9 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 reset; triangular surrogate gradient протягивает градиенты через spike, а
 `threshold` может быть scalar или per-neuron trainable tensor формы как
 `membrane`.
+`stdp_step` обновляет матрицу синапсов по pre/post traces: causal pairs
+potentiate, anti-causal pairs depress; traces затухают, веса ограничиваются
+заданным диапазоном.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
@@ -230,6 +234,8 @@ write на компактной матрице слотов.
 дифференцируемыми attention, erase и add векторами.
 `spiking_lif.ur` обучает двухнейронный recurrent LIF layer с trainable
 input/recurrent connections и отдельными thresholds по времени.
+`spiking_stdp.ur` показывает локальное trace-based STDP-обучение весов без
+backpropagation.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
