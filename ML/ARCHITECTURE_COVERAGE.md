@@ -89,7 +89,8 @@ RealNVP-style conditioned affine block и MAF с causal conditioner получи
 reversible squeeze/unsqueeze, spatial channel mixing с log-determinant и
 channel-wise affine coupling на spatial tensors, плюс differentiable
 factor-out split/merge. Реализованы runnable двухуровневый Glow-like image
-flow и convolutional affine conditioner на Conv2D с обратным roundtrip.
+flow и двухслойный convolutional affine conditioner на Conv2D с обратным
+roundtrip.
 Arbitrary depth остаётся пробелом; spline flows и richer base distributions
 тоже не реализованы.
 RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;

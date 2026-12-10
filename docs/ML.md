@@ -208,8 +208,9 @@ log-scale; параметры обучаются через differentiable `actn
 `glow_spatial_train.ur` показывает spatial flow с одним factor-out уровнем;
 `glow_multilevel_train.ur` обучает двухуровневый 4×4 Glow-like flow с
 Gaussian prior на каждой factor-out части и обратной генерацией.
-`glow_conv_coupling.ur` показывает convolutional affine conditioner на 3×3
-Conv2D ядрах; inverse roundtrip проверяется численно. Произвольное число
+`glow_conv_coupling.ur` показывает двухслойный convolutional affine conditioner
+(3×3 Conv2D, tanh, затем 1×1 Conv2D) с воспроизводимой инициализацией;
+inverse roundtrip проверяется численно. Произвольное число
 уровней, spline flows и richer base distributions пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
