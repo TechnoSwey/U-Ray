@@ -77,7 +77,8 @@ RBF-сети получили дифференцируемое Gaussian basis ma
 с градиентами к входам и центрам; SOM — `nn.som_bmu` и Gaussian-neighborhood
 `nn.som_update`; PNN — Gaussian-kernel inference через `nn.pnn_predict`;
 Growing Neural Gas — online winner/neighborhood adaptation `nn.gng_step`
-и разделение наиболее ошибочного ребра `nn.gng_insert`.
+и разделение наиболее ошибочного ребра `nn.gng_insert`; ELM — fixed tanh
+hidden mapping `nn.elm_features` и closed-form ridge output solve `nn.elm_solve`.
 
 ## Очерёдность расширения
 

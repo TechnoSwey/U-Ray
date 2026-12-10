@@ -831,6 +831,140 @@ class ModuleRegistry:
             updated_errors.append(updated_errors[winner])
             return [updated_nodes, updated_edges, updated_errors, [winner, neighbor, new_index]]
 
+        def elm_features(args):
+            if len(args) != 3:
+                raise R("nn.elm_features ожидает inputs, weights и biases")
+            inputs = som_plain_data(args[0])
+            weights = som_plain_data(args[1])
+            biases = som_plain_data(args[2])
+            if (
+                not isinstance(inputs, (list, tuple)) or not inputs
+                or not isinstance(weights, (list, tuple)) or not weights
+                or not isinstance(biases, (list, tuple))
+                or len(biases) != len(weights)
+            ):
+                raise R("nn.elm_features: ожидаются inputs, weights [H,D] и biases [H]")
+            single_input = not isinstance(inputs[0], (list, tuple))
+            samples = [inputs] if single_input else inputs
+            dimensions = len(weights[0]) if isinstance(weights[0], (list, tuple)) else 0
+            if dimensions == 0 or any(
+                not isinstance(row, (list, tuple)) or len(row) != dimensions
+                for row in weights
+            ):
+                raise R("nn.elm_features: weights должен быть прямоугольным [H,D]")
+            clean_weights = [
+                [som_number(value, "nn.elm_features: weight") for value in row]
+                for row in weights
+            ]
+            clean_biases = [
+                som_number(value, "nn.elm_features: bias") for value in biases
+            ]
+            features = []
+            for sample in samples:
+                if not isinstance(sample, (list, tuple)) or len(sample) != dimensions:
+                    raise R("nn.elm_features: размер входа не совпадает с weights")
+                clean_sample = [
+                    som_number(value, "nn.elm_features: input") for value in sample
+                ]
+                row = []
+                for weights_row, bias in zip(clean_weights, clean_biases):
+                    activation = bias + sum(
+                        weight * value
+                        for weight, value in zip(weights_row, clean_sample)
+                    )
+                    if not _pymath.isfinite(activation):
+                        raise R("nn.elm_features: hidden activation переполнена")
+                    row.append(_pymath.tanh(activation))
+                features.append(row)
+            return features[0] if single_input else features
+
+        def elm_solve(args):
+            if len(args) != 3:
+                raise R("nn.elm_solve ожидает features, targets и ridge")
+            features = som_plain_data(args[0])
+            targets = som_plain_data(args[1])
+            ridge = som_number(args[2], "nn.elm_solve: ridge")
+            if ridge <= 0.0:
+                raise R("nn.elm_solve: ridge должен быть больше нуля")
+            if (
+                not isinstance(features, (list, tuple)) or not features
+                or not isinstance(targets, (list, tuple))
+                or len(targets) != len(features)
+            ):
+                raise R("nn.elm_solve: features [N,H] и targets [N,O] обязательны")
+            hidden = len(features[0]) if isinstance(features[0], (list, tuple)) else 0
+            outputs = len(targets[0]) if isinstance(targets[0], (list, tuple)) else 0
+            if hidden == 0 or outputs == 0:
+                raise R("nn.elm_solve: обе матрицы должны быть непустыми")
+            clean_features = []
+            for row in features:
+                if not isinstance(row, (list, tuple)) or len(row) != hidden:
+                    raise R("nn.elm_solve: features должен быть прямоугольным [N,H]")
+                clean_features.append([
+                    som_number(value, "nn.elm_solve: feature") for value in row
+                ])
+            clean_targets = []
+            for row in targets:
+                if not isinstance(row, (list, tuple)) or len(row) != outputs:
+                    raise R("nn.elm_solve: targets должен быть прямоугольным [N,O]")
+                clean_targets.append([
+                    som_number(value, "nn.elm_solve: target") for value in row
+                ])
+            # Ridge normal equations: (HᵀH + λI)β = HᵀY.
+            system = [[0.0] * hidden for _ in range(hidden)]
+            solution = [[0.0] * outputs for _ in range(hidden)]
+            for left in range(hidden):
+                for right in range(hidden):
+                    system[left][right] = sum(
+                        row[left] * row[right] for row in clean_features
+                    )
+                system[left][left] += ridge
+                for output in range(outputs):
+                    solution[left][output] = sum(
+                        feature_row[left] * target_row[output]
+                        for feature_row, target_row in zip(clean_features, clean_targets)
+                    )
+            if any(
+                not _pymath.isfinite(value)
+                for row in system + solution for value in row
+            ):
+                raise R("nn.elm_solve: нормальные уравнения переполнены")
+            # Gauss-Jordan elimination with partial pivoting; ridge keeps the
+            # Gram matrix nonsingular for ordinary finite inputs.
+            for column in range(hidden):
+                pivot = max(
+                    range(column, hidden),
+                    key=lambda row: abs(system[row][column]),
+                )
+                pivot_value = system[pivot][column]
+                if pivot_value == 0.0 or not _pymath.isfinite(pivot_value):
+                    raise R("nn.elm_solve: сингулярная система")
+                if pivot != column:
+                    system[column], system[pivot] = system[pivot], system[column]
+                    solution[column], solution[pivot] = solution[pivot], solution[column]
+                divisor = system[column][column]
+                system[column] = [value / divisor for value in system[column]]
+                solution[column] = [value / divisor for value in solution[column]]
+                for row in range(hidden):
+                    if row == column:
+                        continue
+                    factor = system[row][column]
+                    if factor != 0.0:
+                        system[row] = [
+                            value - factor * pivot_value
+                            for value, pivot_value in zip(system[row], system[column])
+                        ]
+                        solution[row] = [
+                            value - factor * pivot_value
+                            for value, pivot_value in zip(solution[row], solution[column])
+                        ]
+            if any(
+                not _pymath.isfinite(value)
+                for row in solution for value in row
+            ):
+                raise R("nn.elm_solve: результат переполнен")
+            return solution
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7682,6 +7816,8 @@ class ModuleRegistry:
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
             "gng_insert": Builtin("gng_insert", gng_insert),
+            "elm_features": Builtin("elm_features", elm_features),
+            "elm_solve": Builtin("elm_solve", elm_solve),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

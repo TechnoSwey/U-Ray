@@ -310,6 +310,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+elm_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/elm_xor.ur" 2>&1
+)"
+if [[ "$elm_output" == *"ELM XOR predictions:"* ]] && \
+    [[ "$elm_output" == *"ELM XOR class: 1"* ]]; then
+    echo "PASS cli_elm_xor"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_elm_xor"
+    echo "$elm_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

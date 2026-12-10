@@ -114,6 +114,8 @@ nn.som_bmu(sample, codebook)
 nn.som_update(codebook, sample, learning_rate, radius)
 nn.gng_step(nodes, edges, errors, sample, winner_rate, neighbor_rate, max_edge_age)
 nn.gng_insert(nodes, edges, errors, alpha)
+nn.elm_features(inputs, hidden_weights, hidden_biases)
+nn.elm_solve(features, targets, ridge)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -132,6 +134,13 @@ Growing Neural Gas примитивы работают с узлами `[N,D]`, 
 вставляет midpoint между узлом с максимальной ошибкой и его самым ошибочным
 соседом, разделяя ребро и обновляя ошибки. Планирование частоты вставки и
 глобальное затухание ошибки задаются U-Ray training loop.
+
+Extreme Learning Machine: `elm_features` применяет фиксированный tanh-hidden
+слой к входам `[D]` или `[N,D]`; `elm_solve` вычисляет выходные веса
+ridge-регрессией из `features [N,H]` и `targets [N,O]`. Это closed-form
+обучение без backpropagation; положительный `ridge` стабилизирует решение.
+Текущая реализация строит primal normal equations, поэтому для очень широкого
+hidden layer лучше уменьшать `H` или использовать minibatch/dual solver.
 
 nn.bce(yhat, y)
 

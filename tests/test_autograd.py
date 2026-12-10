@@ -1049,6 +1049,33 @@ class AutogradTests(unittest.TestCase):
                 nodes, [], errors, 0.5,
             ])
 
+    def test_elm_features_and_ridge_solver(self):
+        features = self.nn.members["elm_features"].fn([
+            [[0.0, 0.0], [1.0, 1.0]],
+            [[1.0, -1.0], [-1.0, 1.0]],
+            [0.0, 0.0],
+        ])
+        self.assertEqual(len(features), 2)
+        self.assertEqual(len(features[0]), 2)
+        self.assertAlmostEqual(features[0][0], 0.0)
+        single = self.nn.members["elm_features"].fn([
+            [1.0, 0.0], [[1.0, 1.0]], [0.0],
+        ])
+        self.assertEqual(len(single), 1)
+        self.assertGreater(single[0], 0.7)
+
+        coefficients = self.nn.members["elm_solve"].fn([
+            [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            [[1.0], [2.0], [3.0]],
+            1e-8,
+        ])
+        self.assertAlmostEqual(coefficients[0][0], 1.0, places=6)
+        self.assertAlmostEqual(coefficients[1][0], 2.0, places=6)
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["elm_solve"].fn([
+                [[1.0, 0.0]], [[1.0]], 0.0,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])
