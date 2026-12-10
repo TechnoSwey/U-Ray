@@ -472,6 +472,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+memory_links_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/memory_temporal_links.ur" 2>&1
+)"
+if [[ "$memory_links_output" == *"Temporal link shape: [2, 2]"* ]] && \
+    [[ "$memory_links_output" == *"Forward traversal mass:"* ]]; then
+    echo "PASS cli_memory_temporal_links"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_memory_temporal_links"
+    echo "$memory_links_output"
+    FAIL=$((FAIL + 1))
+fi
+
 spiking_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/spiking_lif.ur" 2>&1
 )"

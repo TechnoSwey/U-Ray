@@ -6348,6 +6348,217 @@ class GradTensor(Tensor):
             backward,
         )
 
+    @staticmethod
+    def memory_link_update(link, precedence, write_weights):
+        link = as_grad_tensor(link)
+        precedence = as_grad_tensor(precedence)
+        write_weights = as_grad_tensor(write_weights)
+        link_shape = link.shape()
+        if (
+            len(link_shape) != 2
+            or link_shape[0] <= 0
+            or link_shape[0] != link_shape[1]
+            or precedence.shape() != [link_shape[0]]
+            or write_weights.shape() != [link_shape[0]]
+        ):
+            raise RuntimeErrorUray(
+                "memory_link_update ожидает link [slots,slots] "
+                "и precedence/write_weights [slots]"
+            )
+        slots = link_shape[0]
+        link_values = _flatten(link.data)
+        precedence_values = _flatten(precedence.data)
+        write_values = _flatten(write_weights.data)
+        if any(
+            not math.isfinite(value)
+            for value in link_values + precedence_values + write_values
+        ):
+            raise RuntimeErrorUray(
+                "memory_link_update требует конечные значения"
+            )
+        if any(value < 0.0 or value > 1.0 for value in link_values):
+            raise RuntimeErrorUray("memory_link_update link должен быть в [0,1]")
+        if any(value < 0.0 or value > 1.0 for value in write_values):
+            raise RuntimeErrorUray(
+                "memory_link_update write_weights должны быть в [0,1]"
+            )
+        if any(value < 0.0 or value > 1.0 for value in precedence_values):
+            raise RuntimeErrorUray(
+                "memory_link_update precedence должен быть в [0,1]"
+            )
+        write_total = sum(write_values)
+        if write_total > 1.0 + 1e-12:
+            raise RuntimeErrorUray(
+                "memory_link_update сумма write_weights должна быть <= 1"
+            )
+        if sum(precedence_values) > 1.0 + 1e-12:
+            raise RuntimeErrorUray(
+                "memory_link_update сумма precedence должна быть <= 1"
+            )
+        output_link = []
+        for source in range(slots):
+            for target in range(slots):
+                index = source * slots + target
+                if source == target:
+                    output_link.append(0.0)
+                else:
+                    output_link.append(
+                        (1.0 - write_values[source] - write_values[target])
+                        * link_values[index]
+                        + write_values[source] * precedence_values[target]
+                    )
+        output_precedence = [
+            (1.0 - write_total) * precedence_values[index]
+            + write_values[index]
+            for index in range(slots)
+        ]
+        if any(
+            not math.isfinite(value)
+            for value in output_link + output_precedence
+        ):
+            raise RuntimeErrorUray("memory_link_update output переполнен")
+
+        def link_backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_link = [0.0] * (slots * slots)
+            grad_precedence = [0.0] * slots
+            grad_write = [0.0] * slots
+            for source in range(slots):
+                for target in range(slots):
+                    if source == target:
+                        continue
+                    index = source * slots + target
+                    grad = grad_output[index]
+                    old_link = link_values[index]
+                    grad_link[index] = (
+                        1.0 - write_values[source] - write_values[target]
+                    ) * grad
+                    grad_precedence[target] += (
+                        write_values[source] * grad
+                    )
+                    grad_write[source] += (
+                        -old_link + precedence_values[target]
+                    ) * grad
+                    grad_write[target] -= old_link * grad
+            return (
+                _from_flat(grad_link, link_shape),
+                grad_precedence,
+                grad_write,
+            )
+
+        def precedence_backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_precedence = [
+                (1.0 - write_total) * grad_output[index]
+                for index in range(slots)
+            ]
+            weighted_sum = sum(
+                grad_output[index] * precedence_values[index]
+                for index in range(slots)
+            )
+            grad_write = [
+                grad_output[index] - weighted_sum
+                for index in range(slots)
+            ]
+            return (
+                _from_flat([0.0] * (slots * slots), link_shape),
+                grad_precedence,
+                grad_write,
+            )
+
+        return [
+            link._result_owned(
+                _from_flat(output_link, link_shape),
+                (link, precedence, write_weights),
+                link_backward,
+            ),
+            link._result_owned(
+                _from_flat(output_precedence, [slots]),
+                (link, precedence, write_weights),
+                precedence_backward,
+            ),
+        ]
+
+    @staticmethod
+    def memory_link_read(link, read_weights, reverse=False):
+        link = as_grad_tensor(link)
+        read_weights = as_grad_tensor(read_weights)
+        link_shape = link.shape()
+        if (
+            len(link_shape) != 2
+            or link_shape[0] <= 0
+            or link_shape[0] != link_shape[1]
+            or read_weights.shape() != [link_shape[0]]
+        ):
+            raise RuntimeErrorUray(
+                "memory_link_read ожидает link [slots,slots] "
+                "и read_weights [slots]"
+            )
+        if not isinstance(reverse, bool):
+            raise RuntimeErrorUray("memory_link_read reverse должен быть bool")
+        slots = link_shape[0]
+        link_values = _flatten(link.data)
+        read_values = _flatten(read_weights.data)
+        if any(
+            not math.isfinite(value)
+            for value in link_values + read_values
+        ):
+            raise RuntimeErrorUray("memory_link_read требует конечные значения")
+        if any(value < 0.0 or value > 1.0 for value in link_values):
+            raise RuntimeErrorUray("memory_link_read link должен быть в [0,1]")
+        if any(value < 0.0 or value > 1.0 for value in read_values):
+            raise RuntimeErrorUray(
+                "memory_link_read read_weights должны быть в [0,1]"
+            )
+        if reverse:
+            output = [
+                sum(
+                    link_values[row * slots + column] * read_values[row]
+                    for row in range(slots)
+                )
+                for column in range(slots)
+            ]
+        else:
+            output = [
+                sum(
+                    link_values[row * slots + column] * read_values[column]
+                    for column in range(slots)
+                )
+                for row in range(slots)
+            ]
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_link = [0.0] * (slots * slots)
+            grad_read = [0.0] * slots
+            if reverse:
+                for column in range(slots):
+                    for row in range(slots):
+                        index = row * slots + column
+                        grad_link[index] = (
+                            grad_output[column] * read_values[row]
+                        )
+                        grad_read[row] += (
+                            link_values[index] * grad_output[column]
+                        )
+            else:
+                for row in range(slots):
+                    for column in range(slots):
+                        index = row * slots + column
+                        grad_link[index] = (
+                            grad_output[row] * read_values[column]
+                        )
+                        grad_read[column] += (
+                            link_values[index] * grad_output[row]
+                        )
+            return _from_flat(grad_link, link_shape), grad_read
+
+        return link._result_owned(
+            _from_flat(output, [slots]),
+            (link, read_weights),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

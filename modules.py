@@ -310,6 +310,31 @@ class ModuleRegistry:
                 memory, attention, erase, add
             )
 
+        def memory_link_update(args):
+            if len(args) != 3:
+                raise R(
+                    "nn.memory_link_update ожидает link, precedence, write_weights"
+                )
+            link, precedence, write_weights = [
+                _grad_operand("memory_link_update", value)
+                for value in args
+            ]
+            return GradTensor.memory_link_update(
+                link, precedence, write_weights
+            )
+
+        def memory_link_read(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.memory_link_read ожидает link, read_weights, reverse?"
+                )
+            link = _grad_operand("memory_link_read", args[0])
+            read_weights = _grad_operand("memory_link_read", args[1])
+            reverse = args[2] if len(args) == 3 else False
+            return GradTensor.memory_link_read(
+                link, read_weights, reverse
+            )
+
         def grad_reshape(args):
             if len(args) != 2: raise R("nn.reshape ожидает tensor и shape")
             if not isinstance(args[1], list):
@@ -8822,6 +8847,10 @@ class ModuleRegistry:
             "stdp_step": Builtin("stdp_step", stdp_step),
             "memory_write": Builtin("memory_write", memory_write),
             "memory_update": Builtin("memory_update", memory_update),
+            "memory_link_update": Builtin(
+                "memory_link_update", memory_link_update
+            ),
+            "memory_link_read": Builtin("memory_link_read", memory_link_read),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
             "gng_insert": Builtin("gng_insert", gng_insert),

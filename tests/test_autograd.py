@@ -1618,6 +1618,47 @@ class AutogradTests(unittest.TestCase):
         ])
         self.assertAlmostEqual(punished[0].data[0][0], 0.4)
 
+    def test_memory_temporal_link_update_and_directional_read(self):
+        link = GradTensor([[0.0, 0.2], [0.3, 0.0]], True)
+        precedence = GradTensor([0.5, 0.5], True)
+        write_weights = GradTensor([0.2, 0.1], True)
+        updated_link, updated_precedence = (
+            self.nn.members["memory_link_update"].fn([
+                link, precedence, write_weights,
+            ])
+        )
+        self.assertEqual(updated_link.data[0][0], 0.0)
+        self.assertAlmostEqual(updated_link.data[0][1], 0.24)
+        self.assertAlmostEqual(updated_link.data[1][0], 0.26)
+        self.assertAlmostEqual(updated_precedence.data[0], 0.55)
+        self.assertAlmostEqual(updated_precedence.data[1], 0.45)
+        weighted_loss = (
+            updated_link
+            .mul([[1.0, 2.0], [3.0, 4.0]])
+            .sum_all()
+            .add(
+                updated_precedence
+                .mul([1.0, 2.0])
+                .sum_all()
+            )
+        )
+        weighted_loss.backward()
+        self.assertAlmostEqual(link.grad[0][1], 1.4)
+        self.assertAlmostEqual(link.grad[1][0], 2.1)
+        self.assertAlmostEqual(precedence.grad[0], 1.0)
+        self.assertAlmostEqual(precedence.grad[1], 1.8)
+        self.assertAlmostEqual(write_weights.grad[0], -0.8)
+        self.assertAlmostEqual(write_weights.grad[1], 0.7)
+
+        forward_read = GradTensor.memory_link_read(
+            updated_link, GradTensor([1.0, 0.0], True), False
+        )
+        reverse_read = GradTensor.memory_link_read(
+            updated_link, GradTensor([1.0, 0.0], True), True
+        )
+        self.assertAlmostEqual(forward_read.data[1], 0.26)
+        self.assertAlmostEqual(reverse_read.data[1], 0.24)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
