@@ -143,6 +143,7 @@ nn.memory_read_weights(content_weights, forward_weights, backward_weights, mode_
 nn.memory_usage_update(usage, read_weights, write_weights, free_gate=0.0)
 nn.memory_allocation(usage)
 nn.memory_write_weights(content_weights, allocation_weights, allocation_gate)
+nn.ssm_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
@@ -241,6 +242,7 @@ write на компактной матрице слотов.
 по temporal links в обоих направлениях, затем смешивает их с content read.
 `memory_allocation.ur` показывает обновление usage/free gate, выбор наименее
 используемых слотов и gated write-weight mixing.
+`ssm_scan.ur` обучает компактный state-space sequence model с BPTT.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
@@ -256,6 +258,10 @@ write на компактной матрице слотов.
 input/recurrent connections и отдельными thresholds по времени.
 `spiking_stdp.ur` показывает локальное trace-based STDP-обучение весов без
 backpropagation.
+`ssm_scan` выполняет diagonal state-space recurrence и возвращает sequence
+outputs вместе с финальным состоянием; BPTT дифференцирует через время и
+обучает input/state/output matrices. Это последовательный scan, не
+оптимизированный parallel S4/Mamba kernel.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

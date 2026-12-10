@@ -1727,6 +1727,28 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(modes.grad[1], 1.0)
         self.assertAlmostEqual(modes.grad[2], 2.0)
 
+    def test_diagonal_ssm_scan_forward_and_bptt_gradients(self):
+        inputs = GradTensor([[1.0], [2.0]], True)
+        input_kernel = GradTensor([[2.0]], True)
+        decay = GradTensor([0.5], True)
+        output_kernel = GradTensor([[3.0]], True)
+        initial_state = GradTensor([0.0], True)
+        outputs = self.nn.members["ssm_scan"].fn([
+            inputs,
+            input_kernel,
+            decay,
+            output_kernel,
+            initial_state,
+        ])
+        self.assertEqual(outputs[0].data, [[6.0], [15.0]])
+        self.assertEqual(outputs[1].data, [5.0])
+        outputs[0].sum_all().add(outputs[1].sum_all()).backward()
+        self.assertEqual(inputs.grad, [[10.0], [8.0]])
+        self.assertAlmostEqual(input_kernel.grad[0][0], 13.0)
+        self.assertAlmostEqual(decay.grad[0], 8.0)
+        self.assertAlmostEqual(output_kernel.grad[0][0], 7.0)
+        self.assertAlmostEqual(initial_state.grad[0], 2.5)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

@@ -525,6 +525,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+ssm_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/ssm_scan.ur" 2>&1
+)"
+if [[ "$ssm_output" == *"SSM output shape: [4, 1]"* ]] && \
+    [[ "$ssm_output" == *"SSM final-state shape: [1]"* ]]; then
+    echo "PASS cli_ssm_scan"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_ssm_scan"
+    echo "$ssm_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"
