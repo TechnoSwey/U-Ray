@@ -47,6 +47,7 @@
 | [`glow_conv_coupling.ur`](glow_conv_coupling.ur) | Обучает двухслойный Conv2D affine conditioner и проверяет inverse roundtrip | `./uray examples/glow_conv_coupling.ur` |
 | [`memory_network.ur`](memory_network.ur) | Обучает query для differentiable content-addressable read/write | `./uray examples/memory_network.ur` |
 | [`memory_temporal_links.ur`](memory_temporal_links.ur) | Обновляет NTM temporal links и проходит по ним вперёд/назад | `./uray examples/memory_temporal_links.ur` |
+| [`memory_allocation.ur`](memory_allocation.ur) | Обновляет usage и выбирает наименее занятые слоты памяти | `./uray examples/memory_allocation.ur` |
 | [`spiking_lif.ur`](spiking_lif.ur) | Обучает двухнейронный recurrent LIF layer через BPTT | `./uray examples/spiking_lif.ur` |
 | [`spiking_stdp.ur`](spiking_stdp.ur) | Обновляет синапсы по pre/post traces и reward-модуляции | `./uray examples/spiking_stdp.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |

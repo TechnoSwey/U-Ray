@@ -485,6 +485,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+memory_allocation_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/memory_allocation.ur" 2>&1
+)"
+if [[ "$memory_allocation_output" == *"Memory usage shape: [3]"* ]] && \
+    [[ "$memory_allocation_output" == *"Memory allocation shape: [3]"* ]]; then
+    echo "PASS cli_memory_allocation"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_memory_allocation"
+    echo "$memory_allocation_output"
+    FAIL=$((FAIL + 1))
+fi
+
 spiking_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/spiking_lif.ur" 2>&1
 )"

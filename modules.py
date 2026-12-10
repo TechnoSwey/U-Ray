@@ -335,6 +335,30 @@ class ModuleRegistry:
                 link, read_weights, reverse
             )
 
+        def memory_usage_update(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.memory_usage_update ожидает usage, read_weights, "
+                    "write_weights, free_gate?"
+                )
+            usage = _grad_operand("memory_usage_update", args[0])
+            read_weights = _grad_operand("memory_usage_update", args[1])
+            write_weights = _grad_operand("memory_usage_update", args[2])
+            free_gate = (
+                _grad_operand("memory_usage_update", args[3])
+                if len(args) == 4
+                else 0.0
+            )
+            return GradTensor.memory_usage_update(
+                usage, read_weights, write_weights, free_gate
+            )
+
+        def memory_allocation(args):
+            if len(args) != 1:
+                raise R("nn.memory_allocation ожидает usage")
+            usage = _grad_operand("memory_allocation", args[0])
+            return GradTensor.memory_allocation(usage)
+
         def grad_reshape(args):
             if len(args) != 2: raise R("nn.reshape ожидает tensor и shape")
             if not isinstance(args[1], list):
@@ -8851,6 +8875,12 @@ class ModuleRegistry:
                 "memory_link_update", memory_link_update
             ),
             "memory_link_read": Builtin("memory_link_read", memory_link_read),
+            "memory_usage_update": Builtin(
+                "memory_usage_update", memory_usage_update
+            ),
+            "memory_allocation": Builtin(
+                "memory_allocation", memory_allocation
+            ),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
             "gng_insert": Builtin("gng_insert", gng_insert),

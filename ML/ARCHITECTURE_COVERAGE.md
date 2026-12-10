@@ -33,7 +33,7 @@
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
 | 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
-| 12 | Сети с внешней памятью | Основа есть | Usage allocation and full controller integration |
+| 12 | Сети с внешней памятью | Основа есть | Full differentiable controller integration |
 | 13 | Спайковые сети | Частично | Heterosynaptic plasticity and broader STDP variants |
 | 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
 | 15 | State Space Models | Пробел | Быстрый scan, state update и селективные переходы |
@@ -87,7 +87,9 @@ weighted write interpolation и NTM-style erase/add через `nn.memory_read`,
 `nn.memory_write` и `nn.memory_update`. NTM temporal-link update,
 precedence vectors и differentiable forward/backward traversal теперь доступны
 через `nn.memory_link_update` и `nn.memory_link_read`; usage allocation и
-полная controller-интеграция остаются открытыми.
+usage/free-gate updates доступны через `nn.memory_usage_update`, а
+least-used-slot allocation — через `nn.memory_allocation`. Полная
+differentiable controller-интеграция остаётся открытой.
 Spiking networks получили LIF state update с threshold/reset и triangular
 surrogate gradients через `nn.lif_step`, per-neuron trainable thresholds,
 dense/recurrent multi-neuron connections and sequence training through time.

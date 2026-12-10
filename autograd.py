@@ -6559,6 +6559,163 @@ class GradTensor(Tensor):
             backward,
         )
 
+    @staticmethod
+    def memory_usage_update(
+        usage, read_weights, write_weights, free_gate=0.0
+    ):
+        usage = as_grad_tensor(usage)
+        read_weights = as_grad_tensor(read_weights)
+        write_weights = as_grad_tensor(write_weights)
+        free_gate = as_grad_tensor(free_gate)
+        shape = usage.shape()
+        if (
+            len(shape) != 1
+            or not shape[0]
+            or read_weights.shape() != shape
+            or write_weights.shape() != shape
+            or free_gate.shape() not in ([], [1])
+        ):
+            raise RuntimeErrorUray(
+                "memory_usage_update ожидает usage/read/write [slots] "
+                "и scalar free_gate"
+            )
+        usage_values = _flatten(usage.data)
+        read_values = _flatten(read_weights.data)
+        write_values = _flatten(write_weights.data)
+        free_value = _flatten(free_gate.data)[0]
+        all_values = usage_values + read_values + write_values + [free_value]
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray(
+                "memory_usage_update требует конечные значения"
+            )
+        if any(
+            value < 0.0 or value > 1.0
+            for value in usage_values + read_values + write_values + [free_value]
+        ):
+            raise RuntimeErrorUray(
+                "memory_usage_update usage/read/write/free_gate должны быть в [0,1]"
+            )
+        occupied = [
+            usage_values[index]
+            + write_values[index]
+            - usage_values[index] * write_values[index]
+            for index in range(shape[0])
+        ]
+        free_factors = [
+            1.0 - free_value * read_values[index]
+            for index in range(shape[0])
+        ]
+        output = [
+            occupied[index] * free_factors[index]
+            for index in range(shape[0])
+        ]
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_usage = [
+                grad_output[index]
+                * (1.0 - write_values[index])
+                * free_factors[index]
+                for index in range(shape[0])
+            ]
+            grad_read = [
+                -grad_output[index]
+                * free_value
+                * occupied[index]
+                for index in range(shape[0])
+            ]
+            grad_write = [
+                grad_output[index]
+                * (1.0 - usage_values[index])
+                * free_factors[index]
+                for index in range(shape[0])
+            ]
+            grad_free = -sum(
+                grad_output[index]
+                * read_values[index]
+                * occupied[index]
+                for index in range(shape[0])
+            )
+            return (
+                grad_usage,
+                grad_read,
+                grad_write,
+                grad_free if free_gate.shape() == [] else [grad_free],
+            )
+
+        return usage._result_owned(
+            _from_flat(output, shape),
+            (usage, read_weights, write_weights, free_gate),
+            backward,
+        )
+
+    @staticmethod
+    def memory_allocation(usage):
+        usage = as_grad_tensor(usage)
+        shape = usage.shape()
+        if len(shape) != 1 or not shape[0]:
+            raise RuntimeErrorUray(
+                "memory_allocation ожидает непустой usage-вектор"
+            )
+        usage_values = _flatten(usage.data)
+        if any(not math.isfinite(value) for value in usage_values):
+            raise RuntimeErrorUray(
+                "memory_allocation требует конечные значения"
+            )
+        if any(value < 0.0 or value > 1.0 for value in usage_values):
+            raise RuntimeErrorUray(
+                "memory_allocation usage должен быть в [0,1]"
+            )
+        order = sorted(
+            range(len(usage_values)),
+            key=lambda index: (usage_values[index], index),
+        )
+        sorted_usage = [usage_values[index] for index in order]
+        prefix = [1.0]
+        for value in sorted_usage:
+            prefix.append(prefix[-1] * value)
+        allocation = [0.0] * len(usage_values)
+        for rank, original_index in enumerate(order):
+            allocation[original_index] = (
+                (1.0 - sorted_usage[rank]) * prefix[rank]
+            )
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            sorted_grad = [
+                grad_output[order[rank]]
+                for rank in range(len(order))
+            ]
+            grad_sorted_usage = [0.0] * len(order)
+            for rank in range(len(order)):
+                local_suffix = [1.0] * (rank + 1)
+                for index in range(rank - 1, -1, -1):
+                    local_suffix[index] = (
+                        sorted_usage[index] * local_suffix[index + 1]
+                    )
+                grad_sorted_usage[rank] -= (
+                    sorted_grad[rank] * prefix[rank]
+                )
+                for index in range(rank):
+                    derivative = (
+                        (1.0 - sorted_usage[rank])
+                        * prefix[index]
+                        * local_suffix[index + 1]
+                    )
+                    grad_sorted_usage[index] += (
+                        sorted_grad[rank] * derivative
+                    )
+            grad_usage = [0.0] * len(order)
+            for rank, original_index in enumerate(order):
+                grad_usage[original_index] = grad_sorted_usage[rank]
+            return (grad_usage,)
+
+        return usage._result_owned(
+            _from_flat(allocation, shape),
+            (usage,),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

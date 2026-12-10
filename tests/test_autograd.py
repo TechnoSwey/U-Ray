@@ -1659,6 +1659,37 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(forward_read.data[1], 0.26)
         self.assertAlmostEqual(reverse_read.data[1], 0.24)
 
+    def test_memory_usage_update_and_least_used_allocation_gradients(self):
+        usage = GradTensor([0.2, 0.8], True)
+        read_weights = GradTensor([1.0, 0.0], True)
+        write_weights = GradTensor([0.0, 0.1], True)
+        free_gate = GradTensor([0.5], True)
+        updated = self.nn.members["memory_usage_update"].fn([
+            usage, read_weights, write_weights, free_gate,
+        ])
+        self.assertAlmostEqual(updated.data[0], 0.1)
+        self.assertAlmostEqual(updated.data[1], 0.82)
+        updated.mul([1.0, 2.0]).sum_all().backward()
+        self.assertAlmostEqual(usage.grad[0], 0.5)
+        self.assertAlmostEqual(usage.grad[1], 1.8)
+        self.assertAlmostEqual(read_weights.grad[0], -0.1)
+        self.assertAlmostEqual(read_weights.grad[1], -0.82)
+        self.assertAlmostEqual(write_weights.grad[0], 0.4)
+        self.assertAlmostEqual(write_weights.grad[1], 0.4)
+        self.assertAlmostEqual(free_gate.grad[0], -0.2)
+
+        alloc_usage = GradTensor([0.1, 0.5, 0.9], True)
+        allocation = self.nn.members["memory_allocation"].fn([
+            alloc_usage,
+        ])
+        self.assertAlmostEqual(allocation.data[0], 0.9)
+        self.assertAlmostEqual(allocation.data[1], 0.05)
+        self.assertAlmostEqual(allocation.data[2], 0.005)
+        allocation.mul([1.0, 2.0, 3.0]).sum_all().backward()
+        self.assertAlmostEqual(alloc_usage.grad[0], 0.15)
+        self.assertAlmostEqual(alloc_usage.grad[1], -0.17)
+        self.assertAlmostEqual(alloc_usage.grad[2], -0.15)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
