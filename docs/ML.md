@@ -141,6 +141,7 @@ nn.memory_link_update(link, precedence, write_weights)
 nn.memory_link_read(link, read_weights, reverse=false)
 nn.memory_usage_update(usage, read_weights, write_weights, free_gate=0.0)
 nn.memory_allocation(usage)
+nn.memory_write_weights(content_weights, allocation_weights, allocation_gate)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
@@ -237,8 +238,8 @@ inverse roundtrip проверяется численно. Произвольн�
 write на компактной матрице слотов.
 `memory_temporal_links.ur` демонстрирует последовательные записи и traversal
 по temporal links в обоих направлениях.
-`memory_allocation.ur` показывает обновление usage/free gate и выбор наименее
-используемых слотов.
+`memory_allocation.ur` показывает обновление usage/free gate, выбор наименее
+используемых слотов и gated write-weight mixing.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
@@ -246,6 +247,8 @@ write на компактной матрице слотов.
 или назад по порядку записи.
 `memory_usage_update` применяет NTM read/write/free-gate формулу, а
 `memory_allocation` возвращает differentiable least-used-slot allocation.
+`memory_write_weights` смешивает content-based и allocation-based веса через
+обучаемый allocation gate.
 `spiking_lif.ur` обучает двухнейронный recurrent LIF layer с trainable
 input/recurrent connections и отдельными thresholds по времени.
 `spiking_stdp.ur` показывает локальное trace-based STDP-обучение весов без

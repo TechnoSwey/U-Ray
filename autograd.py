@@ -6716,6 +6716,71 @@ class GradTensor(Tensor):
             backward,
         )
 
+    @staticmethod
+    def memory_write_weights(
+        content_weights, allocation_weights, allocation_gate
+    ):
+        content_weights = as_grad_tensor(content_weights)
+        allocation_weights = as_grad_tensor(allocation_weights)
+        allocation_gate = as_grad_tensor(allocation_gate)
+        shape = content_weights.shape()
+        if (
+            len(shape) != 1
+            or not shape[0]
+            or allocation_weights.shape() != shape
+            or allocation_gate.shape() not in ([], [1])
+        ):
+            raise RuntimeErrorUray(
+                "memory_write_weights ожидает content/allocation [slots] "
+                "и scalar allocation_gate"
+            )
+        content_values = _flatten(content_weights.data)
+        allocation_values = _flatten(allocation_weights.data)
+        gate_value = _flatten(allocation_gate.data)[0]
+        all_values = content_values + allocation_values + [gate_value]
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray(
+                "memory_write_weights требует конечные значения"
+            )
+        if any(value < 0.0 or value > 1.0 for value in all_values):
+            raise RuntimeErrorUray(
+                "memory_write_weights значения должны быть в [0,1]"
+            )
+        output = [
+            gate_value * allocation_values[index]
+            + (1.0 - gate_value) * content_values[index]
+            for index in range(shape[0])
+        ]
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_content = [
+                (1.0 - gate_value) * grad_output[index]
+                for index in range(shape[0])
+            ]
+            grad_allocation = [
+                gate_value * grad_output[index]
+                for index in range(shape[0])
+            ]
+            grad_gate = sum(
+                grad_output[index]
+                * (allocation_values[index] - content_values[index])
+                for index in range(shape[0])
+            )
+            return (
+                grad_content,
+                grad_allocation,
+                grad_gate
+                if allocation_gate.shape() == []
+                else [grad_gate],
+            )
+
+        return content_weights._result_owned(
+            _from_flat(output, shape),
+            (content_weights, allocation_weights, allocation_gate),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

@@ -1690,6 +1690,22 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(alloc_usage.grad[1], -0.17)
         self.assertAlmostEqual(alloc_usage.grad[2], -0.15)
 
+    def test_memory_write_weights_gate_gradients(self):
+        content = GradTensor([0.6, 0.4], True)
+        allocation = GradTensor([0.1, 0.9], True)
+        gate = GradTensor([0.25], True)
+        weights = self.nn.members["memory_write_weights"].fn([
+            content, allocation, gate,
+        ])
+        self.assertAlmostEqual(weights.data[0], 0.475)
+        self.assertAlmostEqual(weights.data[1], 0.525)
+        weights.mul([1.0, 2.0]).sum_all().backward()
+        self.assertAlmostEqual(content.grad[0], 0.75)
+        self.assertAlmostEqual(content.grad[1], 1.5)
+        self.assertAlmostEqual(allocation.grad[0], 0.25)
+        self.assertAlmostEqual(allocation.grad[1], 0.5)
+        self.assertAlmostEqual(gate.grad[0], 0.5)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

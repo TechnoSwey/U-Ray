@@ -359,6 +359,18 @@ class ModuleRegistry:
             usage = _grad_operand("memory_allocation", args[0])
             return GradTensor.memory_allocation(usage)
 
+        def memory_write_weights(args):
+            if len(args) != 3:
+                raise R(
+                    "nn.memory_write_weights ожидает content, allocation, gate"
+                )
+            content = _grad_operand("memory_write_weights", args[0])
+            allocation = _grad_operand("memory_write_weights", args[1])
+            gate = _grad_operand("memory_write_weights", args[2])
+            return GradTensor.memory_write_weights(
+                content, allocation, gate
+            )
+
         def grad_reshape(args):
             if len(args) != 2: raise R("nn.reshape ожидает tensor и shape")
             if not isinstance(args[1], list):
@@ -8880,6 +8892,9 @@ class ModuleRegistry:
             ),
             "memory_allocation": Builtin(
                 "memory_allocation", memory_allocation
+            ),
+            "memory_write_weights": Builtin(
+                "memory_write_weights", memory_write_weights
             ),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "gng_step": Builtin("gng_step", gng_step),
