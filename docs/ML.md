@@ -933,6 +933,13 @@ beta_start=0.0001, beta_end=0.02)` и дифференцируемый
 [`examples/diffusion_forward.ur`](../examples/diffusion_forward.ur) проверяет
 forward-process, reverse step и градиенты.
 
+[`examples/diffusion_train.ur`](../examples/diffusion_train.ur) показывает
+минимальный end-to-end training recipe: MLP предсказывает epsilon по noisy
+sample и timestep, а обучение использует встроенные autodiff, MSE и SGD.
+Данные в примере синтетические; он проверяет возможность собрать обучаемый
+diffusion-компонент без сторонних ML-пакетов, но не является полноценной
+изображенческой DDPM-моделью.
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и
