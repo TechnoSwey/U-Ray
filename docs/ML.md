@@ -133,6 +133,7 @@ nn.glow_squeeze(image)
 nn.glow_unsqueeze(values)
 nn.glow_split(values, split_index)
 nn.glow_merge(retained, factored)
+nn.permute(values, axes)
 nn.actnorm_init(batch, epsilon=1e-6)
 nn.actnorm_forward(values, shift, log_scale)
 nn.actnorm_inverse(values, shift, log_scale)
@@ -198,6 +199,8 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 `glow_split`/`glow_merge` factor-out и восстанавливают часть последних channels
 с сохранением autograd; это позволяет моделировать Gaussian prior отдельно
 для retained и factored latent частей.
+`permute` меняет порядок осей для произвольных tensor ranks и сохраняет
+градиенты, включая channel-last/channel-first переходы.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
@@ -205,8 +208,9 @@ log-scale; параметры обучаются через differentiable `actn
 `glow_spatial_train.ur` показывает spatial flow с одним factor-out уровнем;
 `glow_multilevel_train.ur` обучает двухуровневый 4×4 Glow-like flow с
 Gaussian prior на каждой factor-out части и обратной генерацией.
-Convolutional conditioner, произвольное число уровней, spline flows и richer
-base distributions пока не реализованы.
+`glow_conv_coupling.ur` показывает convolutional affine conditioner на 3×3
+Conv2D ядрах; inverse roundtrip проверяется численно. Произвольное число
+уровней, spline flows и richer base distributions пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

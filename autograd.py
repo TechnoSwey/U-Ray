@@ -1430,6 +1430,67 @@ class GradTensor(Tensor):
         data = _transpose(self.data)
         return self._result(data, (self,), lambda grad: (_transpose(grad),))
 
+    def permute(self, axes):
+        shape = self.shape()
+        if (
+            not isinstance(axes, list)
+            or len(axes) != len(shape)
+            or any(
+                not isinstance(axis, int) or isinstance(axis, bool)
+                for axis in axes
+            )
+            or sorted(axes) != list(range(len(shape)))
+        ):
+            raise RuntimeErrorUray(
+                "permute axes должен быть перестановкой осей tensor"
+            )
+        output_shape = [shape[axis] for axis in axes]
+        source = _flatten(self.data)
+        source_strides = [1] * len(shape)
+        for index in range(len(shape) - 2, -1, -1):
+            source_strides[index] = (
+                source_strides[index + 1] * shape[index + 1]
+            )
+        output_size = math.prod(output_shape)
+        output = [0.0] * output_size
+        for output_index in range(output_size):
+            remainder = output_index
+            output_coordinates = [0] * len(output_shape)
+            for axis in range(len(output_shape) - 1, -1, -1):
+                dimension = output_shape[axis]
+                output_coordinates[axis] = remainder % dimension
+                remainder //= dimension
+            source_index = 0
+            for output_axis, source_axis in enumerate(axes):
+                source_index += (
+                    output_coordinates[output_axis]
+                    * source_strides[source_axis]
+                )
+            output[output_index] = source[source_index]
+
+        def backward(gradient):
+            gradient_flat = _flatten(gradient)
+            restored = [0.0] * len(source)
+            for output_index in range(output_size):
+                remainder = output_index
+                output_coordinates = [0] * len(output_shape)
+                for axis in range(len(output_shape) - 1, -1, -1):
+                    dimension = output_shape[axis]
+                    output_coordinates[axis] = remainder % dimension
+                    remainder //= dimension
+                source_index = 0
+                for output_axis, source_axis in enumerate(axes):
+                    source_index += (
+                        output_coordinates[output_axis]
+                        * source_strides[source_axis]
+                    )
+                restored[source_index] = gradient_flat[output_index]
+            return (_from_flat(restored, shape),)
+
+        return self._result_owned(
+            _from_flat(output, output_shape), (self,), backward
+        )
+
     def reshape(self, shape):
         if not isinstance(shape, list) or any(
             not isinstance(dim, int) or isinstance(dim, bool) or dim < -1

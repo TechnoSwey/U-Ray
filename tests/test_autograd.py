@@ -1388,6 +1388,19 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(len(shift.grad), 2)
         self.assertEqual(len(log_scale.grad), 2)
 
+    def test_permute_channel_layout_roundtrip_and_gradients(self):
+        values = GradTensor([[[1.0, 2.0], [3.0, 4.0]]], True)
+        channel_first = self.nn.members["permute"].fn([
+            values, [2, 0, 1],
+        ])
+        self.assertEqual(channel_first.shape(), [2, 1, 2])
+        restored = self.nn.members["permute"].fn([
+            channel_first, [1, 2, 0],
+        ])
+        self.assertEqual(restored.data, values.data)
+        restored.sum_all().backward()
+        self.assertEqual(values.grad, [[[1.0, 1.0], [1.0, 1.0]]])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

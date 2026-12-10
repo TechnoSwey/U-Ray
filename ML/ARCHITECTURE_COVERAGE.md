@@ -31,7 +31,7 @@
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
-| 10 | Normalizing flows | Частично | Convolutional Glow, arbitrary-depth Glow, differentiable MAF inverse and spline flows |
+| 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
@@ -88,10 +88,10 @@ RealNVP-style conditioned affine block и MAF с causal conditioner получи
 обучаемый forward; inverse MAF пока inference-only. Glow включает ActNorm,
 reversible squeeze/unsqueeze, spatial channel mixing с log-determinant и
 channel-wise affine coupling на spatial tensors, плюс differentiable
-factor-out split/merge. Добавлен runnable двухуровневый Glow-like image flow с
-Gaussian prior и обратной генерацией. Convolutional conditioner и arbitrary
-depth остаются пробелом; spline flows и richer base distributions тоже не
-реализованы.
+factor-out split/merge. Реализованы runnable двухуровневый Glow-like image
+flow и convolutional affine conditioner на Conv2D с обратным roundtrip.
+Arbitrary depth остаётся пробелом; spline flows и richer base distributions
+тоже не реализованы.
 RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;
 persistent CD, exact likelihood и log-likelihood evaluation пока не реализованы.
 

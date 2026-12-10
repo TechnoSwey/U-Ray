@@ -250,6 +250,13 @@ class ModuleRegistry:
                 raise R("nn.reshape: shape должен быть списком")
             return _grad_operand("reshape", args[0]).reshape(args[1])
 
+        def grad_permute(args):
+            if len(args) != 2:
+                raise R("nn.permute ожидает tensor и axes")
+            if not isinstance(args[1], list):
+                raise R("nn.permute: axes должен быть списком")
+            return _grad_operand("permute", args[0]).permute(args[1])
+
         def grad_index_select(args):
             if len(args) not in (2, 3):
                 raise R("nn.index_select ожидает tensor, indices и необязательную axis")
@@ -8717,6 +8724,7 @@ class ModuleRegistry:
             "divide": Builtin("divide", grad_div),
             "matmul": Builtin("matmul", grad_matmul),
             "reshape": Builtin("reshape", grad_reshape),
+            "permute": Builtin("permute", grad_permute),
             "index_select": Builtin("index_select", grad_index_select),
             "index_add": Builtin("index_add", grad_index_add),
             "reduce_sum": Builtin("reduce_sum", grad_sum),
