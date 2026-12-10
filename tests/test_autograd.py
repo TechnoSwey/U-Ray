@@ -884,6 +884,22 @@ class AutogradTests(unittest.TestCase):
                 schedule, noisy, [0, 3], predicted, noise,
             ])
 
+    def test_diffusion_cosine_schedule(self):
+        schedule = self.nn.members["diffusion_cosine_schedule"].fn([100])
+        self.assertEqual(schedule["kind"], "diffusion_schedule")
+        self.assertEqual(schedule["schedule_type"], "cosine")
+        self.assertEqual(len(schedule["betas"]), 100)
+        self.assertEqual(len(schedule["alpha_bars"]), 100)
+        self.assertGreater(schedule["alpha_bars"][0], 0.99)
+        self.assertGreater(schedule["alpha_bars"][0], schedule["alpha_bars"][-1])
+        self.assertGreater(schedule["alpha_bars"][-1], 0.0)
+        self.assertTrue(all(0.0 < beta < 1.0 for beta in schedule["betas"]))
+        self.assertAlmostEqual(schedule["betas"][-1], 0.999)
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_cosine_schedule"].fn([0])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_cosine_schedule"].fn([10, 1.0])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

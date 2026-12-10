@@ -916,10 +916,11 @@ objective собираются из остальных дифференциру�
 маленький encoder–latent sampler–decoder вручную через встроенные
 `nn.forward_layers`, `nn.backward` и SGD, без NumPy/PyTorch.
 
-Для diffusion-моделей доступны встроенный `nn.diffusion_schedule(steps,
-beta_start=0.0001, beta_end=0.02)` и дифференцируемый
-`nn.diffusion_q_sample(schedule, clean, timesteps, noise)`. Schedule строит
-линейные betas и cumulative alpha-bars; `timesteps` — индекс для одного
+Для diffusion-моделей доступны встроенные `nn.diffusion_schedule(steps,
+beta_start=0.0001, beta_end=0.02)` с линейными betas и
+`nn.diffusion_cosine_schedule(steps, offset=0.008)`, а также дифференцируемый
+`nn.diffusion_q_sample(schedule, clean, timesteps, noise)`. Каждый schedule
+строит соответствующие betas и cumulative alpha-bars; `timesteps` — индекс для одного
 тензора или список индексов по первой batch-оси. Forward вычисляет
 `sqrt(alpha_bar[t])*clean + sqrt(1-alpha_bar[t])*noise`, backward передаёт
 градиенты к `clean` и `noise`.

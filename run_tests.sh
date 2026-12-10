@@ -220,6 +220,7 @@ diffusion_output="$(
 )"
 if [[ "$diffusion_output" == *"Forward process sum:"* ]] && \
     [[ "$diffusion_output" == *"Noise gradient:"* ]] && \
+    [[ "$diffusion_output" == *"Cosine alpha bar final:"* ]] && \
     [[ "$diffusion_output" == *"Reverse step sum:"* ]] && \
     [[ "$diffusion_output" == *"Predicted-noise gradient:"* ]]; then
     echo "PASS cli_diffusion_forward"

@@ -71,7 +71,7 @@ positional encoding, differentiable `nn.index_select`/`nn.index_add` для
 gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает
 целочисленные token IDs. VAE-путь включает `nn.reparameterize` и
 `nn.kl_divergence_standard_normal` с аналитическими градиентами; diffusion —
-линейный noise schedule, дифференцируемые forward `q_sample` и один DDPM
+linear и cosine noise schedules, дифференцируемые forward `q_sample` и DDPM
 reverse `p_sample`, плюс учебный epsilon-predictor на синтетических данных.
 
 ## Очерёдность расширения

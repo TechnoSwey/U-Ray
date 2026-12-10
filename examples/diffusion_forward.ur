@@ -1,6 +1,8 @@
 import nn
 
 schedule = nn.diffusion_schedule(20, 0.0001, 0.02)
+cosine_schedule = nn.diffusion_cosine_schedule(20)
+print("Cosine alpha bar final:", cosine_schedule["alpha_bars"][19])
 clean = nn.tensor([[0.1, 0.9], [0.8, 0.2]], true)
 noise = nn.tensor([[0.3, -0.4], [-0.2, 0.5]], true)
 noisy = nn.diffusion_q_sample(schedule, clean, [4, 12], noise)

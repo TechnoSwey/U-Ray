@@ -356,6 +356,58 @@ class ModuleRegistry:
             schedule["alpha_bars"] = alpha_bars
             return schedule
 
+        def diffusion_cosine_schedule(args):
+            if len(args) not in (1, 2):
+                raise R(
+                    "nn.diffusion_cosine_schedule ожидает timesteps и "
+                    "необязательный offset"
+                )
+            timesteps = args[0]
+            offset = args[1] if len(args) == 2 else 0.008
+            _positive_int("diffusion_cosine_schedule timesteps", timesteps)
+            if (
+                not isinstance(offset, (int, float))
+                or isinstance(offset, bool)
+                or not _pymath.isfinite(offset)
+                or offset < 0.0
+                or offset >= 1.0
+            ):
+                raise R(
+                    "nn.diffusion_cosine_schedule: offset должен быть "
+                    "конечным числом в [0, 1)"
+                )
+
+            def cosine_alpha_bar(progress):
+                angle = (
+                    (progress + float(offset))
+                    / (1.0 + float(offset))
+                    * _pymath.pi / 2.0
+                )
+                return _pymath.cos(angle) ** 2
+
+            initial = cosine_alpha_bar(0.0)
+            betas = []
+            alpha_bars = []
+            cumulative = 1.0
+            previous = initial
+            for index in range(1, timesteps + 1):
+                current = cosine_alpha_bar(index / timesteps)
+                beta = 1.0 - current / previous
+                beta = min(0.999, max(1e-12, beta))
+                betas.append(beta)
+                cumulative *= 1.0 - beta
+                alpha_bars.append(cumulative)
+                previous = current
+
+            schedule = DictValue()
+            schedule["kind"] = "diffusion_schedule"
+            schedule["schedule_type"] = "cosine"
+            schedule["timesteps"] = timesteps
+            schedule["offset"] = float(offset)
+            schedule["betas"] = betas
+            schedule["alpha_bars"] = alpha_bars
+            return schedule
+
         def diffusion_q_sample(args):
             if len(args) != 4:
                 raise R(
@@ -7249,6 +7301,9 @@ class ModuleRegistry:
             ),
             "diffusion_schedule": Builtin(
                 "diffusion_schedule", diffusion_schedule
+            ),
+            "diffusion_cosine_schedule": Builtin(
+                "diffusion_cosine_schedule", diffusion_cosine_schedule
             ),
             "diffusion_q_sample": Builtin(
                 "diffusion_q_sample", diffusion_q_sample
