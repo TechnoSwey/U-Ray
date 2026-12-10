@@ -16,6 +16,7 @@ post_events = [
     [0.0, 1.0],
     [0.0, 0.0]
 ]
+rewards = [0.0, 1.0, -0.5]
 
 for timestep in range(len(pre_events)) {
     state = nn.stdp_step(
@@ -29,7 +30,8 @@ for timestep in range(len(pre_events)) {
         0.5,
         0.8,
         0.0,
-        1.0
+        1.0,
+        rewards[timestep]
     )
     weights = state[0]
     pre_trace = state[1]

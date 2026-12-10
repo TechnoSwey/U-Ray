@@ -216,7 +216,8 @@ reset; triangular surrogate gradient протягивает градиенты �
 `membrane`.
 `stdp_step` обновляет матрицу синапсов по pre/post traces: causal pairs
 potentiate, anti-causal pairs depress; traces затухают, веса ограничиваются
-заданным диапазоном.
+заданным диапазоном. Reward в `[-1,1]` масштабирует update и при отрицательном
+значении меняет направление коррекции.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.

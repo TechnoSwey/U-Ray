@@ -5912,6 +5912,7 @@ class GradTensor(Tensor):
         trace_decay=0.9,
         weight_min=0.0,
         weight_max=1.0,
+        reward=1.0,
     ):
         weights = as_grad_tensor(weights)
         pre_trace = as_grad_tensor(pre_trace)
@@ -5938,6 +5939,7 @@ class GradTensor(Tensor):
             ("trace_decay", trace_decay),
             ("weight_min", weight_min),
             ("weight_max", weight_max),
+            ("reward", reward),
         )
         for name, value in parameters:
             if (
@@ -5954,6 +5956,8 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("stdp_step trace_decay должен быть в [0,1]")
         if weight_min > weight_max:
             raise RuntimeErrorUray("stdp_step weight_min должен быть <= weight_max")
+        if not -1.0 <= reward <= 1.0:
+            raise RuntimeErrorUray("stdp_step reward должен быть в [-1,1]")
 
         weight_values = _flatten(weights.data)
         pre_trace_values = _flatten(pre_trace.data)
@@ -5978,7 +5982,7 @@ class GradTensor(Tensor):
         for pre_index in range(pre_count):
             for post_index in range(post_count):
                 index = pre_index * post_count + post_index
-                delta = learning_rate * (
+                delta = learning_rate * reward * (
                     potentiation
                     * pre_trace_values[pre_index]
                     * post_spike_values[post_index]

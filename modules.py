@@ -268,18 +268,18 @@ class ModuleRegistry:
             )
 
         def stdp_step(args):
-            if len(args) < 5 or len(args) > 11:
+            if len(args) < 5 or len(args) > 12:
                 raise R(
-                    "nn.stdp_step ожидает weights, traces, spikes и до 6 параметров"
+                    "nn.stdp_step ожидает weights, traces, spikes и до 7 параметров"
                 )
             tensors = [
                 _grad_operand("stdp_step", value)
                 for value in args[:5]
             ]
-            defaults = [0.01, 0.01, 0.012, 0.9, 0.0, 1.0]
+            defaults = [0.01, 0.01, 0.012, 0.9, 0.0, 1.0, 1.0]
             parameters = [
                 args[index + 5] if len(args) > index + 5 else defaults[index]
-                for index in range(6)
+                for index in range(7)
             ]
             return GradTensor.stdp_step(*tensors, *parameters)
 

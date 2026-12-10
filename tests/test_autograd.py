@@ -1587,6 +1587,37 @@ class AutogradTests(unittest.TestCase):
         ])
         self.assertEqual(clipped[0].data, [[1.0]])
 
+        rewarded = self.nn.members["stdp_step"].fn([
+            [[0.5]],
+            [1.0],
+            [0.0],
+            [0.0],
+            [1.0],
+            0.2,
+            0.5,
+            0.5,
+            0.9,
+            0.0,
+            1.0,
+            0.0,
+        ])
+        self.assertEqual(rewarded[0].data, [[0.5]])
+        punished = self.nn.members["stdp_step"].fn([
+            [[0.5]],
+            [1.0],
+            [0.0],
+            [0.0],
+            [1.0],
+            0.2,
+            0.5,
+            0.5,
+            0.9,
+            0.0,
+            1.0,
+            -1.0,
+        ])
+        self.assertAlmostEqual(punished[0].data[0][0], 0.4)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
