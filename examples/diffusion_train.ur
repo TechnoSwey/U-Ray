@@ -40,6 +40,19 @@ for epoch in range(60) {
     }
 }
 
+starting_noise = nn.reparameterize([0.0], [0.0])
+generated_value = nn.item(nn.reduce_sum(starting_noise))
+for reverse_timestep in range(7, -1, -1) {
+    predicted_noise = nn.forward_layers(
+        model, [generated_value, reverse_timestep / 7.0]
+    )
+    previous = nn.diffusion_p_sample(
+        schedule, [generated_value], reverse_timestep, predicted_noise
+    )
+    generated_value = nn.item(nn.reduce_sum(previous))
+}
+
 print("Diffusion train initial loss:", initial_loss)
 print("Diffusion train final loss:", last_loss)
 print("Diffusion noise loss decreased:", last_loss < initial_loss)
+print("Generated sample:", generated_value)

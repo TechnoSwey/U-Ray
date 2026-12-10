@@ -234,7 +234,8 @@ diffusion_train_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/diffusion_train.ur" \
         --backend=native 2>&1
 )"
-if [[ "$diffusion_train_output" == *"Diffusion noise loss decreased: true"* ]]; then
+if [[ "$diffusion_train_output" == *"Diffusion noise loss decreased: true"* ]] && \
+    [[ "$diffusion_train_output" == *"Generated sample:"* ]]; then
     echo "PASS cli_diffusion_train"
     PASS=$((PASS + 1))
 else
