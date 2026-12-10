@@ -1033,6 +1033,113 @@ class ModuleRegistry:
                     return [updated, index]
             return [clean_prototypes + [clean_sample], len(clean_prototypes)]
 
+        def hopfield_store(args):
+            if len(args) != 1:
+                raise R("nn.hopfield_store ожидает patterns [P,N]")
+            patterns = som_plain_data(args[0])
+            if not isinstance(patterns, (list, tuple)) or not patterns:
+                raise R("nn.hopfield_store: требуется хотя бы один pattern")
+            if not isinstance(patterns[0], (list, tuple)) or not patterns[0]:
+                raise R("nn.hopfield_store: patterns должен иметь форму [P,N]")
+            width = len(patterns[0])
+            clean_patterns = []
+            for pattern in patterns:
+                if not isinstance(pattern, (list, tuple)) or len(pattern) != width:
+                    raise R("nn.hopfield_store: patterns должен быть прямоугольным")
+                clean_pattern = []
+                for value in pattern:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or value not in (-1, 1)
+                    ):
+                        raise R("nn.hopfield_store: значения должны быть -1 или 1")
+                    clean_pattern.append(int(value))
+                clean_patterns.append(clean_pattern)
+            weights = [[0.0] * width for _ in range(width)]
+            for left in range(width):
+                for right in range(width):
+                    if left == right:
+                        continue
+                    weights[left][right] = sum(
+                        pattern[left] * pattern[right]
+                        for pattern in clean_patterns
+                    ) / width
+            return weights
+
+        def hopfield_inputs(state_source, weights_source, operation):
+            state = som_plain_data(state_source)
+            weights = som_plain_data(weights_source)
+            if not isinstance(state, (list, tuple)) or not state:
+                raise R(f"nn.{operation}: state должен быть вектором [N]")
+            size = len(state)
+            clean_state = []
+            for value in state:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or value not in (-1, 1)
+                ):
+                    raise R(f"nn.{operation}: state содержит только -1 и 1")
+                clean_state.append(int(value))
+            if not isinstance(weights, (list, tuple)) or len(weights) != size:
+                raise R(f"nn.{operation}: weights должен иметь форму [N,N]")
+            clean_weights = []
+            for row in weights:
+                if not isinstance(row, (list, tuple)) or len(row) != size:
+                    raise R(f"nn.{operation}: weights должен быть квадратной матрицей")
+                clean_weights.append([
+                    som_number(value, f"nn.{operation}: weight")
+                    for value in row
+                ])
+            for left in range(size):
+                if abs(clean_weights[left][left]) > 1e-12:
+                    raise R(f"nn.{operation}: диагональ weights должна быть нулевой")
+                for right in range(left + 1, size):
+                    if abs(clean_weights[left][right] - clean_weights[right][left]) > 1e-12:
+                        raise R(f"nn.{operation}: weights должна быть симметричной")
+            return clean_state, clean_weights
+
+        def hopfield_energy_value(state, weights):
+            return -0.5 * sum(
+                state[left] * weights[left][right] * state[right]
+                for left in range(len(state))
+                for right in range(len(state))
+            )
+
+        def hopfield_energy(args):
+            if len(args) != 2:
+                raise R("nn.hopfield_energy ожидает state и weights")
+            state, weights = hopfield_inputs(args[0], args[1], "hopfield_energy")
+            return hopfield_energy_value(state, weights)
+
+        def hopfield_recall(args):
+            if len(args) != 3:
+                raise R("nn.hopfield_recall ожидает state, weights и max_sweeps")
+            state, weights = hopfield_inputs(args[0], args[1], "hopfield_recall")
+            max_sweeps = args[2]
+            if (
+                not isinstance(max_sweeps, int)
+                or isinstance(max_sweeps, bool)
+                or max_sweeps <= 0
+            ):
+                raise R("nn.hopfield_recall: max_sweeps должен быть целым > 0")
+            for _ in range(max_sweeps):
+                changed = False
+                for neuron in range(len(state)):
+                    field = sum(
+                        weights[neuron][other] * state[other]
+                        for other in range(len(state))
+                    )
+                    updated = 1 if field > 0.0 else -1 if field < 0.0 else state[neuron]
+                    if updated != state[neuron]:
+                        state[neuron] = updated
+                        changed = True
+                if not changed:
+                    break
+            energy = hopfield_energy_value(state, weights)
+            return [state, energy]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7887,6 +7994,9 @@ class ModuleRegistry:
             "elm_features": Builtin("elm_features", elm_features),
             "elm_solve": Builtin("elm_solve", elm_solve),
             "art1_step": Builtin("art1_step", art1_step),
+            "hopfield_store": Builtin("hopfield_store", hopfield_store),
+            "hopfield_recall": Builtin("hopfield_recall", hopfield_recall),
+            "hopfield_energy": Builtin("hopfield_energy", hopfield_energy),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

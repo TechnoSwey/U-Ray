@@ -1101,6 +1101,29 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["art1_step"].fn([[1, 2], [], 0.5])
 
+    def test_hopfield_store_recall_and_energy(self):
+        stored = [1, 1, 1, -1]
+        weights = self.nn.members["hopfield_store"].fn([[[1, 1, 1, -1]]])
+        self.assertEqual(len(weights), 4)
+        self.assertTrue(all(weights[i][i] == 0.0 for i in range(4)))
+        self.assertTrue(all(
+            weights[i][j] == weights[j][i]
+            for i in range(4) for j in range(4)
+        ))
+        noisy = [1, 1, -1, -1]
+        initial_energy = self.nn.members["hopfield_energy"].fn([noisy, weights])
+        recalled, final_energy = self.nn.members["hopfield_recall"].fn([
+            noisy, weights, 5,
+        ])
+        self.assertEqual(recalled, stored)
+        self.assertLessEqual(final_energy, initial_energy)
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["hopfield_store"].fn([[[1, 0, -1]]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["hopfield_recall"].fn([
+                [1, -1], [[1.0, 0.0], [0.0, 0.0]], 2,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

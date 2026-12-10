@@ -80,6 +80,8 @@ Growing Neural Gas — online winner/neighborhood adaptation `nn.gng_step`
 и разделение наиболее ошибочного ребра `nn.gng_insert`; ELM — fixed tanh
 hidden mapping `nn.elm_features` и closed-form ridge output solve `nn.elm_solve`.
 ART1 — бинарный resonance category search/update через `nn.art1_step`.
+Hopfield — Hebbian storage, associative recall и energy calculation через
+`nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
 
 ## Очерёдность расширения
 

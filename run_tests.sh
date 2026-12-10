@@ -336,6 +336,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+hopfield_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/hopfield_recall.ur" 2>&1
+)"
+if [[ "$hopfield_output" == *"Hopfield recalled: [1, 1, 1, -1]"* ]] && \
+    [[ "$hopfield_output" == *"Hopfield energy:"* ]]; then
+    echo "PASS cli_hopfield_recall"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_hopfield_recall"
+    echo "$hopfield_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

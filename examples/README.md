@@ -35,6 +35,7 @@
 | [`gng_train.ur`](gng_train.ur) | Обучает Growing Neural Gas: адаптирует граф и вставляет узел по ошибке | `./uray examples/gng_train.ur` |
 | [`elm_xor.ur`](elm_xor.ur) | Обучает Extreme Learning Machine с tanh-hidden слоем и ridge solve | `./uray examples/elm_xor.ur` |
 | [`art1_cluster.ur`](art1_cluster.ur) | Кластеризует бинарные образцы через Adaptive Resonance Theory 1 | `./uray examples/art1_cluster.ur` |
+| [`hopfield_recall.ur`](hopfield_recall.ur) | Восстанавливает зашумлённый bipolar pattern и показывает энергию сети | `./uray examples/hopfield_recall.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |

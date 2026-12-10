@@ -117,6 +117,9 @@ nn.gng_insert(nodes, edges, errors, alpha)
 nn.elm_features(inputs, hidden_weights, hidden_biases)
 nn.elm_solve(features, targets, ridge)
 nn.art1_step(sample, prototypes, vigilance, choice_bias=0.001)
+nn.hopfield_store(patterns)
+nn.hopfield_recall(state, weights, max_sweeps)
+nn.hopfield_energy(state, weights)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -148,6 +151,12 @@ ART1 принимает бинарный вектор и текущие category
 побитовым AND. Если резонанс не достигнут, добавляет новую категорию.
 `art1_step` возвращает `[prototypes, category_index]`; это online clustering
 для бинарных входов.
+
+Hopfield associative memory принимает bipolar patterns (`-1`/`1`).
+`hopfield_store` строит симметричную Hebbian-матрицу с нулевой диагональю;
+`hopfield_recall` выполняет детерминированные asynchronous updates до
+стабилизации или лимита sweep-ов и возвращает `[state, energy]`.
+`hopfield_energy` позволяет проверить функцию Ляпунова сети.
 
 nn.bce(yhat, y)
 
