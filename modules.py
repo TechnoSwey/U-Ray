@@ -466,6 +466,16 @@ class ModuleRegistry:
                 noise,
             )
 
+        def rbf_features(args):
+            if len(args) not in (2, 3):
+                raise R(
+                    "nn.rbf_features ожидает x, centers и необязательный gamma"
+                )
+            x = _grad_operand("rbf_features", args[0])
+            centers = _grad_operand("rbf_features", args[1])
+            gamma = args[2] if len(args) == 3 else 1.0
+            return x.rbf_features(centers, gamma)
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7311,6 +7321,7 @@ class ModuleRegistry:
             "diffusion_p_sample": Builtin(
                 "diffusion_p_sample", diffusion_p_sample
             ),
+            "rbf_features": Builtin("rbf_features", rbf_features),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

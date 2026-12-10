@@ -960,6 +960,96 @@ class GradTensor(Tensor):
             result, (self, predicted_noise, noise), backward
         )
 
+    def rbf_features(self, centers, gamma=1.0):
+        """Gaussian radial-basis features for a vector or a batch of vectors."""
+        centers = as_grad_tensor(centers)
+        input_shape = self.shape()
+        center_shape = centers.shape()
+        if (
+            len(input_shape) not in (1, 2)
+            or len(center_shape) != 2
+            or not input_shape[-1]
+            or not center_shape[0]
+            or center_shape[1] != input_shape[-1]
+            or (len(input_shape) == 2 and not input_shape[0])
+        ):
+            raise RuntimeErrorUray(
+                "rbf_features: x должен иметь форму [D] или [N,D], "
+                "centers — [K,D] с непустыми измерениями"
+            )
+        if (
+            not isinstance(gamma, (int, float))
+            or isinstance(gamma, bool)
+            or not math.isfinite(gamma)
+            or gamma <= 0.0
+        ):
+            raise RuntimeErrorUray(
+                "rbf_features: gamma должен быть конечным числом больше нуля"
+            )
+
+        input_data = (
+            self.data.to_nested()
+            if isinstance(self.data, NativeTensorBuffer) else self.data
+        )
+        center_data = (
+            centers.data.to_nested()
+            if isinstance(centers.data, NativeTensorBuffer) else centers.data
+        )
+        batched = len(input_shape) == 2
+        input_rows = input_data if batched else [input_data]
+        feature_rows = []
+        for input_row in input_rows:
+            feature_row = []
+            for center in center_data:
+                squared_distance = 0.0
+                for input_value, center_value in zip(input_row, center):
+                    input_value = float(input_value)
+                    center_value = float(center_value)
+                    if not math.isfinite(input_value) or not math.isfinite(center_value):
+                        raise RuntimeErrorUray(
+                            "rbf_features: x и centers должны содержать "
+                            "только конечные числа"
+                        )
+                    difference = input_value - center_value
+                    squared_distance += difference * difference
+                feature_row.append(
+                    math.exp(-float(gamma) * squared_distance)
+                )
+            feature_rows.append(feature_row)
+        result = feature_rows if batched else feature_rows[0]
+
+        def backward(grad):
+            if isinstance(grad, NativeTensorBuffer):
+                grad = grad.to_nested()
+            grad_rows = grad if batched else [grad]
+            grad_input_rows = [
+                [0.0] * input_shape[-1] for _ in input_rows
+            ]
+            grad_centers = [
+                [0.0] * center_shape[1] for _ in range(center_shape[0])
+            ]
+            for batch_index, input_row in enumerate(input_rows):
+                for center_index, center in enumerate(center_data):
+                    scale = (
+                        float(grad_rows[batch_index][center_index])
+                        * feature_rows[batch_index][center_index]
+                        * -2.0
+                        * float(gamma)
+                    )
+                    for dimension, (input_value, center_value) in enumerate(
+                        zip(input_row, center)
+                    ):
+                        difference = float(input_value) - float(center_value)
+                        contribution = scale * difference
+                        grad_input_rows[batch_index][dimension] += contribution
+                        grad_centers[center_index][dimension] -= contribution
+            grad_input = (
+                grad_input_rows if batched else grad_input_rows[0]
+            )
+            return grad_input, grad_centers
+
+        return self._result_owned(result, (self, centers), backward)
+
     def matmul(self, other):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()

@@ -245,6 +245,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+rbf_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/rbf_features.ur" \
+        --backend=native 2>&1
+)"
+if [[ "$rbf_output" == *"RBF feature sum:"* ]] && \
+    [[ "$rbf_output" == *"Center gradient:"* ]]; then
+    echo "PASS cli_rbf_features"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_rbf_features"
+    echo "$rbf_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

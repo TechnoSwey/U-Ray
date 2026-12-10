@@ -22,7 +22,7 @@
 
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
-| 1 | Классические сети | Основа есть | RBF, SOM и алгоритмы кластеризации |
+| 1 | Классические сети | Основа есть | SOM/GNG/ART и прочие алгоритмы самоорганизации |
 | 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
@@ -73,6 +73,8 @@ gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embedd
 `nn.kl_divergence_standard_normal` с аналитическими градиентами; diffusion —
 linear и cosine noise schedules, дифференцируемые forward `q_sample` и DDPM
 reverse `p_sample`, плюс учебный epsilon-predictor на синтетических данных.
+RBF-сети получили дифференцируемое Gaussian basis mapping `nn.rbf_features`
+с градиентами к входам и центрам.
 
 ## Очерёдность расширения
 

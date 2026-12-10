@@ -900,6 +900,50 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["diffusion_cosine_schedule"].fn([10, 1.0])
 
+    def test_rbf_features_and_gradients(self):
+        x = [[0.1, 0.3], [0.8, -0.4]]
+        centers = [[0.0, 0.0], [1.0, 1.0]]
+        probe = [[0.7, -0.3], [1.2, 0.4]]
+        gamma = 0.7
+
+        def objective_x(value):
+            return self.nn.members["rbf_features"].fn([
+                value, centers, gamma,
+            ]).mul(probe).sum_all().item()
+
+        def objective_centers(value):
+            return self.nn.members["rbf_features"].fn([
+                x, value, gamma,
+            ]).mul(probe).sum_all().item()
+
+        x_tensor = GradTensor(x, requires_grad=True)
+        centers_tensor = GradTensor(centers, requires_grad=True)
+        features = self.nn.members["rbf_features"].fn([
+            x_tensor, centers_tensor, gamma,
+        ])
+        self.assertEqual(features.shape(), [2, 2])
+        expected = math.exp(-gamma * (0.1 ** 2 + 0.3 ** 2))
+        self.assertAlmostEqual(features.data[0][0], expected, places=7)
+        features.mul(probe).sum_all().backward()
+        self.assertAlmostEqual(
+            x_tensor.grad[0][1],
+            _finite_difference(objective_x, x, [0, 1]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            centers_tensor.grad[1][0],
+            _finite_difference(objective_centers, centers, [1, 0]),
+            places=6,
+        )
+        vector_features = self.nn.members["rbf_features"].fn([
+            [0.1, 0.3], centers, gamma,
+        ])
+        self.assertEqual(vector_features.shape(), [2])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["rbf_features"].fn([x, [[0.0]], gamma])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["rbf_features"].fn([x, centers, 0.0])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])
