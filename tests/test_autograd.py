@@ -1206,6 +1206,32 @@ class AutogradTests(unittest.TestCase):
             0.0,
         )
 
+    def test_maf_forward_inverse_and_causal_gradients(self):
+        values = GradTensor([0.4, -0.3], True)
+        conditioner_weights = GradTensor([
+            [0.7, 0.2, -0.4, 0.3],
+            [0.9, 0.8, -0.6, 0.5],
+        ], True)
+        conditioner_bias = GradTensor([0.1, 0.05, -0.02, 0.03], True)
+        forward, logdet = self.nn.members["maf_forward"].fn([
+            values, conditioner_weights, conditioner_bias, 0.5,
+        ])
+        inverse, inverse_logdet = self.nn.members["maf_inverse"].fn([
+            forward, conditioner_weights, conditioner_bias, 0.5,
+        ])
+        for actual, expected in zip(inverse, values.data):
+            self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(logdet.item() + inverse_logdet, 0.0, places=12)
+        objective = forward.sum_all().add(logdet)
+        objective.backward()
+        self.assertGreater(
+            sum(abs(value) for row in conditioner_weights.grad for value in row),
+            0.0,
+        )
+        # Row 1 cannot influence coordinate 1 in a causal autoregressive layer.
+        self.assertEqual(conditioner_weights.grad[1][1], 0.0)
+        self.assertEqual(conditioner_weights.grad[1][3], 0.0)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

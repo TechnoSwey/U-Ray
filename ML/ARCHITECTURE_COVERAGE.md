@@ -31,7 +31,7 @@
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
-| 10 | Normalizing flows | Частично | Glow/MAF/spline layers и richer base distributions |
+| 10 | Normalizing flows | Частично | Glow/spline layers, differentiable MAF inverse и richer base distributions |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Пробел | Дифференцируемые read/write и адресация памяти |
 | 13 | Спайковые сети | Пробел | Состояние по времени и surrogate gradients |
@@ -84,8 +84,9 @@ Hopfield — Hebbian storage, associative recall и energy calculation чере�
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
-RealNVP-style conditioned affine block с linear+tanh conditioner; Glow/MAF/
-spline варианты и richer base distributions пока остаются пробелом.
+RealNVP-style conditioned affine block и MAF с causal conditioner получили
+обучаемый forward; inverse MAF пока inference-only. Glow/spline варианты и
+richer base distributions остаются пробелом.
 RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;
 persistent CD, exact likelihood и log-likelihood evaluation пока не реализованы.
 

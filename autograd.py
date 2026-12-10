@@ -1807,6 +1807,66 @@ class GradTensor(Tensor):
         )
         return [output_tensor, determinant_tensor]
 
+    def autoregressive_affine(self, shift, log_scale):
+        shift = as_grad_tensor(shift)
+        log_scale = as_grad_tensor(log_scale)
+        shape = self.shape()
+        if len(shape) != 1 or shape != shift.shape() or shape != log_scale.shape():
+            raise RuntimeErrorUray(
+                "autoregressive_affine требует vectors одинаковой формы [D]"
+            )
+        values_data = self.data
+        shift_data = shift.data
+        scale_data = log_scale.data
+        if any(
+            not math.isfinite(value)
+            for value in values_data + shift_data + scale_data
+        ):
+            raise RuntimeErrorUray(
+                "autoregressive_affine получил не конечные значения"
+            )
+        if any(abs(value) > 700.0 for value in scale_data):
+            raise RuntimeErrorUray(
+                "autoregressive_affine |log_scale| больше 700"
+            )
+        scales = [math.exp(value) for value in scale_data]
+        output = [
+            values_data[index] * scales[index] + shift_data[index]
+            for index in range(len(values_data))
+        ]
+        if any(not math.isfinite(value) for value in output):
+            raise RuntimeErrorUray("autoregressive_affine output переполнен")
+        determinant = sum(scale_data)
+
+        def output_backward(gradient):
+            return (
+                [
+                    gradient[index] * scales[index]
+                    for index in range(len(values_data))
+                ],
+                list(gradient),
+                [
+                    gradient[index] * values_data[index] * scales[index]
+                    for index in range(len(values_data))
+                ],
+            )
+
+        def determinant_backward(gradient):
+            return (
+                [0.0] * len(values_data),
+                [0.0] * len(values_data),
+                [gradient] * len(values_data),
+            )
+
+        return [
+            self._result_owned(
+                output, (self, shift, log_scale), output_backward
+            ),
+            self._result_owned(
+                determinant, (self, shift, log_scale), determinant_backward
+            ),
+        ]
+
     def scalar_mul(self, scalar):
         if not isinstance(scalar, (int, float)) or isinstance(scalar, bool):
             raise RuntimeErrorUray("Умножение требует число")

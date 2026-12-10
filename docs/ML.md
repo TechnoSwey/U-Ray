@@ -125,6 +125,8 @@ nn.affine_coupling_inverse(values, shift, log_scale, mask)
 nn.normal_log_prob(values)
 nn.realnvp_coupling(values, conditioner_weights, conditioner_bias, mask, scale_limit=1.0)
 nn.realnvp_coupling_inverse(values, conditioner_weights, conditioner_bias, mask, scale_limit=1.0)
+nn.maf_forward(values, conditioner_weights, conditioner_bias, scale_limit=1.0)
+nn.maf_inverse(values, conditioner_weights, conditioner_bias, scale_limit=1.0)
 nn.rbm_cd(visible, weights, visible_bias, hidden_bias, learning_rate, gibbs_steps, seed)
 nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
@@ -175,7 +177,11 @@ flows максимизацией log-likelihood и декодирует base sam
 `tanh(masked_values · W + b)`, разделяет его выход на shift/log-scale и
 обучается end-to-end; ограничение масштаба задаёт `scale_limit`.
 `realnvp_train.ur` обучает conditioned stack и выполняет inverse sampling.
-Glow, MAF и spline flows пока не реализованы.
+`maf_forward` использует causal triangular mask внутри conditioner; forward
+сохраняет autograd-граф, а `maf_inverse` последовательно декодирует latent
+вектор для sampling (inverse сейчас inference-only). `maf_train.ur` обучает
+MAF по Gaussian log-likelihood. Glow, spline flows и richer base distributions
+пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

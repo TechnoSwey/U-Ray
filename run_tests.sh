@@ -386,6 +386,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+maf_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/maf_train.ur" 2>&1
+)"
+if [[ "$maf_train_output" == *"MAF generated sample shape:"* ]]; then
+    echo "PASS cli_maf_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_maf_train"
+    echo "$maf_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

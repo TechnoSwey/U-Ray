@@ -1299,6 +1299,107 @@ class ModuleRegistry:
         def realnvp_coupling_backward(args):
             return realnvp_coupling(args, inverse=True)
 
+        def maf_forward(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.maf_forward ожидает values, conditioner_weights, "
+                    "conditioner_bias и необязательный scale_limit"
+                )
+            values = _grad_operand("maf_forward", args[0])
+            weights = _grad_operand("maf_forward", args[1])
+            bias = _grad_operand("maf_forward", args[2])
+            shape = values.shape()
+            if len(shape) != 1 or shape[0] < 1:
+                raise R("nn.maf_forward: values должен иметь форму [D]")
+            width = shape[0]
+            if weights.shape() != [width, 2 * width]:
+                raise R(
+                    "nn.maf_forward: conditioner_weights должен иметь форму [D,2D]"
+                )
+            if bias.shape() != [2 * width]:
+                raise R("nn.maf_forward: conditioner_bias должен иметь форму [2D]")
+            scale_limit = (
+                som_number(args[3], "nn.maf_forward: scale_limit")
+                if len(args) == 4 else 1.0
+            )
+            if not 0.0 < scale_limit <= 20.0:
+                raise R("nn.maf_forward: scale_limit должен быть в (0, 20]")
+            causal_mask = [
+                [
+                    1.0 if input_index < output_index else 0.0
+                    for output_index in range(width)
+                ] + [
+                    1.0 if input_index < output_index else 0.0
+                    for output_index in range(width)
+                ]
+                for input_index in range(width)
+            ]
+            causal_weights = weights.mul(as_grad_tensor(causal_mask))
+            conditioner = (
+                values.reshape([1, width])
+                .matmul(causal_weights)
+                .reshape([2 * width])
+                .add(bias)
+                .tanh()
+            )
+            shift = conditioner.index_select(list(range(width)), axis=0)
+            log_scale = conditioner.index_select(
+                list(range(width, 2 * width)), axis=0
+            ).scalar_mul(scale_limit)
+            return values.autoregressive_affine(shift, log_scale)
+
+        def maf_inverse(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.maf_inverse ожидает values, conditioner_weights, "
+                    "conditioner_bias и необязательный scale_limit"
+                )
+            values = _grad_operand("maf_inverse", args[0])
+            weights = _grad_operand("maf_inverse", args[1])
+            bias = _grad_operand("maf_inverse", args[2])
+            shape = values.shape()
+            if len(shape) != 1 or shape[0] < 1:
+                raise R("nn.maf_inverse: values должен иметь форму [D]")
+            width = shape[0]
+            if weights.shape() != [width, 2 * width]:
+                raise R(
+                    "nn.maf_inverse: conditioner_weights должен иметь форму [D,2D]"
+                )
+            if bias.shape() != [2 * width]:
+                raise R("nn.maf_inverse: conditioner_bias должен иметь форму [2D]")
+            scale_limit = (
+                som_number(args[3], "nn.maf_inverse: scale_limit")
+                if len(args) == 4 else 1.0
+            )
+            if not 0.0 < scale_limit <= 20.0:
+                raise R("nn.maf_inverse: scale_limit должен быть в (0, 20]")
+            source = values.data
+            matrix = weights.data
+            bias_values = bias.data
+            decoded = []
+            inverse_logdet = 0.0
+            for output_index in range(width):
+                shift_raw = bias_values[output_index]
+                scale_raw = bias_values[width + output_index]
+                for input_index in range(output_index):
+                    shift_raw += (
+                        decoded[input_index] * matrix[input_index][output_index]
+                    )
+                    scale_raw += (
+                        decoded[input_index]
+                        * matrix[input_index][width + output_index]
+                    )
+                shift_value = _pymath.tanh(shift_raw)
+                log_scale = scale_limit * _pymath.tanh(scale_raw)
+                decoded_value = (
+                    source[output_index] - shift_value
+                ) * _pymath.exp(-log_scale)
+                if not _pymath.isfinite(decoded_value):
+                    raise R("nn.maf_inverse: output переполнен")
+                decoded.append(decoded_value)
+                inverse_logdet -= log_scale
+            return [decoded, inverse_logdet]
+
         def rbm_cd1_meanfield(args):
             if len(args) != 5:
                 raise R(
@@ -8463,6 +8564,8 @@ class ModuleRegistry:
             "realnvp_coupling_inverse": Builtin(
                 "realnvp_coupling_inverse", realnvp_coupling_backward
             ),
+            "maf_forward": Builtin("maf_forward", maf_forward),
+            "maf_inverse": Builtin("maf_inverse", maf_inverse),
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),
