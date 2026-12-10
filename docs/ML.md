@@ -110,6 +110,13 @@ nn.rbf_features(x, centers, gamma=1.0)
 Градиенты вычисляются для входа и центров, поэтому центры можно обучать
 вместе с последующим dense-слоем.
 
+nn.som_bmu(sample, codebook)
+nn.som_update(codebook, sample, learning_rate, radius)
+
+Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
+нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
+Gaussian neighborhood update. Это конкурентное обучение, не autograd-операция.
+
 nn.bce(yhat, y)
 
 Бинарная кросс-энтропия (для вероятностей после сигмоиды). Клиппинг eps = 1e-12.

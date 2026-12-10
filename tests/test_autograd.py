@@ -944,6 +944,36 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["rbf_features"].fn([x, centers, 0.0])
 
+    def test_som_bmu_and_neighborhood_update(self):
+        codebook = [
+            [[0.0, 0.0], [0.0, 1.0]],
+            [[1.0, 0.0], [1.0, 1.0]],
+        ]
+        sample = [0.9, 0.8]
+        bmu = self.nn.members["som_bmu"].fn([sample, codebook])
+        self.assertEqual(bmu, [1, 1])
+
+        updated = self.nn.members["som_update"].fn([
+            codebook, sample, 0.5, 0.5,
+        ])
+        self.assertAlmostEqual(updated[1][1][0], 0.95)
+        self.assertAlmostEqual(updated[1][1][1], 0.9)
+        self.assertLess(
+            abs(updated[1][0][0] - codebook[1][0][0]),
+            abs(updated[1][1][0] - codebook[1][1][0]),
+        )
+        self.assertEqual(codebook[1][1], [1.0, 1.0])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["som_bmu"].fn([[0.0], codebook])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["som_update"].fn([
+                codebook, sample, 1.5, 0.5,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["som_update"].fn([
+                codebook, sample, 0.5, 0.0,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

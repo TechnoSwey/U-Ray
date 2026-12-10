@@ -476,6 +476,122 @@ class ModuleRegistry:
             gamma = args[2] if len(args) == 3 else 1.0
             return x.rbf_features(centers, gamma)
 
+        def som_plain_data(value):
+            if isinstance(value, GradTensor):
+                value = value.data
+            if isinstance(value, NativeTensorBuffer):
+                return value.to_nested()
+            if isinstance(value, Tensor):
+                return value.to_list()
+            return value
+
+        def som_number(value, name):
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not _pymath.isfinite(value)
+            ):
+                raise R(f"{name}: ожидалось конечное число")
+            return float(value)
+
+        def som_inputs(sample_source, codebook_source, operation):
+            sample = som_plain_data(sample_source)
+            codebook = som_plain_data(codebook_source)
+            if not isinstance(sample, (list, tuple)) or not sample:
+                raise R(f"nn.{operation}: sample должен иметь форму [D]")
+            if (
+                not isinstance(codebook, (list, tuple))
+                or not codebook
+                or not isinstance(codebook[0], (list, tuple))
+                or not codebook[0]
+                or not isinstance(codebook[0][0], (list, tuple))
+                or not codebook[0][0]
+            ):
+                raise R(f"nn.{operation}: codebook должен иметь форму [H,W,D]")
+            height = len(codebook)
+            width = len(codebook[0])
+            dimensions = len(codebook[0][0])
+            if len(sample) != dimensions:
+                raise R(
+                    f"nn.{operation}: размер sample не совпадает с codebook"
+                )
+            clean_sample = [som_number(value, f"nn.{operation}: sample") for value in sample]
+            clean_codebook = []
+            for row in codebook:
+                if not isinstance(row, (list, tuple)) or len(row) != width:
+                    raise R(f"nn.{operation}: codebook должен быть прямоугольным")
+                clean_row = []
+                for neuron in row:
+                    if (
+                        not isinstance(neuron, (list, tuple))
+                        or len(neuron) != dimensions
+                    ):
+                        raise R(f"nn.{operation}: некорректная форма codebook")
+                    clean_row.append([
+                        som_number(value, f"nn.{operation}: codebook")
+                        for value in neuron
+                    ])
+                clean_codebook.append(clean_row)
+            return clean_sample, clean_codebook, height, width, dimensions
+
+        def som_bmu(args):
+            if len(args) != 2:
+                raise R("nn.som_bmu ожидает sample и codebook")
+            sample, codebook, height, width, dimensions = som_inputs(
+                args[0], args[1], "som_bmu"
+            )
+            best_row, best_column = 0, 0
+            best_distance = float("inf")
+            for row in range(height):
+                for column in range(width):
+                    distance = sum(
+                        (sample[dimension] - codebook[row][column][dimension]) ** 2
+                        for dimension in range(dimensions)
+                    )
+                    if distance < best_distance:
+                        best_distance = distance
+                        best_row, best_column = row, column
+            return [best_row, best_column]
+
+        def som_update(args):
+            if len(args) != 4:
+                raise R(
+                    "nn.som_update ожидает codebook, sample, learning_rate и radius"
+                )
+            codebook_source, sample_source, learning_rate, radius = args
+            sample, codebook, height, width, dimensions = som_inputs(
+                sample_source, codebook_source, "som_update"
+            )
+            learning_rate = som_number(
+                learning_rate, "nn.som_update: learning_rate"
+            )
+            radius = som_number(radius, "nn.som_update: radius")
+            if learning_rate <= 0.0 or learning_rate > 1.0:
+                raise R("nn.som_update: learning_rate должен быть в (0, 1]")
+            denominator = 2.0 * radius * radius
+            if radius <= 0.0 or not _pymath.isfinite(denominator) or denominator <= 0.0:
+                raise R("nn.som_update: radius должен давать конечную дисперсию")
+            bmu_row, bmu_column = som_bmu([sample_source, codebook_source])
+            updated = []
+            for row in range(height):
+                updated_row = []
+                for column in range(width):
+                    grid_distance = (
+                        (row - bmu_row) ** 2 + (column - bmu_column) ** 2
+                    )
+                    influence = _pymath.exp(-grid_distance / denominator)
+                    updated_row.append([
+                        codebook[row][column][dimension]
+                        + learning_rate * influence
+                        * (
+                            sample[dimension]
+                            - codebook[row][column][dimension]
+                        )
+                        for dimension in range(dimensions)
+                    ])
+                updated.append(updated_row)
+            return updated
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7322,6 +7438,8 @@ class ModuleRegistry:
                 "diffusion_p_sample", diffusion_p_sample
             ),
             "rbf_features": Builtin("rbf_features", rbf_features),
+            "som_bmu": Builtin("som_bmu", som_bmu),
+            "som_update": Builtin("som_update", som_update),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

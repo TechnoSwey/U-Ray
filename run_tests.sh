@@ -272,6 +272,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+som_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/som_train.ur" 2>&1
+)"
+if [[ "$som_output" == *"SOM BMU:"* ]] && \
+    [[ "$som_output" == *"SOM codebook:"* ]]; then
+    echo "PASS cli_som_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_som_train"
+    echo "$som_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"
