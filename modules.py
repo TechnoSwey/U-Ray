@@ -1346,6 +1346,172 @@ class ModuleRegistry:
                 reconstruction,
             ]
 
+        def rbm_cd(args):
+            if len(args) != 7:
+                raise R(
+                    "nn.rbm_cd ожидает visible, weights, visible_bias, "
+                    "hidden_bias, learning_rate, gibbs_steps и seed"
+                )
+            visible = som_plain_data(args[0])
+            weights = som_plain_data(args[1])
+            visible_bias = som_plain_data(args[2])
+            hidden_bias = som_plain_data(args[3])
+            learning_rate = som_number(args[4], "nn.rbm_cd: learning_rate")
+            gibbs_steps = args[5]
+            seed = args[6]
+            if learning_rate <= 0.0:
+                raise R("nn.rbm_cd: learning_rate должен быть > 0")
+            if (
+                not isinstance(gibbs_steps, int)
+                or isinstance(gibbs_steps, bool)
+                or gibbs_steps <= 0
+            ):
+                raise R("nn.rbm_cd: gibbs_steps должен быть целым > 0")
+            if not isinstance(seed, int) or isinstance(seed, bool):
+                raise R("nn.rbm_cd: seed должен быть целым")
+            if not isinstance(visible, (list, tuple)) or not visible:
+                raise R("nn.rbm_cd: visible должен иметь форму [V]")
+            if (
+                not isinstance(weights, (list, tuple)) or not weights
+                or not isinstance(visible_bias, (list, tuple))
+                or not isinstance(hidden_bias, (list, tuple))
+            ):
+                raise R("nn.rbm_cd: неверная форма RBM-параметров")
+            visible_units = len(visible)
+            hidden_units = len(hidden_bias)
+            if (
+                len(weights) != visible_units
+                or len(visible_bias) != visible_units
+                or hidden_units == 0
+            ):
+                raise R("nn.rbm_cd: размеры RBM не совпадают")
+
+            def bernoulli_vector(values, name):
+                clean = []
+                for value in values:
+                    number = som_number(value, name)
+                    if not 0.0 <= number <= 1.0:
+                        raise R(f"{name}: вероятности должны лежать в [0, 1]")
+                    clean.append(number)
+                return clean
+
+            clean_visible = bernoulli_vector(visible, "nn.rbm_cd: visible")
+            clean_weights = []
+            for row in weights:
+                if not isinstance(row, (list, tuple)) or len(row) != hidden_units:
+                    raise R("nn.rbm_cd: weights должен иметь форму [V,H]")
+                clean_weights.append([
+                    som_number(value, "nn.rbm_cd: weight") for value in row
+                ])
+            clean_visible_bias = [
+                som_number(value, "nn.rbm_cd: visible_bias")
+                for value in visible_bias
+            ]
+            clean_hidden_bias = [
+                som_number(value, "nn.rbm_cd: hidden_bias")
+                for value in hidden_bias
+            ]
+            rng = _pyrandom.Random(seed)
+
+            def sigmoid(value):
+                if not _pymath.isfinite(value):
+                    raise R("nn.rbm_cd: activation переполнена")
+                if value >= 0.0:
+                    return 1.0 / (1.0 + _pymath.exp(-value))
+                exponential = _pymath.exp(value)
+                return exponential / (1.0 + exponential)
+
+            def sample_bernoulli(probabilities):
+                return [
+                    1.0 if rng.random() < probability else 0.0
+                    for probability in probabilities
+                ]
+
+            positive_hidden_probabilities = [
+                sigmoid(
+                    clean_hidden_bias[hidden]
+                    + sum(
+                        clean_visible[visible_index]
+                        * clean_weights[visible_index][hidden]
+                        for visible_index in range(visible_units)
+                    )
+                )
+                for hidden in range(hidden_units)
+            ]
+            hidden_state = sample_bernoulli(positive_hidden_probabilities)
+            negative_visible_probabilities = []
+            negative_visible_state = []
+            negative_hidden_probabilities = []
+            for _ in range(gibbs_steps):
+                negative_visible_probabilities = [
+                    sigmoid(
+                        clean_visible_bias[visible_index]
+                        + sum(
+                            hidden_state[hidden]
+                            * clean_weights[visible_index][hidden]
+                            for hidden in range(hidden_units)
+                        )
+                    )
+                    for visible_index in range(visible_units)
+                ]
+                negative_visible_state = sample_bernoulli(
+                    negative_visible_probabilities
+                )
+                negative_hidden_probabilities = [
+                    sigmoid(
+                        clean_hidden_bias[hidden]
+                        + sum(
+                            negative_visible_state[visible_index]
+                            * clean_weights[visible_index][hidden]
+                            for visible_index in range(visible_units)
+                        )
+                    )
+                    for hidden in range(hidden_units)
+                ]
+                hidden_state = sample_bernoulli(negative_hidden_probabilities)
+
+            updated_weights = [
+                [
+                    clean_weights[visible_index][hidden]
+                    + learning_rate * (
+                        clean_visible[visible_index]
+                        * positive_hidden_probabilities[hidden]
+                        - negative_visible_state[visible_index]
+                        * negative_hidden_probabilities[hidden]
+                    )
+                    for hidden in range(hidden_units)
+                ]
+                for visible_index in range(visible_units)
+            ]
+            updated_visible_bias = [
+                clean_visible_bias[visible_index]
+                + learning_rate * (
+                    clean_visible[visible_index]
+                    - negative_visible_state[visible_index]
+                )
+                for visible_index in range(visible_units)
+            ]
+            updated_hidden_bias = [
+                clean_hidden_bias[hidden]
+                + learning_rate * (
+                    positive_hidden_probabilities[hidden]
+                    - negative_hidden_probabilities[hidden]
+                )
+                for hidden in range(hidden_units)
+            ]
+            if any(
+                not _pymath.isfinite(value)
+                for row in updated_weights for value in row
+            ) or any(
+                not _pymath.isfinite(value)
+                for value in updated_visible_bias + updated_hidden_bias
+            ):
+                raise R("nn.rbm_cd: обновление параметров переполнено")
+            return [
+                updated_weights, updated_visible_bias, updated_hidden_bias,
+                negative_visible_probabilities, negative_visible_state,
+            ]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -8210,6 +8376,7 @@ class ModuleRegistry:
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),
+            "rbm_cd": Builtin("rbm_cd", rbm_cd),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

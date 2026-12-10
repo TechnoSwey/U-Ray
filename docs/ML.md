@@ -122,6 +122,7 @@ nn.hopfield_recall(state, weights, max_sweeps)
 nn.hopfield_energy(state, weights)
 nn.affine_coupling(values, shift, log_scale, mask)
 nn.affine_coupling_inverse(values, shift, log_scale, mask)
+nn.rbm_cd(visible, weights, visible_bias, hidden_bias, learning_rate, gibbs_steps, seed)
 nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
@@ -167,10 +168,13 @@ Affine coupling для normalizing flows оставляет элементы с 
 противоположный log-determinant. Conditioner и его обучение пока пользователь
 собирает отдельно; end-to-end flow training ещё не реализован.
 
-`rbm_cd1_meanfield` обновляет Bernoulli RBM одним детерминированным
-mean-field contrastive-divergence шагом и возвращает новые параметры и
-reconstruction probabilities. Это приближение без случайного Gibbs sampling;
-оно позволяет проверить формы и обновления, но не эквивалентно stochastic CD-1.
+`rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
+и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
+CD-1; обязательный integer `seed` обеспечивает воспроизводимость одного шага.
+Возвращаются новые параметры, reconstruction probabilities и sampled visible
+state. `rbm_cd1_meanfield` оставлен как отдельное детерминированное приближение,
+а не как замена stochastic sampler. Пример `rbm_train.ur` показывает цикл
+обучения на нескольких образцах.
 
 nn.bce(yhat, y)
 

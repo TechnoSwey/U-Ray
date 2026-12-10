@@ -1180,6 +1180,28 @@ class AutogradTests(unittest.TestCase):
                 visible, weights, visible_bias, hidden_bias, 0.0,
             ])
 
+    def test_rbm_cd_is_stochastic_and_seed_reproducible(self):
+        visible = [1.0, 0.0, 1.0]
+        weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
+        visible_bias = [0.0, 0.0, 0.0]
+        hidden_bias = [0.0, 0.0]
+        args = [visible, weights, visible_bias, hidden_bias, 0.05, 2, 0]
+        first = self.nn.members["rbm_cd"].fn(args)
+        second = self.nn.members["rbm_cd"].fn(args)
+        self.assertEqual(first, second)
+        updated_weights, updated_vbias, updated_hbias, probabilities, sample = first
+        self.assertNotEqual(updated_weights, weights)
+        self.assertEqual(len(probabilities), len(visible))
+        self.assertEqual(len(sample), len(visible))
+        self.assertTrue(all(value in (0.0, 1.0) for value in sample))
+        self.assertTrue(all(0.0 <= value <= 1.0 for value in probabilities))
+        self.assertEqual(len(updated_vbias), len(visible))
+        self.assertEqual(len(updated_hbias), len(hidden_bias))
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["rbm_cd"].fn([
+                visible, weights, visible_bias, hidden_bias, 0.05, 1, 1.5,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

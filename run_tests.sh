@@ -375,6 +375,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+rbm_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_train.ur" 2>&1
+)"
+if [[ "$rbm_train_output" == *"RBM learned weights:"* ]] && \
+    [[ "$rbm_train_output" == *"RBM sampled reconstruction:"* ]]; then
+    echo "PASS cli_rbm_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_rbm_train"
+    echo "$rbm_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

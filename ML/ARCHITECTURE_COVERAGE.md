@@ -84,8 +84,8 @@ Hopfield — Hebbian storage, associative recall и energy calculation чере�
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
 Affine normalizing flow получил обратимый coupling transform и Jacobian
 log-determinant; conditioner пока задаётся извне, end-to-end training не заявлен.
-RBM имеет детерминированное mean-field CD-1 обновление; стохастический Gibbs
-sampling и likelihood estimation пока не реализованы.
+RBM получил stochastic CD-k с Bernoulli Gibbs chain и обучающим примером;
+persistent CD, exact likelihood и log-likelihood evaluation пока не реализованы.
 
 ## Очерёдность расширения
 
