@@ -139,6 +139,7 @@ nn.memory_write(memory, key, value, rate=0.1, temperature=1.0)
 nn.memory_update(memory, attention, erase, add)
 nn.memory_link_update(link, precedence, write_weights)
 nn.memory_link_read(link, read_weights, reverse=false)
+nn.memory_read_weights(content_weights, forward_weights, backward_weights, mode_weights)
 nn.memory_usage_update(usage, read_weights, write_weights, free_gate=0.0)
 nn.memory_allocation(usage)
 nn.memory_write_weights(content_weights, allocation_weights, allocation_gate)
@@ -237,7 +238,7 @@ inverse roundtrip проверяется численно. Произвольн�
 `memory_network.ur` обучает content-addressable query/read и differentiable
 write на компактной матрице слотов.
 `memory_temporal_links.ur` демонстрирует последовательные записи и traversal
-по temporal links в обоих направлениях.
+по temporal links в обоих направлениях, затем смешивает их с content read.
 `memory_allocation.ur` показывает обновление usage/free gate, выбор наименее
 используемых слотов и gated write-weight mixing.
 `memory_update` также предоставляет NTM-style erase/add обновление с
@@ -245,6 +246,8 @@ write на компактной матрице слотов.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
 записи; `memory_link_read` дифференцируемо двигает read weights вперёд
 или назад по порядку записи.
+`memory_read_weights` смешивает content, forward и backward addressing по
+трём дифференцируемым mode weights.
 `memory_usage_update` применяет NTM read/write/free-gate формулу, а
 `memory_allocation` возвращает differentiable least-used-slot allocation.
 `memory_write_weights` смешивает content-based и allocation-based веса через

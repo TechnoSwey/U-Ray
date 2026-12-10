@@ -335,6 +335,18 @@ class ModuleRegistry:
                 link, read_weights, reverse
             )
 
+        def memory_read_weights(args):
+            if len(args) != 4:
+                raise R(
+                    "nn.memory_read_weights ожидает content, forward, "
+                    "backward, mode weights"
+                )
+            tensors = [
+                _grad_operand("memory_read_weights", value)
+                for value in args
+            ]
+            return GradTensor.memory_read_weights(*tensors)
+
         def memory_usage_update(args):
             if len(args) not in (3, 4):
                 raise R(
@@ -8887,6 +8899,9 @@ class ModuleRegistry:
                 "memory_link_update", memory_link_update
             ),
             "memory_link_read": Builtin("memory_link_read", memory_link_read),
+            "memory_read_weights": Builtin(
+                "memory_read_weights", memory_read_weights
+            ),
             "memory_usage_update": Builtin(
                 "memory_usage_update", memory_usage_update
             ),

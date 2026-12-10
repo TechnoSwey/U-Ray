@@ -6560,6 +6560,98 @@ class GradTensor(Tensor):
         )
 
     @staticmethod
+    def memory_read_weights(
+        content_weights, forward_weights, backward_weights, mode_weights
+    ):
+        content_weights = as_grad_tensor(content_weights)
+        forward_weights = as_grad_tensor(forward_weights)
+        backward_weights = as_grad_tensor(backward_weights)
+        mode_weights = as_grad_tensor(mode_weights)
+        shape = content_weights.shape()
+        if (
+            len(shape) != 1
+            or not shape[0]
+            or forward_weights.shape() != shape
+            or backward_weights.shape() != shape
+            or mode_weights.shape() != [3]
+        ):
+            raise RuntimeErrorUray(
+                "memory_read_weights ожидает три [slots] weight vectors "
+                "и mode_weights [3]"
+            )
+        content_values = _flatten(content_weights.data)
+        forward_values = _flatten(forward_weights.data)
+        backward_values = _flatten(backward_weights.data)
+        mode_values = _flatten(mode_weights.data)
+        all_values = (
+            content_values + forward_values + backward_values + mode_values
+        )
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray(
+                "memory_read_weights требует конечные значения"
+            )
+        if any(value < 0.0 or value > 1.0 for value in all_values):
+            raise RuntimeErrorUray(
+                "memory_read_weights значения должны быть в [0,1]"
+            )
+        if abs(sum(mode_values) - 1.0) > 1e-6:
+            raise RuntimeErrorUray(
+                "memory_read_weights mode_weights должны суммироваться в 1"
+            )
+        output = [
+            mode_values[0] * content_values[index]
+            + mode_values[1] * forward_values[index]
+            + mode_values[2] * backward_values[index]
+            for index in range(shape[0])
+        ]
+
+        def backward(gradient):
+            grad_output = _flatten(gradient)
+            grad_content = [
+                mode_values[0] * grad_output[index]
+                for index in range(shape[0])
+            ]
+            grad_forward = [
+                mode_values[1] * grad_output[index]
+                for index in range(shape[0])
+            ]
+            grad_backward = [
+                mode_values[2] * grad_output[index]
+                for index in range(shape[0])
+            ]
+            grad_modes = [
+                sum(
+                    grad_output[index] * content_values[index]
+                    for index in range(shape[0])
+                ),
+                sum(
+                    grad_output[index] * forward_values[index]
+                    for index in range(shape[0])
+                ),
+                sum(
+                    grad_output[index] * backward_values[index]
+                    for index in range(shape[0])
+                ),
+            ]
+            return (
+                grad_content,
+                grad_forward,
+                grad_backward,
+                grad_modes,
+            )
+
+        return content_weights._result_owned(
+            _from_flat(output, shape),
+            (
+                content_weights,
+                forward_weights,
+                backward_weights,
+                mode_weights,
+            ),
+            backward,
+        )
+
+    @staticmethod
     def memory_usage_update(
         usage, read_weights, write_weights, free_gate=0.0
     ):

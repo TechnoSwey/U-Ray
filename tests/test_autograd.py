@@ -1706,6 +1706,27 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(allocation.grad[1], 0.5)
         self.assertAlmostEqual(gate.grad[0], 0.5)
 
+    def test_memory_read_mode_mixture_gradients(self):
+        content = GradTensor([0.5, 0.5], True)
+        forward = GradTensor([1.0, 0.0], True)
+        backward = GradTensor([0.0, 1.0], True)
+        modes = GradTensor([0.2, 0.5, 0.3], True)
+        read_weights = self.nn.members["memory_read_weights"].fn([
+            content, forward, backward, modes,
+        ])
+        self.assertAlmostEqual(read_weights.data[0], 0.6)
+        self.assertAlmostEqual(read_weights.data[1], 0.4)
+        read_weights.mul([1.0, 2.0]).sum_all().backward()
+        self.assertAlmostEqual(content.grad[0], 0.2)
+        self.assertAlmostEqual(content.grad[1], 0.4)
+        self.assertAlmostEqual(forward.grad[0], 0.5)
+        self.assertAlmostEqual(forward.grad[1], 1.0)
+        self.assertAlmostEqual(backward.grad[0], 0.3)
+        self.assertAlmostEqual(backward.grad[1], 0.6)
+        self.assertAlmostEqual(modes.grad[0], 1.5)
+        self.assertAlmostEqual(modes.grad[1], 1.0)
+        self.assertAlmostEqual(modes.grad[2], 2.0)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

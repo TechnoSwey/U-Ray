@@ -24,7 +24,16 @@ for timestep in range(len(write_events)) {
 read_weights = nn.tensor([1.0, 0.0])
 forward_weights = nn.memory_link_read(link, read_weights)
 reverse_weights = nn.memory_link_read(link, read_weights, true)
+content_weights = nn.tensor([0.4, 0.6])
+mode_weights = nn.tensor([0.2, 0.6, 0.2])
+mixed_read_weights = nn.memory_read_weights(
+    content_weights,
+    forward_weights,
+    reverse_weights,
+    mode_weights
+)
 print("Temporal link shape:", nn.shape(link))
 print("Temporal precedence shape:", nn.shape(precedence))
 print("Forward traversal mass:", nn.item(nn.reduce_sum(forward_weights)))
 print("Reverse traversal mass:", nn.item(nn.reduce_sum(reverse_weights)))
+print("Mixed read weights shape:", nn.shape(mixed_read_weights))

@@ -86,10 +86,11 @@ Content-addressable memory получил differentiable softmax read weights,
 weighted write interpolation и NTM-style erase/add через `nn.memory_read`,
 `nn.memory_write` и `nn.memory_update`. NTM temporal-link update,
 precedence vectors и differentiable forward/backward traversal теперь доступны
-через `nn.memory_link_update` и `nn.memory_link_read`; usage/free-gate
-updates доступны через `nn.memory_usage_update`, least-used-slot allocation —
-через `nn.memory_allocation`, а content/allocation mixing — через
-`nn.memory_write_weights`. Полная differentiable controller-интеграция
+через `nn.memory_link_update` и `nn.memory_link_read`; usage/free-gate updates
+доступны через `nn.memory_usage_update`, least-used-slot allocation — через
+`nn.memory_allocation`, а content/allocation mixing — через
+`nn.memory_write_weights`. Content/forward/backward read-mode mixture доступна
+через `nn.memory_read_weights`. Полная differentiable controller-интеграция
 остаётся открытой.
 Spiking networks получили LIF state update с threshold/reset и triangular
 surrogate gradients через `nn.lif_step`, per-neuron trainable thresholds,
