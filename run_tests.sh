@@ -472,6 +472,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+spiking_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/spiking_lif.ur" 2>&1
+)"
+if [[ "$spiking_output" == *"LIF spike count:"* ]] && \
+    [[ "$spiking_output" == *"LIF final membrane shape:"* ]]; then
+    echo "PASS cli_spiking_lif"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_spiking_lif"
+    echo "$spiking_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

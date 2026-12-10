@@ -1502,6 +1502,24 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(len(attention.grad), 2)
         self.assertEqual(len(add.grad), 2)
 
+    def test_lif_step_surrogate_gradients_and_reset(self):
+        membrane = GradTensor([0.5], True)
+        current = GradTensor([0.2], True)
+        next_membrane, spikes = self.nn.members["lif_step"].fn([
+            membrane, current, 0.8, 1.0, 0.5,
+        ])
+        self.assertAlmostEqual(next_membrane.data[0], 0.6)
+        self.assertEqual(spikes.data, [0.0])
+        next_membrane.sum_all().add(spikes.sum_all()).backward()
+        self.assertAlmostEqual(membrane.grad[0], 0.8)
+        self.assertAlmostEqual(current.grad[0], 1.0)
+
+        over_threshold = self.nn.members["lif_step"].fn([
+            [0.8], [0.4], 0.9, 1.0, 0.5,
+        ])
+        self.assertEqual(over_threshold[1].data, [1.0])
+        self.assertAlmostEqual(over_threshold[0].data[0], 0.12)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

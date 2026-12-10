@@ -252,6 +252,21 @@ class ModuleRegistry:
             temperature = args[2] if len(args) == 3 else 1.0
             return GradTensor.memory_read(memory, query, temperature)
 
+        def lif_step(args):
+            if len(args) < 2 or len(args) > 5:
+                raise R(
+                    "nn.lif_step ожидает membrane, current, decay?, "
+                    "threshold?, surrogate_slope?"
+                )
+            membrane = _grad_operand("lif_step", args[0])
+            current = _grad_operand("lif_step", args[1])
+            decay = args[2] if len(args) >= 3 else 0.9
+            threshold = args[3] if len(args) >= 4 else 1.0
+            surrogate_slope = args[4] if len(args) >= 5 else 1.0
+            return GradTensor.lif_step(
+                membrane, current, decay, threshold, surrogate_slope
+            )
+
         def memory_write(args):
             if len(args) < 3 or len(args) > 5:
                 raise R(
@@ -8787,6 +8802,7 @@ class ModuleRegistry:
             "som_bmu": Builtin("som_bmu", som_bmu),
             "som_update": Builtin("som_update", som_update),
             "memory_read": Builtin("memory_read", memory_read),
+            "lif_step": Builtin("lif_step", lif_step),
             "memory_write": Builtin("memory_write", memory_write),
             "memory_update": Builtin("memory_update", memory_update),
             "pnn_predict": Builtin("pnn_predict", pnn_predict),

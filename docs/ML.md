@@ -137,6 +137,7 @@ nn.permute(values, axes)
 nn.memory_read(memory, query, temperature=1.0)
 nn.memory_write(memory, key, value, rate=0.1, temperature=1.0)
 nn.memory_update(memory, attention, erase, add)
+nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.actnorm_init(batch, epsilon=1e-6)
 nn.actnorm_forward(values, shift, log_scale)
 nn.actnorm_inverse(values, shift, log_scale)
@@ -208,6 +209,8 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 возвращает read-вектор вместе с весами; `memory_write` дифференцируемо
 интерполирует выбранные слоты в сторону записываемого вектора. Обе операции
 сохраняют градиенты к памяти и управляющим query/key.
+`lif_step` выполняет leaky integrate-and-fire update, threshold spike и soft
+reset; triangular surrogate gradient протягивает градиенты через spike.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
@@ -223,6 +226,8 @@ inverse roundtrip проверяется численно. Произвольн�
 write на компактной матрице слотов.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
+`spiking_lif.ur` обучает LIF neuron по последовательности состояний с
+целевыми spike labels.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
