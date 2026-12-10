@@ -434,6 +434,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+glow_multilevel_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/glow_multilevel_train.ur" 2>&1
+)"
+if [[ "$glow_multilevel_output" == *"Two-level Glow generated shape:"* ]]; then
+    echo "PASS cli_glow_multilevel_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_glow_multilevel_train"
+    echo "$glow_multilevel_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

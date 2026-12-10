@@ -202,10 +202,11 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
 `actnorm_train.ur` показывает likelihood training и inverse sampling.
-`glow_spatial_train.ur` соединяет squeeze, ActNorm, channel mixing,
-RealNVP-style channel coupling и single-level factor-out split с inverse.
-Полная Glow-архитектура с convolutional conditioner и несколькими multi-scale
-levels, spline flows и richer base distributions пока не реализована.
+`glow_spatial_train.ur` показывает spatial flow с одним factor-out уровнем;
+`glow_multilevel_train.ur` обучает двухуровневый 4×4 Glow-like flow с
+Gaussian prior на каждой factor-out части и обратной генерацией.
+Convolutional conditioner, произвольное число уровней, spline flows и richer
+base distributions пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
