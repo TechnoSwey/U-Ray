@@ -770,6 +770,63 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             mean_tensor.kl_divergence_standard_normal([[0.0]])
 
+    def test_diffusion_q_sample_and_gradients(self):
+        schedule = self.nn.members["diffusion_schedule"].fn([
+            3, 0.1, 0.3,
+        ])
+        self.assertEqual(len(schedule["betas"]), 3)
+        self.assertAlmostEqual(schedule["betas"][0], 0.1)
+        self.assertAlmostEqual(schedule["betas"][1], 0.2)
+        self.assertAlmostEqual(schedule["betas"][2], 0.3)
+        self.assertAlmostEqual(schedule["alpha_bars"][0], 0.9)
+        self.assertAlmostEqual(schedule["alpha_bars"][2], 0.504)
+
+        clean = [[0.1, 0.2], [0.3, 0.4]]
+        noise = [[1.0, -1.0], [0.5, 2.0]]
+        probe = [[0.7, -0.3], [1.2, 0.4]]
+
+        def objective_clean(value):
+            return self.nn.members["diffusion_q_sample"].fn([
+                schedule, value, [0, 2], noise,
+            ]).mul(probe).sum_all().item()
+
+        def objective_noise(value):
+            return self.nn.members["diffusion_q_sample"].fn([
+                schedule, clean, [0, 2], value,
+            ]).mul(probe).sum_all().item()
+
+        clean_tensor = GradTensor(clean, requires_grad=True)
+        noise_tensor = GradTensor(noise, requires_grad=True)
+        sample = self.nn.members["diffusion_q_sample"].fn([
+            schedule, clean_tensor, [0, 2], noise_tensor,
+        ])
+        expected = (
+            math.sqrt(0.9) * clean[0][0]
+            + math.sqrt(0.1) * noise[0][0]
+        )
+        self.assertAlmostEqual(sample.data[0][0], expected)
+        sample.mul(probe).sum_all().backward()
+        self.assertAlmostEqual(
+            clean_tensor.grad[1][0],
+            _finite_difference(objective_clean, clean, [1, 0]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            noise_tensor.grad[0][1],
+            _finite_difference(objective_noise, noise, [0, 1]),
+            places=6,
+        )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_q_sample"].fn([
+                schedule, clean, [0, 3], noise,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_q_sample"].fn([
+                schedule, clean, [0, 1], [[1.0, 2.0]],
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["diffusion_schedule"].fn([4, 0.1, 1.0])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

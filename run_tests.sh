@@ -215,6 +215,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+diffusion_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/diffusion_forward.ur" 2>&1
+)"
+if [[ "$diffusion_output" == *"Forward process sum:"* ]] && \
+    [[ "$diffusion_output" == *"Noise gradient:"* ]]; then
+    echo "PASS cli_diffusion_forward"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_diffusion_forward"
+    echo "$diffusion_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

@@ -306,6 +306,75 @@ class ModuleRegistry:
             )
             return mean.kl_divergence_standard_normal(log_variance)
 
+        def diffusion_schedule(args):
+            if len(args) not in (1, 2, 3):
+                raise R(
+                    "nn.diffusion_schedule ожидает timesteps, beta_start?, "
+                    "beta_end?"
+                )
+            timesteps = args[0]
+            beta_start = args[1] if len(args) >= 2 else 0.0001
+            beta_end = args[2] if len(args) >= 3 else 0.02
+            _positive_int("diffusion_schedule timesteps", timesteps)
+            for name, beta in (
+                ("beta_start", beta_start), ("beta_end", beta_end)
+            ):
+                if (
+                    not isinstance(beta, (int, float))
+                    or isinstance(beta, bool)
+                    or not _pymath.isfinite(beta)
+                    or beta <= 0.0
+                    or beta >= 1.0
+                ):
+                    raise R(
+                        f"nn.diffusion_schedule: {name} должен быть числом в (0, 1)"
+                    )
+            if beta_start > beta_end:
+                raise R(
+                    "nn.diffusion_schedule: beta_start не может быть больше beta_end"
+                )
+            if timesteps == 1:
+                betas = [float(beta_start)]
+            else:
+                betas = [
+                    float(beta_start)
+                    + (float(beta_end) - float(beta_start))
+                    * index / (timesteps - 1)
+                    for index in range(timesteps)
+                ]
+            alpha_bars = []
+            cumulative = 1.0
+            for beta in betas:
+                cumulative *= 1.0 - beta
+                alpha_bars.append(cumulative)
+            schedule = DictValue()
+            schedule["kind"] = "diffusion_schedule"
+            schedule["timesteps"] = timesteps
+            schedule["beta_start"] = float(beta_start)
+            schedule["beta_end"] = float(beta_end)
+            schedule["betas"] = betas
+            schedule["alpha_bars"] = alpha_bars
+            return schedule
+
+        def diffusion_q_sample(args):
+            if len(args) != 4:
+                raise R(
+                    "nn.diffusion_q_sample ожидает schedule, clean, timesteps, noise"
+                )
+            schedule, clean_source, timesteps, noise_source = args
+            if (
+                not isinstance(schedule, DictValue)
+                or "kind" not in schedule
+                or schedule["kind"] != "diffusion_schedule"
+                or "alpha_bars" not in schedule
+            ):
+                raise R("nn.diffusion_q_sample: требуется diffusion_schedule")
+            clean = _grad_operand("diffusion_q_sample", clean_source)
+            noise = _grad_operand("diffusion_q_sample", noise_source)
+            return clean.diffusion_q_sample(
+                noise, schedule["alpha_bars"], timesteps
+            )
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7138,6 +7207,12 @@ class ModuleRegistry:
             "kl_divergence_standard_normal": Builtin(
                 "kl_divergence_standard_normal",
                 grad_kl_divergence_standard_normal,
+            ),
+            "diffusion_schedule": Builtin(
+                "diffusion_schedule", diffusion_schedule
+            ),
+            "diffusion_q_sample": Builtin(
+                "diffusion_q_sample", diffusion_q_sample
             ),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(

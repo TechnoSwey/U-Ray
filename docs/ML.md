@@ -916,6 +916,17 @@ objective собираются из остальных дифференциру�
 маленький encoder–latent sampler–decoder вручную через встроенные
 `nn.forward_layers`, `nn.backward` и SGD, без NumPy/PyTorch.
 
+Для diffusion-моделей доступны встроенный `nn.diffusion_schedule(steps,
+beta_start=0.0001, beta_end=0.02)` и дифференцируемый
+`nn.diffusion_q_sample(schedule, clean, timesteps, noise)`. Schedule строит
+линейные betas и cumulative alpha-bars; `timesteps` — индекс для одного
+тензора или список индексов по первой batch-оси. Forward вычисляет
+`sqrt(alpha_bar[t])*clean + sqrt(1-alpha_bar[t])*noise`, backward передаёт
+градиенты к `clean` и `noise`. Reverse samplers и полноценный noise-prediction
+trainer пока не реализованы; пример
+[`examples/diffusion_forward.ur`](../examples/diffusion_forward.ur) проверяет
+forward-process и градиенты.
+
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
 Чтобы сравнить полный цикл train+evaluate для CNN с одинаковыми весами и

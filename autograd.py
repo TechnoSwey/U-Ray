@@ -688,6 +688,111 @@ class GradTensor(Tensor):
             float(result), (self, log_variance), backward
         )
 
+    def diffusion_q_sample(self, noise, alpha_bars, timesteps):
+        """DDPM forward noising with gradients to clean data and noise."""
+        noise = as_grad_tensor(noise)
+        shape = self.shape()
+        if shape != noise.shape() or not shape:
+            raise RuntimeErrorUray(
+                "diffusion_q_sample: clean и noise должны иметь одинаковую "
+                "непустую форму"
+            )
+        if not isinstance(alpha_bars, (list, tuple)) or not alpha_bars:
+            raise RuntimeErrorUray(
+                "diffusion_q_sample: alpha_bars должен быть непустым списком"
+            )
+        checked_alpha_bars = []
+        for index, value in enumerate(alpha_bars):
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or value <= 0.0
+                or value > 1.0
+            ):
+                raise RuntimeErrorUray(
+                    f"diffusion_q_sample: alpha_bar[{index}] должен быть "
+                    "конечным числом в (0, 1]"
+                )
+            checked_alpha_bars.append(float(value))
+
+        batched = len(shape) > 1
+        batch_size = shape[0] if batched else 1
+        if isinstance(timesteps, int) and not isinstance(timesteps, bool):
+            timestep_values = [timesteps] * batch_size
+        elif (
+            batched
+            and isinstance(timesteps, (list, tuple))
+            and len(timesteps) == batch_size
+        ):
+            timestep_values = list(timesteps)
+        else:
+            raise RuntimeErrorUray(
+                "diffusion_q_sample: t должен быть целым индексом или "
+                "списком индексов по batch"
+            )
+        coefficients = []
+        for timestep in timestep_values:
+            if (
+                not isinstance(timestep, int)
+                or isinstance(timestep, bool)
+                or timestep < 0
+                or timestep >= len(checked_alpha_bars)
+            ):
+                raise RuntimeErrorUray(
+                    "diffusion_q_sample: timestep вне диапазона schedule"
+                )
+            alpha_bar = checked_alpha_bars[timestep]
+            coefficients.append((
+                math.sqrt(alpha_bar),
+                math.sqrt(max(0.0, 1.0 - alpha_bar)),
+            ))
+
+        clean_data = (
+            self.data.to_nested()
+            if isinstance(self.data, NativeTensorBuffer) else self.data
+        )
+        noise_data = (
+            noise.data.to_nested()
+            if isinstance(noise.data, NativeTensorBuffer) else noise.data
+        )
+        if batched:
+            result = [
+                _zip_map(
+                    _map(clean_data[index], lambda value: value * scale_clean),
+                    _map(noise_data[index], lambda value: value * scale_noise),
+                    lambda clean, noisy: clean + noisy,
+                )
+                for index, (scale_clean, scale_noise) in enumerate(coefficients)
+            ]
+        else:
+            scale_clean, scale_noise = coefficients[0]
+            result = _zip_map(
+                _map(clean_data, lambda value: value * scale_clean),
+                _map(noise_data, lambda value: value * scale_noise),
+                lambda clean, noisy: clean + noisy,
+            )
+
+        def backward(grad):
+            if isinstance(grad, NativeTensorBuffer):
+                grad = grad.to_nested()
+            if batched:
+                grad_clean = [
+                    _map(grad[index], lambda value: value * scale_clean)
+                    for index, (scale_clean, _) in enumerate(coefficients)
+                ]
+                grad_noise = [
+                    _map(grad[index], lambda value: value * scale_noise)
+                    for index, (_, scale_noise) in enumerate(coefficients)
+                ]
+            else:
+                scale_clean, scale_noise = coefficients[0]
+                grad_clean = _map(grad, lambda value: value * scale_clean)
+                grad_noise = _map(grad, lambda value: value * scale_noise)
+            return grad_clean, grad_noise
+
+        return self._result_owned(result, (self, noise), backward)
+
     def matmul(self, other):
         other = as_grad_tensor(other)
         left_shape, right_shape = self.shape(), other.shape()

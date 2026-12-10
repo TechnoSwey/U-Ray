@@ -29,7 +29,7 @@
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
 | 6 | Вариационные автоэнкодеры | Частично | Canonical trainable model, decoder and reconstruction objective |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
-| 8 | Диффузионные модели | Пробел | Noise schedules, сэмплеры и variance-preserving losses |
+| 8 | Диффузионные модели | Частично | Reverse samplers and noise-prediction training loop |
 | 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
 | 10 | Normalizing flows | Пробел | Invertible layers и log-determinant Jacobian |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
@@ -70,7 +70,8 @@ Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное
 positional encoding, differentiable `nn.index_select`/`nn.index_add` для
 gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает
 целочисленные token IDs. VAE-путь включает `nn.reparameterize` и
-`nn.kl_divergence_standard_normal` с аналитическими градиентами.
+`nn.kl_divergence_standard_normal` с аналитическими градиентами; diffusion —
+линейный noise schedule и дифференцируемый forward `q_sample`.
 
 ## Очерёдность расширения
 

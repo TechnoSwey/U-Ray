@@ -26,6 +26,7 @@
 | [`upsample_trilinear3d.ur`](upsample_trilinear3d.ur) | Trilinear resize 3D volume без NumPy | `./uray examples/upsample_trilinear3d.ur --backend=native` |
 | [`vae_reparameterization.ur`](vae_reparameterization.ur) | Reparameterization trick и KL loss для VAE | `./uray examples/vae_reparameterization.ur` |
 | [`vae_train.ur`](vae_train.ur) | Минимальный обучаемый VAE без NumPy | `./uray examples/vae_train.ur --backend=native` |
+| [`diffusion_forward.ur`](diffusion_forward.ur) | DDPM linear schedule и differentiable forward noising | `./uray examples/diffusion_forward.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |
