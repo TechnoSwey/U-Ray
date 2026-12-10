@@ -3242,6 +3242,175 @@ class GradTensor(Tensor):
             output_data = output_data[0]
         return self._result_owned(output_data, (self,), backward)
 
+    def upsample_trilinear3d(self, scale_factor, align_corners=False):
+        numpy = get_numpy()
+        native = get_native()
+        input_shape = self.shape()
+        squeeze_batch = len(input_shape) == 4
+        if squeeze_batch:
+            batches, channels, depth, height, width = (1,) + tuple(input_shape)
+            input_data = None if native is not None else [self.data]
+        elif len(input_shape) == 5:
+            batches, channels, depth, height, width = input_shape
+            input_data = None if native is not None else self.data
+        else:
+            raise RuntimeErrorUray(
+                "upsample_trilinear3d ожидает CDHW или NCDHW"
+            )
+        if isinstance(scale_factor, int) and not isinstance(scale_factor, bool):
+            scale_d = scale_h = scale_w = scale_factor
+        elif (
+            isinstance(scale_factor, (list, tuple))
+            and len(scale_factor) == 3
+        ):
+            scale_d, scale_h, scale_w = scale_factor
+        else:
+            raise RuntimeErrorUray(
+                "upsample_trilinear3d: scale_factor должен быть целым числом "
+                "или тройкой [scale_d, scale_h, scale_w]"
+            )
+        scales = (scale_d, scale_h, scale_w)
+        if (
+            min(batches, channels, depth, height, width) <= 0
+            or any(
+                not isinstance(scale, int) or isinstance(scale, bool)
+                or scale <= 0
+                for scale in scales
+            )
+            or not isinstance(align_corners, bool)
+        ):
+            raise RuntimeErrorUray(
+                "upsample_trilinear3d: размеры/масштабы должны быть >0, "
+                "align_corners должен быть bool"
+            )
+        out_d, out_h, out_w = (
+            depth * scale_d, height * scale_h, width * scale_w
+        )
+
+        def axis_coords(index, input_size, output_size):
+            if align_corners:
+                source = (
+                    0.0 if output_size <= 1 else
+                    index * (input_size - 1) / (output_size - 1)
+                )
+            else:
+                source = max(
+                    0.0,
+                    min(
+                        (index + 0.5) * input_size / output_size - 0.5,
+                        float(input_size - 1),
+                    ),
+                )
+            low = int(source)
+            high = min(low + 1, input_size - 1)
+            return low, high, source - low
+
+        def neighbors(od, oh, ow):
+            d0, d1, wd = axis_coords(od, depth, out_d)
+            h0, h1, wh = axis_coords(oh, height, out_h)
+            w0, w1, ww = axis_coords(ow, width, out_w)
+            for id_, weight_d in ((d0, 1.0 - wd), (d1, wd)):
+                for ih, weight_h in ((h0, 1.0 - wh), (h1, wh)):
+                    for iw, weight_w in ((w0, 1.0 - ww), (w1, ww)):
+                        yield id_, ih, iw, weight_d * weight_h * weight_w
+
+        if numpy is not None:
+            x_array = numpy.asarray(input_data, dtype=float)
+            output = numpy.zeros(
+                (batches, channels, out_d, out_h, out_w), dtype=float
+            )
+            for od in range(out_d):
+                for oh in range(out_h):
+                    for ow in range(out_w):
+                        for id_, ih, iw, weight in neighbors(od, oh, ow):
+                            output[:, :, od, oh, ow] += (
+                                x_array[:, :, id_, ih, iw] * weight
+                            )
+            output_data = output.tolist()
+
+            def backward(grad):
+                grad_array = numpy.asarray(grad, dtype=float)
+                grad_input = numpy.zeros_like(x_array)
+                for od in range(out_d):
+                    for oh in range(out_h):
+                        for ow in range(out_w):
+                            value = grad_array[:, :, od, oh, ow]
+                            for id_, ih, iw, weight in neighbors(od, oh, ow):
+                                grad_input[:, :, id_, ih, iw] += value * weight
+                values = (
+                    grad_input[0].tolist()
+                    if squeeze_batch else grad_input.tolist()
+                )
+                return (values,)
+        elif native is not None:
+            native_input = self._data
+            if squeeze_batch:
+                native_input = (
+                    native_input.reshape([1] + input_shape)
+                    if isinstance(native_input, NativeTensorBuffer)
+                    else [native_input]
+                )
+            output_data, context = native.upsample_trilinear3d_forward(
+                native_input, scale_d, scale_h, scale_w,
+                align_corners, as_buffer=True,
+            )
+
+            def backward(grad):
+                grad_batches = (
+                    grad.reshape([1] + list(grad.shape))
+                    if squeeze_batch and isinstance(grad, NativeTensorBuffer)
+                    else [grad] if squeeze_batch else grad
+                )
+                grad_input = native.upsample_trilinear3d_backward(
+                    context, grad_batches, as_buffer=True
+                )
+                if squeeze_batch and isinstance(grad_input, NativeTensorBuffer):
+                    grad_input = grad_input.reshape(self.shape())
+                elif squeeze_batch:
+                    grad_input = grad_input[0]
+                return (grad_input,)
+        else:
+            x_batches = [self.data] if squeeze_batch else self.data
+            output_data = [
+                [
+                    [
+                        [[0.0] * out_w for _ in range(out_h)]
+                        for _ in range(out_d)
+                    ]
+                    for _ in range(channels)
+                ]
+                for _ in range(batches)
+            ]
+            for batch in range(batches):
+                for channel in range(channels):
+                    for od in range(out_d):
+                        for oh in range(out_h):
+                            for ow in range(out_w):
+                                output_data[batch][channel][od][oh][ow] = sum(
+                                    x_batches[batch][channel][id_][ih][iw] * weight
+                                    for id_, ih, iw, weight in neighbors(od, oh, ow)
+                                )
+
+            def backward(grad):
+                grad_batches = [grad] if squeeze_batch else grad
+                grad_input = _zeros_like(x_batches)
+                for batch in range(batches):
+                    for channel in range(channels):
+                        for od in range(out_d):
+                            for oh in range(out_h):
+                                for ow in range(out_w):
+                                    value = grad_batches[batch][channel][od][oh][ow]
+                                    for id_, ih, iw, weight in neighbors(od, oh, ow):
+                                        grad_input[batch][channel][id_][ih][iw] += (
+                                            value * weight
+                                        )
+                return (grad_input[0] if squeeze_batch else grad_input,)
+        if squeeze_batch and isinstance(output_data, NativeTensorBuffer):
+            output_data = output_data.reshape(output_data.shape[1:])
+        elif squeeze_batch:
+            output_data = output_data[0]
+        return self._result_owned(output_data, (self,), backward)
+
     def upsample_nearest3d(self, scale_factor):
         numpy = get_numpy()
         native = get_native()

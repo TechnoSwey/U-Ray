@@ -6750,6 +6750,185 @@ int uray_upsample_nearest3d_backward(
     return uray_all_finite(input_count, grad_input) ? 0 : 2;
 }
 
+static void trilinear_source_coordinates(
+    size_t out_d, size_t out_h, size_t out_w, size_t depth, size_t height,
+    size_t width, size_t result_d, size_t result_h, size_t result_w,
+    int align_corners, size_t *d0, size_t *d1, size_t *h0, size_t *h1,
+    size_t *w0, size_t *w1, double *wd, double *wh, double *ww
+) {
+    double source_d, source_h, source_w;
+    if (align_corners) {
+        source_d = result_d <= 1 ? 0.0 :
+            (double)out_d * (double)(depth - 1) / (double)(result_d - 1);
+        source_h = result_h <= 1 ? 0.0 :
+            (double)out_h * (double)(height - 1) / (double)(result_h - 1);
+        source_w = result_w <= 1 ? 0.0 :
+            (double)out_w * (double)(width - 1) / (double)(result_w - 1);
+    } else {
+        source_d =
+            ((double)out_d + 0.5) * (double)depth / (double)result_d - 0.5;
+        source_h =
+            ((double)out_h + 0.5) * (double)height / (double)result_h - 0.5;
+        source_w =
+            ((double)out_w + 0.5) * (double)width / (double)result_w - 0.5;
+        if (source_d < 0.0) source_d = 0.0;
+        if (source_h < 0.0) source_h = 0.0;
+        if (source_w < 0.0) source_w = 0.0;
+        if (source_d > (double)(depth - 1)) source_d = (double)(depth - 1);
+        if (source_h > (double)(height - 1)) source_h = (double)(height - 1);
+        if (source_w > (double)(width - 1)) source_w = (double)(width - 1);
+    }
+    *d0 = (size_t)source_d;
+    *h0 = (size_t)source_h;
+    *w0 = (size_t)source_w;
+    *d1 = *d0 + 1 < depth ? *d0 + 1 : *d0;
+    *h1 = *h0 + 1 < height ? *h0 + 1 : *h0;
+    *w1 = *w0 + 1 < width ? *w0 + 1 : *w0;
+    *wd = source_d - (double)(*d0);
+    *wh = source_h - (double)(*h0);
+    *ww = source_w - (double)(*w0);
+}
+
+int uray_upsample_trilinear3d_forward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t scale_d, size_t scale_h, size_t scale_w, int align_corners,
+    const double *input, double *output
+) {
+    if (batches == 0 || channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || scale_d == 0 || scale_h == 0 || scale_w == 0 ||
+        depth > SIZE_MAX / scale_d || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || (align_corners != 0 && align_corners != 1) ||
+        input == NULL || output == NULL) {
+        return 1;
+    }
+    size_t out_d = depth * scale_d;
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, depth, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_d, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(input_count, input)) return 2;
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            size_t input_plane = (batch * channels + channel) * depth * height * width;
+            size_t output_plane = (batch * channels + channel) * out_d * out_h * out_w;
+            for (size_t od = 0; od < out_d; ++od) {
+                for (size_t oh = 0; oh < out_h; ++oh) {
+                    for (size_t ow = 0; ow < out_w; ++ow) {
+                        size_t d0, d1, h0, h1, w0, w1;
+                        double wd, wh, ww;
+                        trilinear_source_coordinates(
+                            od, oh, ow, depth, height, width, out_d, out_h,
+                            out_w, align_corners, &d0, &d1, &h0, &h1,
+                            &w0, &w1, &wd, &wh, &ww
+                        );
+                        double value = 0.0;
+                        for (size_t zd = 0; zd < 2; ++zd) {
+                            size_t id = zd ? d1 : d0;
+                            double weight_d = zd ? wd : 1.0 - wd;
+                            for (size_t yh = 0; yh < 2; ++yh) {
+                                size_t ih = yh ? h1 : h0;
+                                double weight_h = yh ? wh : 1.0 - wh;
+                                for (size_t xw = 0; xw < 2; ++xw) {
+                                    size_t iw = xw ? w1 : w0;
+                                    double weight_w = xw ? ww : 1.0 - ww;
+                                    value += input[
+                                        input_plane +
+                                        (id * height + ih) * width + iw
+                                    ] * weight_d * weight_h * weight_w;
+                                }
+                            }
+                        }
+                        output[output_plane + (od * out_h + oh) * out_w + ow] =
+                            value;
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(output_count, output) ? 0 : 2;
+}
+
+int uray_upsample_trilinear3d_backward(
+    size_t batches, size_t channels, size_t depth, size_t height, size_t width,
+    size_t scale_d, size_t scale_h, size_t scale_w, int align_corners,
+    const double *grad_output, double *grad_input
+) {
+    if (batches == 0 || channels == 0 || depth == 0 || height == 0 ||
+        width == 0 || scale_d == 0 || scale_h == 0 || scale_w == 0 ||
+        depth > SIZE_MAX / scale_d || height > SIZE_MAX / scale_h ||
+        width > SIZE_MAX / scale_w || (align_corners != 0 && align_corners != 1) ||
+        grad_output == NULL || grad_input == NULL) {
+        return 1;
+    }
+    size_t out_d = depth * scale_d;
+    size_t out_h = height * scale_h;
+    size_t out_w = width * scale_w;
+    size_t input_count, output_count;
+    if (!checked_product(batches, channels, &input_count) ||
+        !checked_product(input_count, depth, &input_count) ||
+        !checked_product(input_count, height, &input_count) ||
+        !checked_product(input_count, width, &input_count) ||
+        !checked_product(batches, channels, &output_count) ||
+        !checked_product(output_count, out_d, &output_count) ||
+        !checked_product(output_count, out_h, &output_count) ||
+        !checked_product(output_count, out_w, &output_count) ||
+        input_count > SIZE_MAX / sizeof(double) ||
+        output_count > SIZE_MAX / sizeof(double)) {
+        return 1;
+    }
+    if (!uray_all_finite(output_count, grad_output)) return 2;
+    memset(grad_input, 0, input_count * sizeof(double));
+    for (size_t batch = 0; batch < batches; ++batch) {
+        for (size_t channel = 0; channel < channels; ++channel) {
+            size_t input_plane = (batch * channels + channel) * depth * height * width;
+            size_t output_plane = (batch * channels + channel) * out_d * out_h * out_w;
+            for (size_t od = 0; od < out_d; ++od) {
+                for (size_t oh = 0; oh < out_h; ++oh) {
+                    for (size_t ow = 0; ow < out_w; ++ow) {
+                        size_t d0, d1, h0, h1, w0, w1;
+                        double wd, wh, ww;
+                        trilinear_source_coordinates(
+                            od, oh, ow, depth, height, width, out_d, out_h,
+                            out_w, align_corners, &d0, &d1, &h0, &h1,
+                            &w0, &w1, &wd, &wh, &ww
+                        );
+                        double value =
+                            grad_output[output_plane + (od * out_h + oh) * out_w + ow];
+                        for (size_t zd = 0; zd < 2; ++zd) {
+                            size_t id = zd ? d1 : d0;
+                            double weight_d = zd ? wd : 1.0 - wd;
+                            for (size_t yh = 0; yh < 2; ++yh) {
+                                size_t ih = yh ? h1 : h0;
+                                double weight_h = yh ? wh : 1.0 - wh;
+                                for (size_t xw = 0; xw < 2; ++xw) {
+                                    size_t iw = xw ? w1 : w0;
+                                    double weight_w = xw ? ww : 1.0 - ww;
+                                    grad_input[
+                                        input_plane +
+                                        (id * height + ih) * width + iw
+                                    ] += value * weight_d * weight_h * weight_w;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return uray_all_finite(input_count, grad_input) ? 0 : 2;
+}
+
 static int pool3d_dimensions(
     size_t batches, size_t channels, size_t depth, size_t height, size_t width,
     size_t kernel, size_t stride,

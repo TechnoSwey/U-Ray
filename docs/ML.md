@@ -887,14 +887,20 @@ scale_w]`. Forward копирует значения ближайшего сос
 align_corners=false)` и `nn.upsample_bilinear2d_layer(scale_factor,
 align_corners=false)`. `align_corners=false` использует half-pixel
 координатную схему и граничное ограничение; `true` совмещает угловые пиксели.
-Backward распределяет градиент по четырём соседним пикселям. Trilinear,
-antialias и дробные коэффициенты пока не поддерживаются.
+Backward распределяет градиент по четырём соседним пикселям. Для volume доступны
+`nn.upsample_trilinear3d(input, scale_factor, align_corners=false)` и
+`nn.upsample_trilinear3d_layer(scale_factor, align_corners=false)`. Вход
+принимает CDHW/NCDHW, масштаб — целое число или тройку; backward распределяет
+градиент по восьми соседним voxel. Оба интерполятора реализованы в native C
+без обязательной ML-зависимости. Antialias и дробные коэффициенты пока не
+поддерживаются.
 
 ```
 ./uray examples/upsample_nearest2d.ur --backend=native
 ./uray examples/upsample_nearest1d.ur --backend=native
 ./uray examples/upsample_nearest3d.ur --backend=native
 ./uray examples/upsample_bilinear2d.ur --backend=native
+./uray examples/upsample_trilinear3d.ur --backend=native
 ```
 
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.

@@ -1817,6 +1817,123 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             source.upsample_bilinear2d(2, align_corners=1)
 
+    def test_upsample_trilinear3d_matches_backends_and_alignment_modes(self):
+        image = [
+            [
+                [
+                    [[(depth + row + col + 1) / 9.0 for col in range(2)]
+                     for row in range(2)]
+                    for depth in range(2)
+                ]
+            ]
+        ]
+        probe = [
+            [
+                [
+                    [[(depth + row + col + 1) / 17.0 for col in range(4)]
+                     for row in range(4)]
+                    for depth in range(4)
+                ]
+            ]
+        ]
+        backends = ["python", "native"]
+        try:
+            set_backend("numpy")
+            backends.append("numpy")
+        except RuntimeErrorUray:
+            pass
+        for align_corners in (False, True):
+            results = []
+            for backend in backends:
+                with self.subTest(backend=backend, align_corners=align_corners):
+                    try:
+                        set_backend(backend)
+                    except RuntimeErrorUray:
+                        continue
+                    source = GradTensor(image, requires_grad=True)
+                    output = source.upsample_trilinear3d(
+                        [2, 2, 2], align_corners=align_corners
+                    )
+                    self.assertEqual(output.shape(), [1, 1, 4, 4, 4])
+                    self.assertAlmostEqual(
+                        output.data[0][0][0][0][0], image[0][0][0][0][0]
+                    )
+                    self.assertAlmostEqual(
+                        output.data[0][0][-1][-1][-1], image[0][0][-1][-1][-1]
+                    )
+                    output.mul(probe).sum_all().backward()
+                    results.append((output.data, source.grad))
+            self.assertGreaterEqual(len(results), 2)
+            for candidate in results[1:]:
+                for reference_value, candidate_value in zip(results[0], candidate):
+                    for left, right in zip(
+                        _flatten_nested(reference_value),
+                        _flatten_nested(candidate_value),
+                    ):
+                        self.assertAlmostEqual(left, right, places=10)
+
+    def test_upsample_trilinear3d_gradient_matches_finite_difference(self):
+        set_backend("python")
+        image = [[[[[0.2, -0.4], [0.7, 0.1]],
+                   [[-0.3, 0.6], [0.8, -0.5]]]]]
+        probe = [
+            [
+                [
+                    [[(depth + row + col + 1) / 13.0 for col in range(4)]
+                     for row in range(4)]
+                    for depth in range(4)
+                ]
+            ]
+        ]
+
+        for align_corners in (False, True):
+            def objective(value):
+                return GradTensor(value).upsample_trilinear3d(
+                    [2, 2, 2], align_corners
+                ).mul(probe).sum_all().item()
+
+            source = GradTensor(image, requires_grad=True)
+            source.upsample_trilinear3d(
+                [2, 2, 2], align_corners
+            ).mul(probe).sum_all().backward()
+            self.assertAlmostEqual(
+                source.grad[0][0][1][0][0],
+                _finite_difference(objective, image, [0, 0, 1, 0, 0]),
+                places=6,
+            )
+
+    def test_upsample_trilinear3d_layer_checkpoint_and_validation(self):
+        try:
+            set_backend("native")
+        except RuntimeErrorUray as error:
+            self.skipTest(str(error))
+        source_data = [[[[1.0, 2.0], [3.0, 4.0]],
+                        [[5.0, 6.0], [7.0, 8.0]]]]
+        source = GradTensor(source_data, requires_grad=True)
+        layer = self.nn.members["upsample_trilinear3d_layer"].fn([
+            [2, 2, 2], True,
+        ])
+        model = self.nn.members["sequential"].fn([[layer]])
+        output = self.nn.members["forward_layers"].fn([model, source])
+        self.assertEqual(output.shape(), [1, 4, 4, 4])
+        functional = self.nn.members["upsample_trilinear3d"].fn([
+            source, [2, 2, 2], True,
+        ])
+        self.assertEqual(functional.data, output.data)
+        output.sum_all().backward()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "upsample_trilinear3d.json")
+            self.nn.members["save_layers"].fn([model, path])
+            restored = self.nn.members["load_layers"].fn([path])
+        restored_output = self.nn.members["forward_layers"].fn([
+            restored, GradTensor(source_data),
+        ])
+        self.assertEqual(restored_output.data, output.data)
+        with self.assertRaises(RuntimeErrorUray):
+            source.upsample_trilinear3d([2, 0, 1])
+        with self.assertRaises(RuntimeErrorUray):
+            source.upsample_trilinear3d(2, align_corners=1)
+
     def test_max_pool_routes_gradient_to_maximum(self):
         x = GradTensor([[[[1.0, 2.0], [3.0, 4.0]]]], True)
         y = x.max_pool2d(2)

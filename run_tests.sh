@@ -181,6 +181,13 @@ upsample_bilinear2d_output="$(
 check_cli "cli_upsample_bilinear2d" "$upsample_bilinear2d_output" \
     "Bilinear upsample output: <Tensor shape=[1, 4, 4]>"
 
+upsample_trilinear3d_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/upsample_trilinear3d.ur" \
+        --backend=native 2>&1
+)"
+check_cli "cli_upsample_trilinear3d" "$upsample_trilinear3d_output" \
+    "Trilinear upsample output: <Tensor shape=[1, 4, 4, 4]>"
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

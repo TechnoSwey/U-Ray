@@ -25,7 +25,7 @@
 | 1 | Классические сети | Основа есть | RBF, SOM и алгоритмы кластеризации |
 | 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
-| 4 | Свёрточные сети | Частично | Trilinear and antialiased interpolation |
+| 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
 | 6 | Вариационные автоэнкодеры | Частично | Сэмплирование, reparameterization и KL-divergence |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
@@ -63,7 +63,8 @@
 **Уже доступные основы:** дифференцируемые dense-слои, dilated/compositional Conv1D,
 Conv2D с группами и depthwise-вариантом, Conv3D, ConvTranspose1D/2D/3D,
 AvgPool1D/2D/3D,
-MaxPool1D/2D/3D, nearest-neighbor 1D/2D/3D upsampling, bilinear 2D resize,
+MaxPool1D/2D/3D, nearest-neighbor 1D/2D/3D upsampling,
+bilinear 2D and trilinear 3D resize,
 BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
 Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное sinusoidal
 positional encoding, differentiable `nn.index_select`/`nn.index_add` для
@@ -74,7 +75,7 @@ gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embedd
 
 1. **Последовательности и текст:** packed/variable-length recurrent sequences,
    recurrent dropout, cross-attention, causal loss и sampling.
-2. **Полноценные свёртки:** trilinear/antialiased interpolation with
+2. **Полноценные свёртки:** antialiased/vector-valued interpolation with
    corresponding gradients.
 3. **Графы и разреженность:** gather/scatter-add, segment reductions, sparse
    матричные операции и message passing.
