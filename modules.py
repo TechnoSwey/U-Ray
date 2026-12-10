@@ -1254,9 +1254,11 @@ class ModuleRegistry:
                 if len(args) == 5 else 1.0
             )
             dimensions = values.shape()
-            if len(dimensions) != 1 or dimensions[0] < 2:
-                raise R(f"nn.{operation}: values должен иметь форму [D], D >= 2")
-            width = dimensions[0]
+            if not dimensions or dimensions[-1] < 2:
+                raise R(
+                    f"nn.{operation}: values должен иметь форму [...,D], D >= 2"
+                )
+            width = dimensions[-1]
             if weights.shape() != [width, 2 * width]:
                 raise R(
                     f"nn.{operation}: conditioner_weights должен иметь форму [D,2D]"
@@ -1278,16 +1280,19 @@ class ModuleRegistry:
             if 0 not in clean_mask or 1 not in clean_mask:
                 raise R(f"nn.{operation}: mask должен делить координаты")
             masked_values = values.mul(as_grad_tensor(clean_mask))
+            sites = _pymath.prod(dimensions[:-1]) if len(dimensions) > 1 else 1
+            conditioner_shape = list(dimensions[:-1]) + [2 * width]
             conditioner = (
-                masked_values.reshape([1, width])
+                masked_values.reshape([sites, width])
                 .matmul(weights)
-                .reshape([2 * width])
+                .reshape(conditioner_shape)
                 .add(bias)
                 .tanh()
             )
-            shift = conditioner.index_select(list(range(width)), axis=0)
+            axis = len(conditioner_shape) - 1
+            shift = conditioner.index_select(list(range(width)), axis=axis)
             log_scale = conditioner.index_select(
-                list(range(width, 2 * width)), axis=0
+                list(range(width, 2 * width)), axis=axis
             ).scalar_mul(scale_limit)
             return values.affine_coupling(
                 shift, log_scale, clean_mask, inverse=inverse

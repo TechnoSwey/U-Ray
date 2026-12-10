@@ -19,7 +19,16 @@ mixing = nn.tensor([
     [0.0, 0.0, 1.0, 0.0],
     [0.0, 0.0, 0.0, 1.0]
 ], true)
-parameters = [shift, log_scale, mixing]
+coupling_weights = nn.tensor([
+    [0.01, -0.01, 0.02, 0.01, -0.02, 0.01, 0.01, -0.01],
+    [-0.01, 0.02, 0.01, -0.02, 0.01, 0.02, -0.01, 0.01],
+    [0.02, 0.01, -0.01, 0.02, 0.01, -0.01, 0.02, 0.01],
+    [0.01, -0.02, 0.01, 0.01, -0.01, 0.02, 0.01, -0.02]
+], true)
+coupling_bias = nn.tensor(
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], true
+)
+parameters = [shift, log_scale, mixing, coupling_weights, coupling_bias]
 
 for epoch in range(20) {
     for sample_index in range(len(images)) {
@@ -29,10 +38,14 @@ for epoch in range(20) {
         normalized = nn.actnorm_forward(flat, shift, log_scale)
         spatial = nn.reshape(normalized[0], [1, 1, 4])
         mixed = nn.glow_mix(spatial, mixing)
-        latent = nn.reshape(mixed[0], [4])
+        coupled = nn.realnvp_coupling(
+            mixed[0], coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
+        )
+        latent = nn.reshape(coupled[0], [4])
         log_probability = nn.normal_log_prob(latent)
         log_probability = nn.add(log_probability, normalized[1])
         log_probability = nn.add(log_probability, mixed[1])
+        log_probability = nn.add(log_probability, coupled[1])
         loss = nn.multiply(log_probability, -1.0)
         nn.backward(loss)
         nn.sgd_update(parameters, 0.0005)
@@ -40,7 +53,10 @@ for epoch in range(20) {
 }
 
 base = [[[0.0, 0.0, 0.0, 0.0]]]
-unmixed = nn.glow_mix_inverse(base, mixing)
+uncoupled = nn.realnvp_coupling_inverse(
+    base, coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
+)
+unmixed = nn.glow_mix_inverse(uncoupled[0], mixing)
 decoded_flat = nn.actnorm_inverse(
     nn.reshape(unmixed[0], [4]), shift, log_scale
 )

@@ -42,7 +42,7 @@
 | [`maf_train.ur`](maf_train.ur) | Обучает autoregressive flow с causal mask и проверяет inverse sampling | `./uray examples/maf_train.ur` |
 | [`glow_mix_train.ur`](glow_mix_train.ur) | Обучает invertible Glow-style vector mixing по log-likelihood | `./uray examples/glow_mix_train.ur` |
 | [`actnorm_train.ur`](actnorm_train.ur) | Инициализирует и обучает ActNorm, затем декодирует base sample | `./uray examples/actnorm_train.ur` |
-| [`glow_spatial_train.ur`](glow_spatial_train.ur) | Обучает spatial squeeze + ActNorm + channel mixing pipeline | `./uray examples/glow_spatial_train.ur` |
+| [`glow_spatial_train.ur`](glow_spatial_train.ur) | Обучает squeeze + ActNorm + channel mixing + affine coupling | `./uray examples/glow_spatial_train.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |

@@ -180,7 +180,8 @@ Affine coupling для normalizing flows оставляет элементы с 
 для values, shift и log_scale. `normal_log_prob` вычисляет differentiable
 log-density стандартного Gaussian base. `flow_train.ur` обучает стек affine
 flows максимизацией log-likelihood и декодирует base sample.
-`realnvp_coupling` строит data-dependent conditioner
+`realnvp_coupling` принимает `[... ,D]` и строит на каждой позиции
+data-dependent conditioner
 `tanh(masked_values · W + b)`, разделяет его выход на shift/log-scale и
 обучается end-to-end; ограничение масштаба задаёт `scale_limit`.
 `realnvp_train.ur` обучает conditioned stack и выполняет inverse sampling.
@@ -196,10 +197,10 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
 `actnorm_train.ur` показывает likelihood training и inverse sampling.
-`glow_spatial_train.ur` соединяет squeeze, ActNorm, channel mixing и inverse
-для обучения на spatial samples. Полная Glow-архитектура с affine image
-coupling и multi-scale levels, spline flows и richer base distributions пока
-не реализована.
+`glow_spatial_train.ur` соединяет squeeze, ActNorm, channel mixing и
+RealNVP-style channel coupling с inverse для обучения на spatial samples.
+Полная Glow-архитектура с convolutional conditioner, multi-scale levels,
+spline flows и richer base distributions пока не реализована.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

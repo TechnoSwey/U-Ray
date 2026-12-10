@@ -1321,6 +1321,38 @@ class AutogradTests(unittest.TestCase):
         mixed.sum_all().add(logdet).backward()
         self.assertIsNotNone(matrix.grad)
 
+    def test_spatial_realnvp_conditioner_roundtrip_and_gradients(self):
+        values = GradTensor([[[0.2, 0.3, -0.4, 0.5]]], True)
+        weights = GradTensor([
+            [0.01, -0.02, 0.03, 0.01, 0.02, -0.01, 0.02, 0.01],
+            [-0.02, 0.01, 0.01, 0.02, -0.01, 0.03, 0.01, -0.02],
+            [0.03, 0.01, -0.01, 0.02, 0.01, 0.02, -0.02, 0.01],
+            [0.01, 0.02, 0.03, -0.02, 0.02, 0.01, 0.01, -0.01],
+        ], True)
+        bias = GradTensor([0.0] * 8, True)
+        forward, logdet = self.nn.members["realnvp_coupling"].fn([
+            values, weights, bias, [1, 1, 0, 0], 0.5,
+        ])
+        inverse, inverse_logdet = self.nn.members[
+            "realnvp_coupling_inverse"
+        ].fn([forward, weights, bias, [1, 1, 0, 0], 0.5])
+        self.assertEqual(inverse.shape(), values.shape())
+        for actual, expected in zip(
+            [item for row in inverse.data for site in row for item in site],
+            [item for row in values.data for site in row for item in site],
+        ):
+            self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(
+            logdet.item() + inverse_logdet.item(),
+            0.0,
+            places=12,
+        )
+        forward.sum_all().add(logdet).backward()
+        self.assertGreater(
+            sum(abs(value) for row in weights.grad for value in row),
+            0.0,
+        )
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

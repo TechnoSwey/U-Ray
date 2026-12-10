@@ -1771,14 +1771,31 @@ class GradTensor(Tensor):
     def affine_coupling(self, shift, log_scale, mask, inverse=False):
         shift = as_grad_tensor(shift)
         log_scale = as_grad_tensor(log_scale)
-        if self.shape() != shift.shape() or self.shape() != log_scale.shape():
-            raise RuntimeErrorUray("affine_coupling требует векторы одинаковой формы")
-        if len(self.shape()) != 1:
-            raise RuntimeErrorUray("affine_coupling пока принимает только [D]")
-        values_data = self.data
-        shift_data = shift.data
-        scale_data = log_scale.data
-        if not isinstance(mask, (list, tuple)) or len(mask) != len(values_data):
+        shape = self.shape()
+        if not shape or shape[-1] == 0:
+            raise RuntimeErrorUray("affine_coupling требует tensor [...,D]")
+        width = shape[-1]
+        shared_shift = shift.shape() == [width]
+        shared_scale = log_scale.shape() == [width]
+        if not shared_shift and shift.shape() != shape:
+            raise RuntimeErrorUray(
+                "affine_coupling shift должен иметь форму [D] или [...,D]"
+            )
+        if not shared_scale and log_scale.shape() != shape:
+            raise RuntimeErrorUray(
+                "affine_coupling log_scale должен иметь форму [D] или [...,D]"
+            )
+        values_data = _flatten(self.data)
+        shift_source = _flatten(shift.data)
+        scale_source = _flatten(log_scale.data)
+        row_count = len(values_data) // width
+        shift_data = (
+            shift_source * row_count if shared_shift else shift_source
+        )
+        scale_data = (
+            scale_source * row_count if shared_scale else scale_source
+        )
+        if not isinstance(mask, (list, tuple)) or len(mask) != width:
             raise RuntimeErrorUray("affine_coupling mask должен иметь форму [D]")
         clean_mask = []
         for bit in mask:
@@ -1790,10 +1807,9 @@ class GradTensor(Tensor):
                 raise RuntimeErrorUray("affine_coupling mask должен содержать 0/1")
         if 0 not in clean_mask or 1 not in clean_mask:
             raise RuntimeErrorUray("affine_coupling mask должен делить координаты")
-        if any(
-            not math.isfinite(value)
-            for value in values_data + shift_data + scale_data
-        ):
+        if any(not math.isfinite(value) for value in (
+            values_data + shift_data + scale_data
+        )):
             raise RuntimeErrorUray("affine_coupling получил не конечные значения")
         if any(abs(value) > 700.0 for value in scale_data):
             raise RuntimeErrorUray("affine_coupling |log_scale| больше 700")
@@ -1801,9 +1817,12 @@ class GradTensor(Tensor):
         scales = []
         determinant = 0.0
         for index, value in enumerate(values_data):
-            scale = math.exp(-scale_data[index] if inverse else scale_data[index])
+            feature = index % width
+            scale = math.exp(
+                -scale_data[index] if inverse else scale_data[index]
+            )
             scales.append(scale)
-            if clean_mask[index]:
+            if clean_mask[feature]:
                 transformed.append(value)
                 continue
             if inverse:
@@ -1817,39 +1836,74 @@ class GradTensor(Tensor):
             transformed.append(output)
 
         def output_backward(gradient):
-            input_gradient = []
-            shift_gradient = []
-            scale_gradient = []
-            for index, grad in enumerate(gradient):
-                if clean_mask[index]:
-                    input_gradient.append(grad)
-                    shift_gradient.append(0.0)
-                    scale_gradient.append(0.0)
+            gradient_flat = _flatten(gradient)
+            input_gradient = [0.0] * len(values_data)
+            shift_gradient_flat = [0.0] * len(values_data)
+            scale_gradient_flat = [0.0] * len(values_data)
+            for index, grad in enumerate(gradient_flat):
+                if clean_mask[index % width]:
+                    input_gradient[index] = grad
                 elif inverse:
-                    input_gradient.append(grad * scales[index])
-                    shift_gradient.append(-grad * scales[index])
-                    scale_gradient.append(-grad * transformed[index])
+                    input_gradient[index] = grad * scales[index]
+                    shift_gradient_flat[index] = -grad * scales[index]
+                    scale_gradient_flat[index] = -grad * transformed[index]
                 else:
-                    input_gradient.append(grad * scales[index])
-                    shift_gradient.append(grad)
-                    scale_gradient.append(
+                    input_gradient[index] = grad * scales[index]
+                    shift_gradient_flat[index] = grad
+                    scale_gradient_flat[index] = (
                         grad * values_data[index] * scales[index]
                     )
-            return input_gradient, shift_gradient, scale_gradient
+            if shared_shift:
+                shift_gradient = [0.0] * width
+                for row in range(row_count):
+                    for feature in range(width):
+                        shift_gradient[feature] += shift_gradient_flat[
+                            row * width + feature
+                        ]
+            else:
+                shift_gradient = _from_flat(shift_gradient_flat, shape)
+            if shared_scale:
+                scale_gradient = [0.0] * width
+                for row in range(row_count):
+                    for feature in range(width):
+                        scale_gradient[feature] += scale_gradient_flat[
+                            row * width + feature
+                        ]
+            else:
+                scale_gradient = _from_flat(scale_gradient_flat, shape)
+            return (
+                _from_flat(input_gradient, shape),
+                shift_gradient,
+                scale_gradient,
+            )
 
         def determinant_backward(gradient):
+            scale_gradient_flat = [
+                (0.0 if clean_mask[index % width] else
+                 (-gradient if inverse else gradient))
+                for index in range(len(values_data))
+            ]
+            if shared_scale:
+                scale_gradient = [0.0] * width
+                for row in range(row_count):
+                    for feature in range(width):
+                        scale_gradient[feature] += scale_gradient_flat[
+                            row * width + feature
+                        ]
+            else:
+                scale_gradient = _from_flat(scale_gradient_flat, shape)
             return (
-                [0.0] * len(values_data),
-                [0.0] * len(values_data),
-                [
-                    (0.0 if clean_mask[index] else
-                     (-gradient if inverse else gradient))
-                    for index in range(len(values_data))
-                ],
+                _from_flat([0.0] * len(values_data), shape),
+                [0.0] * width if shared_shift else _from_flat(
+                    [0.0] * len(values_data), shape
+                ),
+                scale_gradient,
             )
 
         output_tensor = self._result_owned(
-            transformed, (self, shift, log_scale), output_backward
+            _from_flat(transformed, shape),
+            (self, shift, log_scale),
+            output_backward,
         )
         determinant_tensor = self._result_owned(
             determinant, (self, shift, log_scale), determinant_backward
