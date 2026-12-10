@@ -912,6 +912,9 @@ Backward распределяет градиент по четырём сосе�
 градиентами для `mean` и `log_variance`. Эти кирпичики не означают, что U-Ray
 уже поставляет готовую каноническую VAE: encoder, decoder и reconstruction
 objective собираются из остальных дифференцируемых операций.
+Пример [`examples/vae_train.ur`](../examples/vae_train.ur) собирает и обучает
+маленький encoder–latent sampler–decoder вручную через встроенные
+`nn.forward_layers`, `nn.backward` и SGD, без NumPy/PyTorch.
 
 Этот сравнительный скрипт тоже использует NumPy только как контрольный backend.
 
