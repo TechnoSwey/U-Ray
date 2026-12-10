@@ -145,6 +145,7 @@ nn.memory_allocation(usage)
 nn.memory_write_weights(content_weights, allocation_weights, allocation_gate)
 nn.ssm_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
 nn.selective_ssm_scan(inputs, input_kernel, decay_kernel, output_kernel, initial_state=None)
+nn.ssm_linear_scan(inputs, input_kernel, transition, output_kernel, initial_state=None)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
@@ -245,6 +246,7 @@ write на компактной матрице слотов.
 используемых слотов и gated write-weight mixing.
 `ssm_scan.ur` обучает компактный state-space sequence model с BPTT.
 `selective_ssm.ur` обучает input-selective state-space sequence model.
+`ssm_linear_scan.ur` обучает SSM с полной transition matrix.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
@@ -266,6 +268,8 @@ outputs вместе с финальным состоянием; BPTT диффе
 оптимизированный parallel S4/Mamba kernel.
 `selective_ssm_scan` использует input-conditioned sigmoid gate для каждого
 state channel и также обучает recurrence через BPTT.
+`ssm_linear_scan` использует полную dense transition matrix вместо diagonal
+decay vector и сохраняет BPTT через все state-to-state связи.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

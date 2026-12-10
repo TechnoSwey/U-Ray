@@ -551,6 +551,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+ssm_linear_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/ssm_linear_scan.ur" 2>&1
+)"
+if [[ "$ssm_linear_output" == *"Linear SSM output shape: [4, 1]"* ]] && \
+    [[ "$ssm_linear_output" == *"Linear SSM transition shape: [2, 2]"* ]]; then
+    echo "PASS cli_ssm_linear_scan"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_ssm_linear_scan"
+    echo "$ssm_linear_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

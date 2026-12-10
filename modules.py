@@ -393,6 +393,29 @@ class ModuleRegistry:
                 initial_state,
             )
 
+        def ssm_linear_scan(args):
+            if len(args) not in (4, 5):
+                raise R(
+                    "nn.ssm_linear_scan ожидает inputs, input_kernel, "
+                    "transition, output_kernel, initial_state?"
+                )
+            inputs, input_kernel, transition, output_kernel = [
+                _grad_operand("ssm_linear_scan", value)
+                for value in args[:4]
+            ]
+            initial_state = (
+                _grad_operand("ssm_linear_scan", args[4])
+                if len(args) == 5
+                else None
+            )
+            return GradTensor.ssm_linear_scan(
+                inputs,
+                input_kernel,
+                transition,
+                output_kernel,
+                initial_state,
+            )
+
         def memory_usage_update(args):
             if len(args) not in (3, 4):
                 raise R(
@@ -8951,6 +8974,9 @@ class ModuleRegistry:
             "ssm_scan": Builtin("ssm_scan", ssm_scan),
             "selective_ssm_scan": Builtin(
                 "selective_ssm_scan", selective_ssm_scan
+            ),
+            "ssm_linear_scan": Builtin(
+                "ssm_linear_scan", ssm_linear_scan
             ),
             "memory_usage_update": Builtin(
                 "memory_usage_update", memory_usage_update

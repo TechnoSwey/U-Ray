@@ -100,8 +100,9 @@ Trace-based pair STDP with bounded weights is available through
 and broader STDP variants пока не реализованы.
 Diagonal state-space recurrence is available through `nn.ssm_scan` with
 differentiable BPTT across input, state-decay, projection and initial-state
-parameters. Input-selective diagonal gates are available through
-`nn.selective_ssm_scan`; parallel/associative scans and structured
+parameters. Dense state transitions are available through
+`nn.ssm_linear_scan`; input-selective diagonal gates are available through
+`nn.selective_ssm_scan`. Parallel/associative scans and structured
 long-sequence kernels remain open.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен

@@ -7294,6 +7294,197 @@ class GradTensor(Tensor):
             ),
         ]
 
+    @staticmethod
+    def ssm_linear_scan(
+        inputs, input_kernel, transition, output_kernel, initial_state=None
+    ):
+        inputs = as_grad_tensor(inputs)
+        input_kernel = as_grad_tensor(input_kernel)
+        transition = as_grad_tensor(transition)
+        output_kernel = as_grad_tensor(output_kernel)
+        inputs_shape = inputs.shape()
+        input_kernel_shape = input_kernel.shape()
+        transition_shape = transition.shape()
+        output_kernel_shape = output_kernel.shape()
+        if (
+            len(inputs_shape) != 2
+            or inputs_shape[0] <= 0
+            or inputs_shape[1] <= 0
+            or len(input_kernel_shape) != 2
+            or input_kernel_shape[0] != inputs_shape[1]
+            or input_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "ssm_linear_scan ожидает inputs [time,input] "
+                "и input_kernel [input,state]"
+            )
+        steps, input_size = inputs_shape
+        state_size = input_kernel_shape[1]
+        if (
+            transition_shape != [state_size, state_size]
+            or len(output_kernel_shape) != 2
+            or output_kernel_shape[0] != state_size
+            or output_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "ssm_linear_scan ожидает transition [state,state] "
+                "и output_kernel [state,output]"
+            )
+        output_size = output_kernel_shape[1]
+        if initial_state is None:
+            initial_state = as_grad_tensor([0.0] * state_size)
+        else:
+            initial_state = as_grad_tensor(initial_state)
+        if initial_state.shape() != [state_size]:
+            raise RuntimeErrorUray(
+                "ssm_linear_scan initial_state должен иметь форму [state]"
+            )
+        input_values = _flatten(inputs.data)
+        input_kernel_values = _flatten(input_kernel.data)
+        transition_values = _flatten(transition.data)
+        output_kernel_values = _flatten(output_kernel.data)
+        initial_values = _flatten(initial_state.data)
+        all_values = (
+            input_values
+            + input_kernel_values
+            + transition_values
+            + output_kernel_values
+            + initial_values
+        )
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray("ssm_linear_scan требует конечные значения")
+
+        previous_states = []
+        states = []
+        output_values = []
+        state = list(initial_values)
+        for step in range(steps):
+            input_offset = step * input_size
+            previous_states.append(list(state))
+            next_state = [
+                sum(
+                    transition_values[
+                        state_index * state_size + previous_index
+                    ]
+                    * state[previous_index]
+                    for previous_index in range(state_size)
+                )
+                + sum(
+                    input_values[input_offset + input_index]
+                    * input_kernel_values[
+                        input_index * state_size + state_index
+                    ]
+                    for input_index in range(input_size)
+                )
+                for state_index in range(state_size)
+            ]
+            states.append(next_state)
+            output_values.extend(
+                sum(
+                    next_state[state_index]
+                    * output_kernel_values[
+                        state_index * output_size + output_index
+                    ]
+                    for state_index in range(state_size)
+                )
+                for output_index in range(output_size)
+            )
+            state = next_state
+        final_state = list(state)
+        if any(
+            not math.isfinite(value)
+            for value in output_values + final_state
+        ):
+            raise RuntimeErrorUray("ssm_linear_scan output переполнен")
+
+        def backward(grad_output=None, grad_final=None):
+            grad_outputs = (
+                [0.0] * (steps * output_size)
+                if grad_output is None
+                else _flatten(grad_output)
+            )
+            grad_final_values = (
+                [0.0] * state_size
+                if grad_final is None
+                else _flatten(grad_final)
+            )
+            grad_inputs = [0.0] * len(input_values)
+            grad_input_kernel = [0.0] * len(input_kernel_values)
+            grad_transition = [0.0] * len(transition_values)
+            grad_output_kernel = [0.0] * len(output_kernel_values)
+            grad_state = list(grad_final_values)
+            for step in range(steps - 1, -1, -1):
+                input_offset = step * input_size
+                output_offset = step * output_size
+                current_state = states[step]
+                previous_state = previous_states[step]
+                grad_pre_state = list(grad_state)
+                for state_index in range(state_size):
+                    for output_index in range(output_size):
+                        grad = grad_outputs[output_offset + output_index]
+                        kernel_index = (
+                            state_index * output_size + output_index
+                        )
+                        grad_pre_state[state_index] += (
+                            grad
+                            * output_kernel_values[kernel_index]
+                        )
+                        grad_output_kernel[kernel_index] += (
+                            current_state[state_index] * grad
+                        )
+                next_grad_state = [0.0] * state_size
+                for state_index in range(state_size):
+                    grad = grad_pre_state[state_index]
+                    for previous_index in range(state_size):
+                        transition_index = (
+                            state_index * state_size + previous_index
+                        )
+                        grad_transition[transition_index] += (
+                            grad * previous_state[previous_index]
+                        )
+                        next_grad_state[previous_index] += (
+                            transition_values[transition_index] * grad
+                        )
+                    for input_index in range(input_size):
+                        input_index_flat = input_offset + input_index
+                        kernel_index = (
+                            input_index * state_size + state_index
+                        )
+                        grad_inputs[input_index_flat] += (
+                            grad * input_kernel_values[kernel_index]
+                        )
+                        grad_input_kernel[kernel_index] += (
+                            input_values[input_index_flat] * grad
+                        )
+                grad_state = next_grad_state
+            return (
+                _from_flat(grad_inputs, inputs_shape),
+                _from_flat(grad_input_kernel, input_kernel_shape),
+                _from_flat(grad_transition, transition_shape),
+                _from_flat(grad_output_kernel, output_kernel_shape),
+                _from_flat(grad_state, [state_size]),
+            )
+
+        parents = (
+            inputs,
+            input_kernel,
+            transition,
+            output_kernel,
+            initial_state,
+        )
+        return [
+            inputs._result_owned(
+                _from_flat(output_values, [steps, output_size]),
+                parents,
+                lambda gradient: backward(grad_output=gradient),
+            ),
+            inputs._result_owned(
+                _from_flat(final_state, [state_size]),
+                parents,
+                lambda gradient: backward(grad_final=gradient),
+            ),
+        ]
+
     def multihead_attention(
         self,
         weights,

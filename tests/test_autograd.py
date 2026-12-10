@@ -1772,6 +1772,30 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(output_kernel.grad[0][0], 0.875)
         self.assertAlmostEqual(initial_state.grad[0], 1.75)
 
+    def test_full_transition_ssm_scan_gradients(self):
+        inputs = GradTensor([[1.0]], True)
+        input_kernel = GradTensor([[1.0, 2.0]], True)
+        transition = GradTensor([[0.5, 0.1], [0.2, 0.4]], True)
+        output_kernel = GradTensor([[1.0], [2.0]], True)
+        initial_state = GradTensor([0.5, 1.0], True)
+        outputs = self.nn.members["ssm_linear_scan"].fn([
+            inputs,
+            input_kernel,
+            transition,
+            output_kernel,
+            initial_state,
+        ])
+        self.assertAlmostEqual(outputs[0].data[0][0], 6.35)
+        self.assertAlmostEqual(outputs[1].data[0], 1.35)
+        self.assertAlmostEqual(outputs[1].data[1], 2.5)
+        outputs[0].sum_all().add(outputs[1].sum_all()).backward()
+        self.assertAlmostEqual(inputs.grad[0][0], 8.0)
+        self.assertEqual(input_kernel.grad, [[2.0, 3.0]])
+        self.assertEqual(transition.grad, [[1.0, 2.0], [1.5, 3.0]])
+        self.assertEqual(output_kernel.grad, [[1.35], [2.5]])
+        self.assertAlmostEqual(initial_state.grad[0], 1.6)
+        self.assertAlmostEqual(initial_state.grad[1], 1.4)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
