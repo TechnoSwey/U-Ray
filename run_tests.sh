@@ -323,6 +323,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+art1_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/art1_cluster.ur" 2>&1
+)"
+if [[ "$art1_output" == *"ART1 category:"* ]] && \
+    [[ "$art1_output" == *"ART1 prototypes:"* ]]; then
+    echo "PASS cli_art1_cluster"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_art1_cluster"
+    echo "$art1_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

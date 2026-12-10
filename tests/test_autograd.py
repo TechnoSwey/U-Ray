@@ -1076,6 +1076,31 @@ class AutogradTests(unittest.TestCase):
                 [[1.0, 0.0]], [[1.0]], 0.0,
             ])
 
+    def test_art1_resonance_update_and_new_category(self):
+        result = self.nn.members["art1_step"].fn([
+            [1, 1, 0], [], 0.5,
+        ])
+        prototypes, category = result
+        self.assertEqual(category, 0)
+        self.assertEqual(prototypes, [[1, 1, 0]])
+
+        result = self.nn.members["art1_step"].fn([
+            [1, 0, 0], prototypes, 0.5,
+        ])
+        prototypes, category = result
+        self.assertEqual(category, 0)
+        self.assertEqual(prototypes, [[1, 0, 0]])
+
+        result = self.nn.members["art1_step"].fn([
+            [0, 1, 1], prototypes, 0.5,
+        ])
+        self.assertEqual(result[1], 1)
+        self.assertEqual(result[0], [[1, 0, 0], [0, 1, 1]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["art1_step"].fn([[0, 0], [], 0.5])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["art1_step"].fn([[1, 2], [], 0.5])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

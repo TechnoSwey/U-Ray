@@ -965,6 +965,74 @@ class ModuleRegistry:
                 raise R("nn.elm_solve: результат переполнен")
             return solution
 
+        def art1_step(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.art1_step ожидает sample, prototypes, vigilance "
+                    "и необязательный choice_bias"
+                )
+            sample = som_plain_data(args[0])
+            prototypes = som_plain_data(args[1])
+            vigilance = som_number(args[2], "nn.art1_step: vigilance")
+            choice_bias = (
+                som_number(args[3], "nn.art1_step: choice_bias")
+                if len(args) == 4 else 0.001
+            )
+            if not isinstance(sample, (list, tuple)) or not sample:
+                raise R("nn.art1_step: sample должен иметь форму [D]")
+            if not isinstance(prototypes, (list, tuple)):
+                raise R("nn.art1_step: prototypes должен иметь форму [K,D]")
+            if not 0.0 <= vigilance <= 1.0:
+                raise R("nn.art1_step: vigilance должен быть в [0, 1]")
+            if choice_bias <= 0.0:
+                raise R("nn.art1_step: choice_bias должен быть больше нуля")
+
+            def binary_pattern(values, name, dimensions=None):
+                if not isinstance(values, (list, tuple)) or not values:
+                    raise R(f"{name}: ожидается непустой бинарный вектор")
+                if dimensions is not None and len(values) != dimensions:
+                    raise R(f"{name}: размерность не совпадает с sample")
+                pattern = []
+                for value in values:
+                    if isinstance(value, bool):
+                        pattern.append(1 if value else 0)
+                    elif isinstance(value, (int, float)) and value in (0, 1):
+                        pattern.append(int(value))
+                    else:
+                        raise R(f"{name}: значения должны быть только 0 или 1")
+                return pattern
+
+            clean_sample = binary_pattern(sample, "nn.art1_step: sample")
+            if sum(clean_sample) == 0:
+                raise R("nn.art1_step: sample должен содержать хотя бы одну единицу")
+            clean_prototypes = [
+                binary_pattern(
+                    prototype, "nn.art1_step: prototype", len(clean_sample)
+                )
+                for prototype in prototypes
+            ]
+            ranked = []
+            for index, prototype in enumerate(clean_prototypes):
+                overlap = sum(
+                    sample_bit & prototype_bit
+                    for sample_bit, prototype_bit in zip(clean_sample, prototype)
+                )
+                choice = overlap / (choice_bias + sum(prototype))
+                ranked.append((choice, index, overlap))
+            ranked.sort(key=lambda item: (-item[0], item[1]))
+            for _, index, overlap in ranked:
+                match = overlap / sum(clean_sample)
+                if match >= vigilance:
+                    updated = [prototype[:] for prototype in clean_prototypes]
+                    updated[index] = [
+                        sample_bit & prototype_bit
+                        for sample_bit, prototype_bit in zip(
+                            clean_sample, updated[index]
+                        )
+                    ]
+                    return [updated, index]
+            return [clean_prototypes + [clean_sample], len(clean_prototypes)]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7818,6 +7886,7 @@ class ModuleRegistry:
             "gng_insert": Builtin("gng_insert", gng_insert),
             "elm_features": Builtin("elm_features", elm_features),
             "elm_solve": Builtin("elm_solve", elm_solve),
+            "art1_step": Builtin("art1_step", art1_step),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices

@@ -116,6 +116,7 @@ nn.gng_step(nodes, edges, errors, sample, winner_rate, neighbor_rate, max_edge_a
 nn.gng_insert(nodes, edges, errors, alpha)
 nn.elm_features(inputs, hidden_weights, hidden_biases)
 nn.elm_solve(features, targets, ridge)
+nn.art1_step(sample, prototypes, vigilance, choice_bias=0.001)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -141,6 +142,12 @@ ridge-регрессией из `features [N,H]` и `targets [N,O]`. Это clos
 обучение без backpropagation; положительный `ridge` стабилизирует решение.
 Текущая реализация строит primal normal equations, поэтому для очень широкого
 hidden layer лучше уменьшать `H` или использовать minibatch/dual solver.
+
+ART1 принимает бинарный вектор и текущие category prototypes, выбирает
+категорию по choice function, проверяет vigilance и сужает совпавший prototype
+побитовым AND. Если резонанс не достигнут, добавляет новую категорию.
+`art1_step` возвращает `[prototypes, category_index]`; это online clustering
+для бинарных входов.
 
 nn.bce(yhat, y)
 
