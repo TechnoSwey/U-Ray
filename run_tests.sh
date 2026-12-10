@@ -259,6 +259,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+rbf_xor_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/rbf_xor.ur" \
+        --backend=native 2>&1
+)"
+if [[ "$rbf_xor_output" == *"RBF XOR accuracy: 1.0"* ]]; then
+    echo "PASS cli_rbf_xor"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_rbf_xor"
+    echo "$rbf_xor_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

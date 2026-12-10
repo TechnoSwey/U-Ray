@@ -29,6 +29,7 @@
 | [`diffusion_forward.ur`](diffusion_forward.ur) | DDPM forward noising и один differentiable reverse step | `./uray examples/diffusion_forward.ur` |
 | [`diffusion_train.ur`](diffusion_train.ur) | Обучает epsilon-предиктор и запускает tiny DDPM sampler без ML-зависимостей | `./uray examples/diffusion_train.ur --backend=native` |
 | [`rbf_features.ur`](rbf_features.ur) | Дифференцируемые Gaussian RBF-признаки и градиенты центров | `./uray examples/rbf_features.ur --backend=native` |
+| [`rbf_xor.ur`](rbf_xor.ur) | Обучает целиком RBF-сеть на XOR без сторонних ML-библиотек | `./uray examples/rbf_xor.ur --backend=native` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
 | [`residual_regularization.ur`](residual_regularization.ur) | Обучает классификатор с BatchNorm, Dropout и residual-ветвью | `./uray examples/residual_regularization.ur` |
 | [`transformer_sequence.ur`](transformer_sequence.ur) | Обучает последовательностную модель с Transformer-блоком и causal attention | `./uray examples/transformer_sequence.ur` |
