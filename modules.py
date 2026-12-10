@@ -12,7 +12,7 @@ from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
 from data_loader import DataLoader, TransformedView
 from tensor import NativeTensorBuffer, Tensor, get_numpy, get_native
-from autograd import GradTensor, as_grad_tensor
+from autograd import GradTensor, as_grad_tensor, _matrix_inverse_logdet
 from mnist import MNISTView, load_mnist_directory
 from datasets import download_mnist_directory, load_csv_dataset
 
@@ -1399,6 +1399,38 @@ class ModuleRegistry:
                 decoded.append(decoded_value)
                 inverse_logdet -= log_scale
             return [decoded, inverse_logdet]
+
+        def glow_mix(args):
+            if len(args) != 2:
+                raise R("nn.glow_mix ожидает values и invertible_matrix")
+            values = _grad_operand("glow_mix", args[0])
+            matrix = _grad_operand("glow_mix", args[1])
+            try:
+                return values.glow_mix(matrix)
+            except R as error:
+                raise R(f"nn.glow_mix: {error}")
+
+        def glow_mix_inverse(args):
+            if len(args) != 2:
+                raise R("nn.glow_mix_inverse ожидает values и invertible_matrix")
+            values = _grad_operand("glow_mix_inverse", args[0])
+            matrix = _grad_operand("glow_mix_inverse", args[1])
+            if len(values.shape()) != 1:
+                raise R("nn.glow_mix_inverse: values должен иметь форму [D]")
+            width = values.shape()[0]
+            if matrix.shape() != [width, width]:
+                raise R("nn.glow_mix_inverse: matrix должен иметь форму [D,D]")
+            try:
+                inverse, log_abs_det = _matrix_inverse_logdet(matrix.data)
+            except R as error:
+                raise R(f"nn.glow_mix_inverse: {error}")
+            source = values.data
+            restored = [
+                sum(source[row] * inverse[row][column]
+                    for row in range(width))
+                for column in range(width)
+            ]
+            return [restored, -log_abs_det]
 
         def rbm_cd1_meanfield(args):
             if len(args) != 5:
@@ -8566,6 +8598,10 @@ class ModuleRegistry:
             ),
             "maf_forward": Builtin("maf_forward", maf_forward),
             "maf_inverse": Builtin("maf_inverse", maf_inverse),
+            "glow_mix": Builtin("glow_mix", glow_mix),
+            "glow_mix_inverse": Builtin(
+                "glow_mix_inverse", glow_mix_inverse
+            ),
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),

@@ -398,6 +398,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+glow_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/glow_mix_train.ur" 2>&1
+)"
+if [[ "$glow_train_output" == *"Glow generated sample shape:"* ]]; then
+    echo "PASS cli_glow_mix_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_glow_mix_train"
+    echo "$glow_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

@@ -127,6 +127,8 @@ nn.realnvp_coupling(values, conditioner_weights, conditioner_bias, mask, scale_l
 nn.realnvp_coupling_inverse(values, conditioner_weights, conditioner_bias, mask, scale_limit=1.0)
 nn.maf_forward(values, conditioner_weights, conditioner_bias, scale_limit=1.0)
 nn.maf_inverse(values, conditioner_weights, conditioner_bias, scale_limit=1.0)
+nn.glow_mix(values, invertible_matrix)
+nn.glow_mix_inverse(values, invertible_matrix)
 nn.rbm_cd(visible, weights, visible_bias, hidden_bias, learning_rate, gibbs_steps, seed)
 nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
@@ -180,8 +182,12 @@ flows максимизацией log-likelihood и декодирует base sam
 `maf_forward` использует causal triangular mask внутри conditioner; forward
 сохраняет autograd-граф, а `maf_inverse` последовательно декодирует latent
 вектор для sampling (inverse сейчас inference-only). `maf_train.ur` обучает
-MAF по Gaussian log-likelihood. Glow, spline flows и richer base distributions
-пока не реализованы.
+MAF по Gaussian log-likelihood. `glow_mix` добавляет vector-level invertible
+linear mixing, вычисляет log-absolute-determinant без внешней библиотеки и
+поддерживает autograd в forward; inverse предназначен для sampling.
+`glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
+Полная spatial Glow-архитектура (ActNorm, image coupling и multi-scale levels),
+spline flows и richer base distributions пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

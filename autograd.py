@@ -17,6 +17,55 @@ def _shape(value):
     return Tensor._shape_list(value)
 
 
+def _matrix_inverse_logdet(matrix):
+    if not isinstance(matrix, (list, tuple)) or not matrix:
+        raise RuntimeErrorUray("Glow matrix должна быть непустой квадратной")
+    size = len(matrix)
+    if any(not isinstance(row, (list, tuple)) or len(row) != size for row in matrix):
+        raise RuntimeErrorUray("Glow matrix должна быть квадратной")
+    values = [[float(value) for value in row] for row in matrix]
+    if any(not math.isfinite(value) for row in values for value in row):
+        raise RuntimeErrorUray("Glow matrix содержит не конечные значения")
+    scale = max(abs(value) for row in values for value in row)
+    threshold = 1e-14 * scale
+    augmented = [
+        values[row][:] + [
+            1.0 if row == column else 0.0 for column in range(size)
+        ]
+        for row in range(size)
+    ]
+    log_abs_det = 0.0
+    for column in range(size):
+        pivot_row = max(
+            range(column, size),
+            key=lambda row: abs(augmented[row][column]),
+        )
+        pivot = augmented[pivot_row][column]
+        if abs(pivot) <= threshold:
+            raise RuntimeErrorUray("Glow matrix вырождена или почти вырождена")
+        if pivot_row != column:
+            augmented[column], augmented[pivot_row] = (
+                augmented[pivot_row], augmented[column]
+            )
+        pivot = augmented[column][column]
+        log_abs_det += math.log(abs(pivot))
+        augmented[column] = [value / pivot for value in augmented[column]]
+        for row in range(size):
+            if row == column:
+                continue
+            factor = augmented[row][column]
+            if factor:
+                augmented[row] = [
+                    augmented[row][index]
+                    - factor * augmented[column][index]
+                    for index in range(2 * size)
+                ]
+    inverse = [row[size:] for row in augmented]
+    if any(not math.isfinite(value) for row in inverse for value in row):
+        raise RuntimeErrorUray("Glow inverse переполнен")
+    return inverse, log_abs_det
+
+
 def _map(value, fn):
     if isinstance(value, NativeTensorBuffer):
         value = value.to_nested()
@@ -1865,6 +1914,55 @@ class GradTensor(Tensor):
             self._result_owned(
                 determinant, (self, shift, log_scale), determinant_backward
             ),
+        ]
+
+    def glow_mix(self, matrix):
+        matrix = as_grad_tensor(matrix)
+        shape = self.shape()
+        if len(shape) != 1 or matrix.shape() != [shape[0], shape[0]]:
+            raise RuntimeErrorUray(
+                "glow_mix ожидает vector [D] и матрицу [D,D]"
+            )
+        values_data = self.data
+        matrix_data = matrix.data
+        inverse, log_abs_det = _matrix_inverse_logdet(matrix_data)
+        width = shape[0]
+        output = [
+            sum(values_data[row] * matrix_data[row][column]
+                for row in range(width))
+            for column in range(width)
+        ]
+
+        def output_backward(gradient):
+            input_gradient = [
+                sum(gradient[column] * matrix_data[row][column]
+                    for column in range(width))
+                for row in range(width)
+            ]
+            matrix_gradient = [
+                [
+                    values_data[row] * gradient[column]
+                    for column in range(width)
+                ]
+                for row in range(width)
+            ]
+            return input_gradient, matrix_gradient
+
+        def determinant_backward(gradient):
+            return (
+                [0.0] * width,
+                [
+                    [
+                        gradient * inverse[column][row]
+                        for column in range(width)
+                    ]
+                    for row in range(width)
+                ],
+            )
+
+        return [
+            self._result_owned(output, (self, matrix), output_backward),
+            self._result_owned(log_abs_det, (self, matrix), determinant_backward),
         ]
 
     def scalar_mul(self, scalar):

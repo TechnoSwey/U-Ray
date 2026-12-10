@@ -1232,6 +1232,32 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(conditioner_weights.grad[1][1], 0.0)
         self.assertEqual(conditioner_weights.grad[1][3], 0.0)
 
+    def test_glow_invertible_mix_logdet_and_gradients(self):
+        values = GradTensor([0.4, -0.3], True)
+        matrix = GradTensor([[1.2, 0.2], [-0.1, 0.8]], True)
+        transformed, logdet = self.nn.members["glow_mix"].fn([
+            values, matrix,
+        ])
+        restored, inverse_logdet = self.nn.members["glow_mix_inverse"].fn([
+            transformed, matrix,
+        ])
+        for actual, expected in zip(restored, values.data):
+            self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(logdet.item(), math.log(0.98), places=12)
+        self.assertAlmostEqual(logdet.item() + inverse_logdet, 0.0, places=12)
+        transformed.sum_all().add(logdet).backward()
+        self.assertAlmostEqual(values.grad[0], 1.4)
+        self.assertAlmostEqual(values.grad[1], 0.7)
+        self.assertIsNotNone(matrix.grad)
+        self.assertGreater(
+            sum(abs(value) for row in matrix.grad for value in row),
+            0.0,
+        )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["glow_mix"].fn([
+                values, [[1.0, 2.0], [2.0, 4.0]],
+            ])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
