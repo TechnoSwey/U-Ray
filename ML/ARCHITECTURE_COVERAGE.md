@@ -22,7 +22,7 @@
 
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
-| 1 | Классические сети | Основа есть | GNG/ART, PNN/ELM и прочие специализированные семейства |
+| 1 | Классические сети | Основа есть | ELM/GNG/ART и прочие специализированные семейства |
 | 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
@@ -75,7 +75,7 @@ linear и cosine noise schedules, дифференцируемые forward `q_sa
 reverse `p_sample`, плюс учебный epsilon-predictor на синтетических данных.
 RBF-сети получили дифференцируемое Gaussian basis mapping `nn.rbf_features`
 с градиентами к входам и центрам; SOM — `nn.som_bmu` и Gaussian-neighborhood
-`nn.som_update`.
+`nn.som_update`; PNN — Gaussian-kernel inference через `nn.pnn_predict`.
 
 ## Очерёдность расширения
 

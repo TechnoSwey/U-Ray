@@ -285,6 +285,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+pnn_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/pnn_classify.ur" 2>&1
+)"
+if [[ "$pnn_output" == *"PNN predicted class: 0"* ]]; then
+    echo "PASS cli_pnn_classify"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_pnn_classify"
+    echo "$pnn_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

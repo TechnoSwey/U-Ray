@@ -974,6 +974,36 @@ class AutogradTests(unittest.TestCase):
                 codebook, sample, 0.5, 0.0,
             ])
 
+    def test_pnn_predict_normalizes_kernel_probabilities(self):
+        prototypes = [
+            [0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0],
+        ]
+        labels = [0, 1, 0, 1]
+        probabilities = self.nn.members["pnn_predict"].fn([
+            [0.05, 0.05], prototypes, labels, 0.3, 2,
+        ])
+        self.assertEqual(len(probabilities), 2)
+        self.assertAlmostEqual(sum(probabilities), 1.0, places=12)
+        self.assertGreater(probabilities[0], 0.99)
+        self.assertGreater(
+            self.nn.members["pnn_predict"].fn([
+                [0.95, 0.95], prototypes, labels, 0.3, 2,
+            ])[1],
+            0.99,
+        )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["pnn_predict"].fn([
+                [0.0], prototypes, labels, 0.3, 2,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["pnn_predict"].fn([
+                [0.0, 0.0], prototypes, labels, 0.0, 2,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["pnn_predict"].fn([
+                [0.0, 0.0], prototypes, [0, 2, 0, 1], 0.3, 2,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

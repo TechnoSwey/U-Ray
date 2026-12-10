@@ -117,6 +117,12 @@ nn.som_update(codebook, sample, learning_rate, radius)
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
 Gaussian neighborhood update. Это конкурентное обучение, не autograd-операция.
 
+nn.pnn_predict(sample, prototypes, labels, sigma, num_classes)
+
+Probabilistic Neural Network inference: суммирует Gaussian Parzen kernels по
+классам и возвращает нормированные вероятности. Это непараметрический
+классификатор с сохранёнными prototypes, не обучаемый градиентным спуском.
+
 nn.bce(yhat, y)
 
 Бинарная кросс-энтропия (для вероятностей после сигмоиды). Клиппинг eps = 1e-12.

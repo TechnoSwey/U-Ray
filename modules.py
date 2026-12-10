@@ -592,6 +592,78 @@ class ModuleRegistry:
                 updated.append(updated_row)
             return updated
 
+        def pnn_predict(args):
+            if len(args) != 5:
+                raise R(
+                    "nn.pnn_predict ожидает sample, prototypes, labels, sigma "
+                    "и num_classes"
+                )
+            sample = som_plain_data(args[0])
+            prototypes = som_plain_data(args[1])
+            labels = som_plain_data(args[2])
+            sigma = som_number(args[3], "nn.pnn_predict: sigma")
+            num_classes = args[4]
+            if sigma <= 0.0:
+                raise R("nn.pnn_predict: sigma должен быть больше нуля")
+            _positive_int("pnn_predict num_classes", num_classes)
+            denominator = 2.0 * sigma * sigma
+            if not _pymath.isfinite(denominator) or denominator <= 0.0:
+                raise R("nn.pnn_predict: sigma должен давать конечную дисперсию")
+            if (
+                not isinstance(sample, (list, tuple))
+                or not sample
+                or not isinstance(prototypes, (list, tuple))
+                or not prototypes
+                or not isinstance(labels, (list, tuple))
+                or len(labels) != len(prototypes)
+            ):
+                raise R(
+                    "nn.pnn_predict: ожидаются sample [D], prototypes [N,D] "
+                    "и labels [N]"
+                )
+            sample = [
+                som_number(value, "nn.pnn_predict: sample")
+                for value in sample
+            ]
+            clean_labels = []
+            log_kernels = []
+            for prototype_index, (prototype, label) in enumerate(
+                zip(prototypes, labels)
+            ):
+                if not isinstance(prototype, (list, tuple)) or len(prototype) != len(sample):
+                    raise R("nn.pnn_predict: размер prototype не совпадает с sample")
+                if (
+                    not isinstance(label, int)
+                    or isinstance(label, bool)
+                    or label < 0
+                    or label >= num_classes
+                ):
+                    raise R(
+                        f"nn.pnn_predict: label[{prototype_index}] вне диапазона классов"
+                    )
+                prototype = [
+                    som_number(value, "nn.pnn_predict: prototype")
+                    for value in prototype
+                ]
+                distance = sum(
+                    (sample[dimension] - prototype[dimension]) ** 2
+                    for dimension in range(len(sample))
+                )
+                if not _pymath.isfinite(distance):
+                    raise R("nn.pnn_predict: squared distance переполнена")
+                clean_labels.append(label)
+                log_kernel = -distance / denominator
+                if not _pymath.isfinite(log_kernel):
+                    raise R("nn.pnn_predict: kernel log-value переполнено")
+                log_kernels.append(log_kernel)
+
+            maximum = max(log_kernels)
+            class_scores = [0.0] * num_classes
+            for label, log_kernel in zip(clean_labels, log_kernels):
+                class_scores[label] += _pymath.exp(log_kernel - maximum)
+            score_sum = sum(class_scores)
+            return [score / score_sum for score in class_scores]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -7440,6 +7512,7 @@ class ModuleRegistry:
             "rbf_features": Builtin("rbf_features", rbf_features),
             "som_bmu": Builtin("som_bmu", som_bmu),
             "som_update": Builtin("som_update", som_update),
+            "pnn_predict": Builtin("pnn_predict", pnn_predict),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(
                 "cross_entropy_indices", grad_cross_entropy_indices
