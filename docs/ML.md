@@ -131,6 +131,8 @@ nn.glow_mix(values, invertible_matrix)
 nn.glow_mix_inverse(values, invertible_matrix)
 nn.glow_squeeze(image)
 nn.glow_unsqueeze(values)
+nn.glow_split(values, split_index)
+nn.glow_merge(retained, factored)
 nn.actnorm_init(batch, epsilon=1e-6)
 nn.actnorm_forward(values, shift, log_scale)
 nn.actnorm_inverse(values, shift, log_scale)
@@ -193,14 +195,17 @@ MAF по Gaussian log-likelihood. `glow_mix` выполняет invertible linea
 тензоры `[...,D]` и применяет матрицу по последней оси.
 `glow_squeeze`/`glow_unsqueeze` выполняют reversible rearrangement
 `[H,W,C] ↔ [H/2,W/2,4C]` с autograd.
+`glow_split`/`glow_merge` factor-out и восстанавливают часть последних channels
+с сохранением autograd; это позволяет моделировать Gaussian prior отдельно
+для retained и factored latent частей.
 `glow_mix_train.ur` показывает maximum-likelihood обучение matrix-параметров.
 `actnorm_init` оценивает mean/std по batch и возвращает начальные shift и
 log-scale; параметры обучаются через differentiable `actnorm_forward`.
 `actnorm_train.ur` показывает likelihood training и inverse sampling.
-`glow_spatial_train.ur` соединяет squeeze, ActNorm, channel mixing и
-RealNVP-style channel coupling с inverse для обучения на spatial samples.
-Полная Glow-архитектура с convolutional conditioner, multi-scale levels,
-spline flows и richer base distributions пока не реализована.
+`glow_spatial_train.ur` соединяет squeeze, ActNorm, channel mixing,
+RealNVP-style channel coupling и single-level factor-out split с inverse.
+Полная Glow-архитектура с convolutional conditioner и несколькими multi-scale
+levels, spline flows и richer base distributions пока не реализована.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

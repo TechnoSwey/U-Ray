@@ -1481,6 +1481,31 @@ class ModuleRegistry:
             except R as error:
                 raise R(f"nn.glow_unsqueeze: {error}")
 
+        def glow_split(args):
+            if len(args) not in (1, 2):
+                raise R("nn.glow_split ожидает values и необязательный split_index")
+            values = _grad_operand("glow_split", args[0])
+            if not values.shape() or values.shape()[-1] < 2:
+                raise R("nn.glow_split: последний dimension должен быть >= 2")
+            split_index = (
+                args[1]
+                if len(args) == 2 else values.shape()[-1] // 2
+            )
+            try:
+                return values.glow_split(split_index)
+            except R as error:
+                raise R(f"nn.glow_split: {error}")
+
+        def glow_merge(args):
+            if len(args) != 2:
+                raise R("nn.glow_merge ожидает retained и factored tensors")
+            left = _grad_operand("glow_merge", args[0])
+            right = _grad_operand("glow_merge", args[1])
+            try:
+                return GradTensor.glow_merge(left, right)
+            except R as error:
+                raise R(f"nn.glow_merge: {error}")
+
         def actnorm_init(args):
             if len(args) not in (1, 2):
                 raise R("nn.actnorm_init ожидает batch и необязательный epsilon")
@@ -8723,6 +8748,8 @@ class ModuleRegistry:
             ),
             "glow_squeeze": Builtin("glow_squeeze", glow_squeeze),
             "glow_unsqueeze": Builtin("glow_unsqueeze", glow_unsqueeze),
+            "glow_split": Builtin("glow_split", glow_split),
+            "glow_merge": Builtin("glow_merge", glow_merge),
             "actnorm_init": Builtin("actnorm_init", actnorm_init),
             "actnorm_forward": Builtin("actnorm_forward", actnorm_forward),
             "actnorm_inverse": Builtin("actnorm_inverse", actnorm_inverse),

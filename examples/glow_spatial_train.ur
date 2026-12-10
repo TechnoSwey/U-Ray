@@ -41,8 +41,13 @@ for epoch in range(20) {
         coupled = nn.realnvp_coupling(
             mixed[0], coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
         )
-        latent = nn.reshape(coupled[0], [4])
-        log_probability = nn.normal_log_prob(latent)
+        factorized = nn.glow_split(coupled[0], 2)
+        retained_latent = nn.reshape(factorized[0], [2])
+        factored_latent = nn.reshape(factorized[1], [2])
+        log_probability = nn.normal_log_prob(retained_latent)
+        log_probability = nn.add(
+            log_probability, nn.normal_log_prob(factored_latent)
+        )
         log_probability = nn.add(log_probability, normalized[1])
         log_probability = nn.add(log_probability, mixed[1])
         log_probability = nn.add(log_probability, coupled[1])
@@ -52,7 +57,9 @@ for epoch in range(20) {
     }
 }
 
-base = [[[0.0, 0.0, 0.0, 0.0]]]
+base_retained = [[[0.0, 0.0]]]
+base_factored = [[[0.0, 0.0]]]
+base = nn.glow_merge(base_retained, base_factored)
 uncoupled = nn.realnvp_coupling_inverse(
     base, coupling_weights, coupling_bias, [1, 1, 0, 0], 0.5
 )

@@ -1353,6 +1353,20 @@ class AutogradTests(unittest.TestCase):
             0.0,
         )
 
+    def test_glow_multiscale_split_merge_and_gradients(self):
+        values = GradTensor([[[1.0, 2.0, 3.0, 4.0]]], True)
+        retained, factored = self.nn.members["glow_split"].fn([
+            values, 2,
+        ])
+        self.assertEqual(retained.shape(), [1, 1, 2])
+        self.assertEqual(factored.shape(), [1, 1, 2])
+        self.assertEqual(retained.data, [[[1.0, 2.0]]])
+        self.assertEqual(factored.data, [[[3.0, 4.0]]])
+        merged = self.nn.members["glow_merge"].fn([retained, factored])
+        self.assertEqual(merged.data, values.data)
+        merged.sum_all().backward()
+        self.assertEqual(values.grad, [[[1.0, 1.0, 1.0, 1.0]]])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

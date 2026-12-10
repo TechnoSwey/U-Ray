@@ -2133,6 +2133,113 @@ class GradTensor(Tensor):
 
         return self._result_owned(output, (self,), backward)
 
+    def glow_split(self, split_index):
+        shape = self.shape()
+        if not shape or shape[-1] < 2:
+            raise RuntimeErrorUray("glow_split ожидает tensor [...,D], D >= 2")
+        if (
+            not isinstance(split_index, int)
+            or isinstance(split_index, bool)
+            or not 0 < split_index < shape[-1]
+        ):
+            raise RuntimeErrorUray("glow_split split_index должен быть внутри [1,D-1]")
+        width = shape[-1]
+        right_width = width - split_index
+        row_count = math.prod(shape[:-1]) if len(shape) > 1 else 1
+        values = _flatten(self.data)
+        left_values = []
+        right_values = []
+        for row in range(row_count):
+            offset = row * width
+            left_values.extend(values[offset:offset + split_index])
+            right_values.extend(values[offset + split_index:offset + width])
+        left_shape = list(shape[:-1]) + [split_index]
+        right_shape = list(shape[:-1]) + [right_width]
+
+        def left_backward(gradient):
+            gradient_flat = _flatten(gradient)
+            restored = [0.0] * len(values)
+            for row in range(row_count):
+                source_offset = row * split_index
+                target_offset = row * width
+                restored[target_offset:target_offset + split_index] = (
+                    gradient_flat[source_offset:source_offset + split_index]
+                )
+            return (_from_flat(restored, shape),)
+
+        def right_backward(gradient):
+            gradient_flat = _flatten(gradient)
+            restored = [0.0] * len(values)
+            for row in range(row_count):
+                source_offset = row * right_width
+                target_offset = row * width + split_index
+                restored[target_offset:target_offset + right_width] = (
+                    gradient_flat[source_offset:source_offset + right_width]
+                )
+            return (_from_flat(restored, shape),)
+
+        return [
+            self._result_owned(
+                _from_flat(left_values, left_shape), (self,), left_backward
+            ),
+            self._result_owned(
+                _from_flat(right_values, right_shape), (self,), right_backward
+            ),
+        ]
+
+    @staticmethod
+    def glow_merge(left, right):
+        left = as_grad_tensor(left)
+        right = as_grad_tensor(right)
+        left_shape = left.shape()
+        right_shape = right.shape()
+        if (
+            not left_shape
+            or not right_shape
+            or left_shape[:-1] != right_shape[:-1]
+            or left_shape[-1] == 0
+            or right_shape[-1] == 0
+        ):
+            raise RuntimeErrorUray(
+                "glow_merge ожидает [...,A] и [...,B] с одинаковыми leading dims"
+            )
+        width_left = left_shape[-1]
+        width_right = right_shape[-1]
+        width = width_left + width_right
+        output_shape = list(left_shape[:-1]) + [width]
+        row_count = math.prod(left_shape[:-1]) if len(left_shape) > 1 else 1
+        left_values = _flatten(left.data)
+        right_values = _flatten(right.data)
+        output = []
+        for row in range(row_count):
+            output.extend(
+                left_values[row * width_left:(row + 1) * width_left]
+            )
+            output.extend(
+                right_values[row * width_right:(row + 1) * width_right]
+            )
+
+        def backward(gradient):
+            gradient_flat = _flatten(gradient)
+            left_gradient = []
+            right_gradient = []
+            for row in range(row_count):
+                offset = row * width
+                left_gradient.extend(
+                    gradient_flat[offset:offset + width_left]
+                )
+                right_gradient.extend(
+                    gradient_flat[offset + width_left:offset + width]
+                )
+            return (
+                _from_flat(left_gradient, left_shape),
+                _from_flat(right_gradient, right_shape),
+            )
+
+        return left._result_owned(
+            _from_flat(output, output_shape), (left, right), backward
+        )
+
     def scalar_mul(self, scalar):
         if not isinstance(scalar, (int, float)) or isinstance(scalar, bool):
             raise RuntimeErrorUray("Умножение требует число")
