@@ -1216,6 +1216,136 @@ class ModuleRegistry:
         def affine_coupling_backward(args):
             return affine_coupling(args, inverse=True)
 
+        def rbm_cd1_meanfield(args):
+            if len(args) != 5:
+                raise R(
+                    "nn.rbm_cd1_meanfield ожидает visible, weights, "
+                    "visible_bias, hidden_bias и learning_rate"
+                )
+            visible = som_plain_data(args[0])
+            weights = som_plain_data(args[1])
+            visible_bias = som_plain_data(args[2])
+            hidden_bias = som_plain_data(args[3])
+            learning_rate = som_number(args[4], "nn.rbm_cd1_meanfield: learning_rate")
+            if learning_rate <= 0.0:
+                raise R("nn.rbm_cd1_meanfield: learning_rate должен быть > 0")
+            if (
+                not isinstance(visible, (list, tuple)) or not visible
+                or not isinstance(weights, (list, tuple)) or not weights
+                or not isinstance(visible_bias, (list, tuple))
+                or not isinstance(hidden_bias, (list, tuple))
+            ):
+                raise R("nn.rbm_cd1_meanfield: неверная форма входных данных")
+            visible_units = len(visible)
+            hidden_units = len(hidden_bias)
+            if (
+                len(weights) != visible_units
+                or len(visible_bias) != visible_units
+                or hidden_units == 0
+            ):
+                raise R("nn.rbm_cd1_meanfield: размеры RBM не совпадают")
+            clean_visible = []
+            for value in visible:
+                number = som_number(value, "nn.rbm_cd1_meanfield: visible")
+                if not 0.0 <= number <= 1.0:
+                    raise R("nn.rbm_cd1_meanfield: visible должен быть в [0, 1]")
+                clean_visible.append(number)
+            clean_weights = []
+            for row in weights:
+                if not isinstance(row, (list, tuple)) or len(row) != hidden_units:
+                    raise R("nn.rbm_cd1_meanfield: weights должен иметь форму [V,H]")
+                clean_weights.append([
+                    som_number(value, "nn.rbm_cd1_meanfield: weight")
+                    for value in row
+                ])
+            clean_visible_bias = [
+                som_number(value, "nn.rbm_cd1_meanfield: visible_bias")
+                for value in visible_bias
+            ]
+            clean_hidden_bias = [
+                som_number(value, "nn.rbm_cd1_meanfield: hidden_bias")
+                for value in hidden_bias
+            ]
+
+            def sigmoid(value):
+                if not _pymath.isfinite(value):
+                    raise R("nn.rbm_cd1_meanfield: activation переполнена")
+                if value >= 0.0:
+                    return 1.0 / (1.0 + _pymath.exp(-value))
+                exponential = _pymath.exp(value)
+                return exponential / (1.0 + exponential)
+
+            positive_hidden = [
+                sigmoid(
+                    clean_hidden_bias[hidden]
+                    + sum(
+                        clean_visible[visible_index]
+                        * clean_weights[visible_index][hidden]
+                        for visible_index in range(visible_units)
+                    )
+                )
+                for hidden in range(hidden_units)
+            ]
+            reconstruction = [
+                sigmoid(
+                    clean_visible_bias[visible_index]
+                    + sum(
+                        positive_hidden[hidden]
+                        * clean_weights[visible_index][hidden]
+                        for hidden in range(hidden_units)
+                    )
+                )
+                for visible_index in range(visible_units)
+            ]
+            negative_hidden = [
+                sigmoid(
+                    clean_hidden_bias[hidden]
+                    + sum(
+                        reconstruction[visible_index]
+                        * clean_weights[visible_index][hidden]
+                        for visible_index in range(visible_units)
+                    )
+                )
+                for hidden in range(hidden_units)
+            ]
+            updated_weights = [
+                [
+                    clean_weights[visible_index][hidden]
+                    + learning_rate * (
+                        clean_visible[visible_index] * positive_hidden[hidden]
+                        - reconstruction[visible_index] * negative_hidden[hidden]
+                    )
+                    for hidden in range(hidden_units)
+                ]
+                for visible_index in range(visible_units)
+            ]
+            updated_visible_bias = [
+                clean_visible_bias[visible_index]
+                + learning_rate * (
+                    clean_visible[visible_index] - reconstruction[visible_index]
+                )
+                for visible_index in range(visible_units)
+            ]
+            updated_hidden_bias = [
+                clean_hidden_bias[hidden]
+                + learning_rate * (
+                    positive_hidden[hidden] - negative_hidden[hidden]
+                )
+                for hidden in range(hidden_units)
+            ]
+            if any(
+                not _pymath.isfinite(value)
+                for row in updated_weights for value in row
+            ) or any(
+                not _pymath.isfinite(value)
+                for value in updated_visible_bias + updated_hidden_bias
+            ):
+                raise R("nn.rbm_cd1_meanfield: обновление параметров переполнено")
+            return [
+                updated_weights, updated_visible_bias, updated_hidden_bias,
+                reconstruction,
+            ]
+
         def grad_cross_entropy(args):
             if len(args) != 2:
                 raise R("nn.cross_entropy ожидает logits и labels")
@@ -8076,6 +8206,9 @@ class ModuleRegistry:
             "affine_coupling": Builtin("affine_coupling", affine_coupling_forward),
             "affine_coupling_inverse": Builtin(
                 "affine_coupling_inverse", affine_coupling_backward
+            ),
+            "rbm_cd1_meanfield": Builtin(
+                "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),
             "cross_entropy": Builtin("cross_entropy", grad_cross_entropy),
             "cross_entropy_indices": Builtin(

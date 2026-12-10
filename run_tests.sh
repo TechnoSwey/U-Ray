@@ -362,6 +362,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+rbm_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
+)"
+if [[ "$rbm_output" == *"RBM weights:"* ]] && \
+    [[ "$rbm_output" == *"RBM reconstruction probabilities:"* ]]; then
+    echo "PASS cli_rbm_meanfield"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_rbm_meanfield"
+    echo "$rbm_output"
+    FAIL=$((FAIL + 1))
+fi
+
 numpy_output="$(
     "$URAY_DIR/uray" --backend=numpy "$TESTS_DIR/numpy_backend.ur" 2>&1
 )"

@@ -1152,6 +1152,34 @@ class AutogradTests(unittest.TestCase):
                 values, shift, [701.0, 0.0, 0.0, 0.0], mask,
             ])
 
+    def test_rbm_meanfield_cd1_updates_parameters(self):
+        visible = [1.0, 0.0, 1.0]
+        weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
+        visible_bias = [0.0, 0.0, 0.0]
+        hidden_bias = [0.0, 0.0]
+        result = self.nn.members["rbm_cd1_meanfield"].fn([
+            visible, weights, visible_bias, hidden_bias, 0.1,
+        ])
+        updated_weights, updated_visible_bias, updated_hidden_bias, reconstruction = result
+        self.assertEqual(len(updated_weights), 3)
+        self.assertEqual(len(updated_weights[0]), 2)
+        self.assertEqual(len(updated_visible_bias), 3)
+        self.assertEqual(len(updated_hidden_bias), 2)
+        self.assertEqual(len(reconstruction), 3)
+        self.assertNotEqual(updated_weights, weights)
+        self.assertTrue(all(
+            math.isfinite(value)
+            for row in updated_weights for value in row
+        ))
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["rbm_cd1_meanfield"].fn([
+                [1.0, 2.0], [[0.1]], [0.0, 0.0], [0.0], 0.1,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["rbm_cd1_meanfield"].fn([
+                visible, weights, visible_bias, hidden_bias, 0.0,
+            ])
+
     def test_probability_losses_preserve_existing_semantics(self):
         probabilities = GradTensor([0.8, 0.2], True)
         loss = probabilities.categorical_cross_entropy([1.0, 0.0])

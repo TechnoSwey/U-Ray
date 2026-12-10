@@ -22,7 +22,7 @@
 
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
-| 1 | Классические сети | Основа есть | ELM/GNG/ART и прочие специализированные семейства |
+| 1 | Классические сети | Основа есть | Специализированные семейства и полноценные train/eval workflows |
 | 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
@@ -84,6 +84,8 @@ Hopfield — Hebbian storage, associative recall и energy calculation чере�
 `nn.hopfield_store`, `nn.hopfield_recall` и `nn.hopfield_energy`.
 Affine normalizing flow получил обратимый coupling transform и Jacobian
 log-determinant; conditioner пока задаётся извне, end-to-end training не заявлен.
+RBM имеет детерминированное mean-field CD-1 обновление; стохастический Gibbs
+sampling и likelihood estimation пока не реализованы.
 
 ## Очерёдность расширения
 

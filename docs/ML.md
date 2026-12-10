@@ -122,6 +122,7 @@ nn.hopfield_recall(state, weights, max_sweeps)
 nn.hopfield_energy(state, weights)
 nn.affine_coupling(values, shift, log_scale, mask)
 nn.affine_coupling_inverse(values, shift, log_scale, mask)
+nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
 Примитивы Self-Organizing Map: `som_bmu` возвращает координаты ближайшего
 нейрона в сетке `[H,W,D]`, а `som_update` возвращает новую codebook с
@@ -165,6 +166,11 @@ Affine coupling для normalizing flows оставляет элементы с 
 `[values, log_abs_det_jacobian]`. Inverse восстанавливает вход и даёт
 противоположный log-determinant. Conditioner и его обучение пока пользователь
 собирает отдельно; end-to-end flow training ещё не реализован.
+
+`rbm_cd1_meanfield` обновляет Bernoulli RBM одним детерминированным
+mean-field contrastive-divergence шагом и возвращает новые параметры и
+reconstruction probabilities. Это приближение без случайного Gibbs sampling;
+оно позволяет проверить формы и обновления, но не эквивалентно stochastic CD-1.
 
 nn.bce(yhat, y)
 
