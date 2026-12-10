@@ -1236,6 +1236,69 @@ class ModuleRegistry:
             constant = -0.5 * shape[0] * _pymath.log(2.0 * _pymath.pi)
             return quadratic.add(as_grad_tensor(constant))
 
+        def realnvp_coupling(args, inverse=False):
+            operation = (
+                "realnvp_coupling_inverse" if inverse else "realnvp_coupling"
+            )
+            if len(args) not in (4, 5):
+                raise R(
+                    f"nn.{operation} ожидает values, conditioner_weights, "
+                    "conditioner_bias, mask и необязательный scale_limit"
+                )
+            values = _grad_operand(operation, args[0])
+            weights = _grad_operand(operation, args[1])
+            bias = _grad_operand(operation, args[2])
+            mask = args[3]
+            scale_limit = (
+                som_number(args[4], f"nn.{operation}: scale_limit")
+                if len(args) == 5 else 1.0
+            )
+            dimensions = values.shape()
+            if len(dimensions) != 1 or dimensions[0] < 2:
+                raise R(f"nn.{operation}: values должен иметь форму [D], D >= 2")
+            width = dimensions[0]
+            if weights.shape() != [width, 2 * width]:
+                raise R(
+                    f"nn.{operation}: conditioner_weights должен иметь форму [D,2D]"
+                )
+            if bias.shape() != [2 * width]:
+                raise R(f"nn.{operation}: conditioner_bias должен иметь форму [2D]")
+            if not 0.0 < scale_limit <= 20.0:
+                raise R(f"nn.{operation}: scale_limit должен быть в (0, 20]")
+            if not isinstance(mask, (list, tuple)) or len(mask) != width:
+                raise R(f"nn.{operation}: mask должен иметь форму [D]")
+            clean_mask = []
+            for bit in mask:
+                if isinstance(bit, bool):
+                    clean_mask.append(1 if bit else 0)
+                elif isinstance(bit, (int, float)) and bit in (0, 1):
+                    clean_mask.append(int(bit))
+                else:
+                    raise R(f"nn.{operation}: mask должен содержать только 0/1")
+            if 0 not in clean_mask or 1 not in clean_mask:
+                raise R(f"nn.{operation}: mask должен делить координаты")
+            masked_values = values.mul(as_grad_tensor(clean_mask))
+            conditioner = (
+                masked_values.reshape([1, width])
+                .matmul(weights)
+                .reshape([2 * width])
+                .add(bias)
+                .tanh()
+            )
+            shift = conditioner.index_select(list(range(width)), axis=0)
+            log_scale = conditioner.index_select(
+                list(range(width, 2 * width)), axis=0
+            ).scalar_mul(scale_limit)
+            return values.affine_coupling(
+                shift, log_scale, clean_mask, inverse=inverse
+            )
+
+        def realnvp_coupling_forward(args):
+            return realnvp_coupling(args, inverse=False)
+
+        def realnvp_coupling_backward(args):
+            return realnvp_coupling(args, inverse=True)
+
         def rbm_cd1_meanfield(args):
             if len(args) != 5:
                 raise R(
@@ -8394,6 +8457,12 @@ class ModuleRegistry:
                 "affine_coupling_inverse", affine_coupling_backward
             ),
             "normal_log_prob": Builtin("normal_log_prob", normal_log_prob),
+            "realnvp_coupling": Builtin(
+                "realnvp_coupling", realnvp_coupling_forward
+            ),
+            "realnvp_coupling_inverse": Builtin(
+                "realnvp_coupling_inverse", realnvp_coupling_backward
+            ),
             "rbm_cd1_meanfield": Builtin(
                 "rbm_cd1_meanfield", rbm_cd1_meanfield
             ),

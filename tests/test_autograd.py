@@ -1177,6 +1177,35 @@ class AutogradTests(unittest.TestCase):
         log_probability.backward()
         self.assertEqual(gaussian_input.grad, [-1.0, 2.0])
 
+    def test_realnvp_conditioned_coupling_roundtrip_and_gradients(self):
+        values = GradTensor([0.7, -0.4], True)
+        conditioner_weights = GradTensor([
+            [0.2, 0.3, -0.1, 0.4],
+            [0.1, -0.2, 0.3, 0.1],
+        ], True)
+        conditioner_bias = GradTensor([0.0, 0.0, 0.0, 0.0], True)
+        mask = [1, 0]
+        forward, logdet = self.nn.members["realnvp_coupling"].fn([
+            values, conditioner_weights, conditioner_bias, mask, 0.5,
+        ])
+        inverse, inverse_logdet = self.nn.members[
+            "realnvp_coupling_inverse"
+        ].fn([forward, conditioner_weights, conditioner_bias, mask, 0.5])
+        for actual, expected in zip(inverse.data, values.data):
+            self.assertAlmostEqual(actual, expected, places=12)
+        self.assertAlmostEqual(logdet.item() + inverse_logdet.item(), 0.0)
+        objective = forward.sum_all().add(logdet)
+        objective.backward()
+        self.assertIsNotNone(conditioner_weights.grad)
+        self.assertGreater(
+            sum(abs(value) for row in conditioner_weights.grad for value in row),
+            0.0,
+        )
+        self.assertGreater(
+            sum(abs(value) for value in conditioner_bias.grad),
+            0.0,
+        )
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

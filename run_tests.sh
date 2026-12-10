@@ -374,6 +374,18 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+realnvp_train_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/realnvp_train.ur" 2>&1
+)"
+if [[ "$realnvp_train_output" == *"RealNVP generated sample shape:"* ]]; then
+    echo "PASS cli_realnvp_train"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_realnvp_train"
+    echo "$realnvp_train_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

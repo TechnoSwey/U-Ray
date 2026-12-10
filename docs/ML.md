@@ -123,6 +123,8 @@ nn.hopfield_energy(state, weights)
 nn.affine_coupling(values, shift, log_scale, mask)
 nn.affine_coupling_inverse(values, shift, log_scale, mask)
 nn.normal_log_prob(values)
+nn.realnvp_coupling(values, conditioner_weights, conditioner_bias, mask, scale_limit=1.0)
+nn.realnvp_coupling_inverse(values, conditioner_weights, conditioner_bias, mask, scale_limit=1.0)
 nn.rbm_cd(visible, weights, visible_bias, hidden_bias, learning_rate, gibbs_steps, seed)
 nn.rbm_cd1_meanfield(visible, weights, visible_bias, hidden_bias, learning_rate)
 
@@ -169,8 +171,11 @@ Affine coupling для normalizing flows оставляет элементы с 
 для values, shift и log_scale. `normal_log_prob` вычисляет differentiable
 log-density стандартного Gaussian base. `flow_train.ur` обучает стек affine
 flows максимизацией log-likelihood и декодирует base sample.
-Нелинейный data-dependent conditioner и широкие RealNVP/Glow варианты пока
-не реализованы.
+`realnvp_coupling` строит data-dependent conditioner
+`tanh(masked_values · W + b)`, разделяет его выход на shift/log-scale и
+обучается end-to-end; ограничение масштаба задаёт `scale_limit`.
+`realnvp_train.ur` обучает conditioned stack и выполняет inverse sampling.
+Glow, MAF и spline flows пока не реализованы.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
