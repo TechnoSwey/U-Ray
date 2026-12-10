@@ -228,8 +228,8 @@ inverse roundtrip проверяется численно. Произвольн�
 write на компактной матрице слотов.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
-`spiking_lif.ur` обучает dense-connected двухнейронный LIF layer и отдельные
-thresholds для нейронов по короткой временной последовательности.
+`spiking_lif.ur` обучает двухнейронный recurrent LIF layer с trainable
+input/recurrent connections и отдельными thresholds по времени.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
