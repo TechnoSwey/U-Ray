@@ -679,10 +679,10 @@ options пока не поддерживаются для multi-input training. 
 Для incremental inference доступны `nn.self_attention_step(layer, token,
 cache?, active_mask?)`, `nn.transformer_block_step(block, token, cache?,
 active_mask?)` и `nn.transformer_decoder_step(model, token, cache?,
-active_mask?)`; для encoder–decoder — `nn.encoder_decoder_step(model, token, context,
-context_key_padding_mask?, cache?)` и
+active_mask?)`; для encoder–decoder — `nn.encoder_decoder_step(model, token,
+context, context_key_padding_mask?, cache?, active_mask?)` и
 `nn.transformer_decoder_block_step(block, token, context,
-context_key_padding_mask?, cache?)`. Model-level API хранит отдельный self-
+context_key_padding_mask?, cache?, active_mask?)`. Model-level API хранит отдельный self-
 attention K/V cache и encoder-context K/V cache для каждого causal decoder block,
 а также текущую позицию. Encoder key/value проекции вычисляются один раз; mask
 применяется при каждом шаге отдельно. Positional encoding из модели применяется
@@ -694,11 +694,14 @@ Decoder-only API принимает `active_mask` — bool-вектор по bat
 токен в KV-cache и увеличивает позицию только этого примера, `false` оставляет
 его cache неизменным. Поэтому batch может содержать разные длины и паузы между
 шагами; в cache доступны векторы `positions` и per-layer `lengths`. Encoder-
-decoder incremental API пока требует синхронные длины batch. Все cache API
-inference-only: cache и результат отрезаны от графа autograd. Обучение с cache
-пока отсутствует. Native backend использует
-встроенные C kernels для Q/K/V projection, self-cache append и attention over
-projected cache; Python backend сохраняет fallback. Для decoder-only модели см.
+decoder API поддерживает тот же per-example `active_mask`, сохраняя отдельный
+self-attention cache и статический encoder-context cache. Результаты неактивных
+строк следует игнорировать. Все cache API inference-only: cache и результат
+отрезаны от графа autograd. Обучение с cache пока отсутствует. Native backend
+использует встроенные C kernels для Q/K/V projection, self-cache append и
+attention over uniform projected caches; ragged batches с разными длинами
+используют Python reference fallback. Python backend также сохраняет fallback.
+Для decoder-only модели см.
 `examples/transformer_kv_cache.ur`.
 
 Для autoregressive generation доступен

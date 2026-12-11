@@ -59,6 +59,7 @@
 | [`transformer_variable_decode.ur`](transformer_variable_decode.ur) | Декодирует batch с независимыми active masks и KV-cache длинами | `./uray examples/transformer_variable_decode.ur` |
 | [`transformer_generate_greedy.ur`](transformer_generate_greedy.ur) | Генерирует greedy tokens для batch prompt разной длины с остановкой по EOS | `./uray examples/transformer_generate_greedy.ur` |
 | [`transformer_generate_sampling.ur`](transformer_generate_sampling.ur) | Применяет temperature, top-k и top-p sampling с фиксированным seed | `./uray examples/transformer_generate_sampling.ur` |
+| [`encoder_decoder_variable_decode.ur`](encoder_decoder_variable_decode.ur) | Пауза/продолжение строк batch без сдвига self-cache или позиции | `./uray examples/encoder_decoder_variable_decode.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |

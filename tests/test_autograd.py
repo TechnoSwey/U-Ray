@@ -5717,6 +5717,117 @@ class AutogradTests(unittest.TestCase):
                         ):
                             self.assertAlmostEqual(expected, actual, places=11)
 
+    def test_encoder_decoder_step_tracks_per_example_active_lengths(self):
+        contexts = [
+            [[0.2, -0.1, 0.3], [0.5, 0.6, -0.2]],
+            [[0.4, 0.2, -0.3], [-0.1, 0.5, 0.6]],
+        ]
+        context_masks = [[False, False], [False, True]]
+        token_steps = [[1, 4], [2, 0], [3, 5]]
+        active_steps = [[True, True], [True, False], [True, True]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([734])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([10, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_decoder_block"].fn(
+                        [4, 3, 2, 8, 0.0, True, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 5]),
+                ]])
+                cache = None
+                batch_outputs = [[], []]
+                for tokens, active in zip(token_steps, active_steps):
+                    result = self.nn.members["encoder_decoder_step"].fn([
+                        model,
+                        tokens,
+                        contexts,
+                        context_masks,
+                        cache,
+                        active,
+                    ])
+                    cache = result["cache"]
+                    for index, row in enumerate(result["output"].to_list()):
+                        if active[index]:
+                            batch_outputs[index].append(row)
+                self.assertEqual(cache["positions"], [3, 2])
+                self.assertEqual(
+                    [
+                        block_cache["self_cache"]["lengths"]
+                        for block_cache in cache["block_caches"]
+                    ],
+                    [[3, 2]],
+                )
+                for index, tokens in enumerate(([1, 2, 3], [4, 5])):
+                    individual_cache = None
+                    individual_outputs = []
+                    context = [contexts[index]]
+                    context_mask = [context_masks[index]]
+                    for token in tokens:
+                        result = self.nn.members["encoder_decoder_step"].fn([
+                            model,
+                            [token],
+                            context,
+                            context_mask,
+                            individual_cache,
+                        ])
+                        individual_cache = result["cache"]
+                        individual_outputs.append(
+                            result["output"].to_list()[0]
+                        )
+                    for batch_row, individual_row in zip(
+                        batch_outputs[index], individual_outputs
+                    ):
+                        for left, right in zip(batch_row, individual_row):
+                            self.assertAlmostEqual(left, right, places=10)
+                longer_contexts = [
+                    context + [[0.1, 0.2, -0.1]]
+                    for context in contexts
+                ]
+                shorthand = self.nn.members["encoder_decoder_step"].fn([
+                    model, [1, 4], longer_contexts, [True, False],
+                ])
+                self.assertEqual(shorthand["cache"]["positions"], [1, 0])
+                self.assertEqual(
+                    shorthand["cache"]["block_caches"][0]
+                    ["self_cache"]["lengths"],
+                    [1, 0],
+                )
+                block = self.nn.members["transformer_decoder_block"].fn(
+                    [4, 3, 2, 8, 0.0, True, True]
+                )
+                block_tokens = [
+                    [0.1, 0.2, -0.1, 0.4],
+                    [-0.3, 0.6, 0.8, -0.4],
+                ]
+                block_first = self.nn.members[
+                    "transformer_decoder_block_step"
+                ].fn([
+                    block,
+                    block_tokens,
+                    longer_contexts,
+                    [True, False],
+                ])
+                self.assertEqual(
+                    block_first["cache"]["self_cache"]["lengths"],
+                    [1, 0],
+                )
+                block_next = self.nn.members[
+                    "transformer_decoder_block_step"
+                ].fn([
+                    block,
+                    block_tokens,
+                    longer_contexts,
+                    block_first["cache"],
+                    [True, True],
+                ])
+                self.assertEqual(
+                    block_next["cache"]["self_cache"]["lengths"],
+                    [2, 1],
+                )
+
     def test_numpy_conv2d_matches_python_when_available(self):
         try:
             import numpy  # noqa: F401

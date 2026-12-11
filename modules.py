@@ -3883,7 +3883,8 @@ class ModuleRegistry:
             return Tensor(output_data), new_cache
 
         def _run_transformer_decoder_block_step(
-            block, token, context, context_key_padding_mask=None, cache=None
+            block, token, context, context_key_padding_mask=None, cache=None,
+            active_mask=None,
         ):
             if (
                 not isinstance(block, DictValue)
@@ -3941,7 +3942,7 @@ class ModuleRegistry:
                 self_cache = cache["self_cache"]
                 cross_cache = cache["cross_cache"]
             self_attended, next_cache = _self_attention_step(
-                block["self_attention"], normalized, self_cache
+                block["self_attention"], normalized, self_cache, active_mask
             )
             residual = token_sequence.add(as_grad_tensor(self_attended))
             normalized = residual.layer_norm(
@@ -3981,25 +3982,67 @@ class ModuleRegistry:
             return Tensor(output_data), block_cache
 
         def transformer_decoder_block_step(args):
-            if len(args) < 3 or len(args) > 5:
+            if len(args) < 3 or len(args) > 6:
                 raise R(
                     "nn.transformer_decoder_block_step ожидает block, token, "
-                    "context, context_key_padding_mask? и cache?"
+                    "context, context_key_padding_mask?, cache? и active_mask?"
                 )
             block, token, context = args[:3]
+            token_shape = _grad_operand(
+                "transformer_decoder_block_step", token
+            ).shape()
+            batch_size = token_shape[0] if len(token_shape) >= 2 else 1
+            context_shape = _grad_operand(
+                "transformer_decoder_block_step context", context
+            ).shape()
+            context_length = (
+                context_shape[1] if len(context_shape) == 3
+                else context_shape[0] if len(context_shape) == 2
+                else None
+            )
             context_mask = None
             cache = None
-            for optional in args[3:]:
-                if isinstance(optional, DictValue):
+            active_mask = None
+            optionals = args[3:]
+            if optionals:
+                if isinstance(optionals[0], DictValue):
+                    cache = optionals[0]
+                else:
+                    optional_mask = optionals[0]
+                    mask_values = (
+                        optional_mask.to_list()
+                        if isinstance(optional_mask, Tensor)
+                        else optional_mask
+                    )
+                    if isinstance(mask_values, bool):
+                        active_mask = mask_values
+                    elif (
+                        isinstance(mask_values, list)
+                        and mask_values
+                        and all(type(value) is bool for value in mask_values)
+                        and len(mask_values) == batch_size
+                        and context_length != batch_size
+                    ):
+                        active_mask = list(mask_values)
+                    else:
+                        context_mask = optional_mask
+            if len(optionals) >= 2:
+                if isinstance(optionals[1], DictValue):
                     if cache is not None:
                         raise R("decoder block step: cache передан дважды")
-                    cache = optional
-                elif context_mask is None:
-                    context_mask = optional
-                else:
-                    raise R("decoder block step: context mask передан дважды")
+                    cache = optionals[1]
+                elif optionals[1] is not None and active_mask is None:
+                    active_mask = optionals[1]
+                elif optionals[1] is not None:
+                    raise R(
+                        "decoder block step: active_mask передан дважды"
+                    )
+            if len(optionals) == 3:
+                if optionals[2] is None:
+                    raise R("decoder block step: active_mask не может быть None")
+                active_mask = optionals[2]
             output, next_cache = _run_transformer_decoder_block_step(
-                block, token, context, context_mask, cache
+                block, token, context, context_mask, cache, active_mask
             )
             result = DictValue()
             result["output"] = output
@@ -4007,10 +4050,10 @@ class ModuleRegistry:
             return result
 
         def encoder_decoder_step(args):
-            if len(args) < 3 or len(args) > 5:
+            if len(args) < 3 or len(args) > 6:
                 raise R(
                     "nn.encoder_decoder_step ожидает model, token, context, "
-                    "context_key_padding_mask? и cache?"
+                    "context_key_padding_mask?, cache? и active_mask?"
                 )
             model, token_source, context = args[:3]
             if (
@@ -4020,18 +4063,64 @@ class ModuleRegistry:
                 or not isinstance(model["layers"], list)
             ):
                 raise R("nn.encoder_decoder_step ожидает nn.sequential модель")
+            layers = model["layers"]
+            token_value = _grad_operand(
+                "encoder_decoder_step", token_source
+            )
+            token_shape = token_value.shape()
+            if layers and layers[0]["kind"] == "embedding" and len(token_shape) == 1:
+                batch_size = token_shape[0]
+            elif len(token_shape) >= 2:
+                batch_size = token_shape[0]
+            else:
+                batch_size = 1
+            context_shape = _grad_operand(
+                "encoder_decoder_step context", context
+            ).shape()
+            context_length = (
+                context_shape[1] if len(context_shape) == 3
+                else context_shape[0] if len(context_shape) == 2
+                else None
+            )
             context_mask = None
             cache = None
-            for optional in args[3:]:
-                if isinstance(optional, DictValue):
+            active_mask = None
+            optionals = args[3:]
+            if optionals:
+                if isinstance(optionals[0], DictValue):
+                    cache = optionals[0]
+                else:
+                    optional_mask = optionals[0]
+                    mask_values = (
+                        optional_mask.to_list()
+                        if isinstance(optional_mask, Tensor)
+                        else optional_mask
+                    )
+                    if isinstance(mask_values, bool):
+                        active_mask = mask_values
+                    elif (
+                        isinstance(mask_values, list)
+                        and mask_values
+                        and all(type(value) is bool for value in mask_values)
+                        and len(mask_values) == batch_size
+                        and context_length != batch_size
+                    ):
+                        active_mask = list(mask_values)
+                    else:
+                        context_mask = optional_mask
+            if len(optionals) >= 2:
+                if isinstance(optionals[1], DictValue):
                     if cache is not None:
                         raise R("nn.encoder_decoder_step: cache передан дважды")
-                    cache = optional
-                elif context_mask is None:
-                    context_mask = optional
-                else:
-                    raise R("nn.encoder_decoder_step: mask передан дважды")
-            layers = model["layers"]
+                    cache = optionals[1]
+                elif optionals[1] is not None:
+                    active_mask = optionals[1]
+            if len(optionals) == 3:
+                if optionals[2] is None:
+                    raise R(
+                        "nn.encoder_decoder_step: active_mask не может быть None"
+                    )
+                active_mask = optionals[2]
             block_count = 0
             for layer in layers:
                 if not isinstance(layer, DictValue) or "kind" not in layer:
@@ -4056,8 +4145,31 @@ class ModuleRegistry:
                     "nn.encoder_decoder_step требует хотя бы один "
                     "transformer_decoder_block"
                 )
+            output = token_value
+            if active_mask is None:
+                active_rows = [True] * batch_size
+            elif isinstance(active_mask, bool):
+                if batch_size != 1:
+                    raise R(
+                        "nn.encoder_decoder_step: bool active_mask допустим "
+                        "только для batch=1"
+                    )
+                active_rows = [active_mask]
+            else:
+                if isinstance(active_mask, Tensor):
+                    active_mask = active_mask.to_list()
+                if (
+                    not isinstance(active_mask, list)
+                    or len(active_mask) != batch_size
+                    or any(type(value) is not bool for value in active_mask)
+                ):
+                    raise R(
+                        "nn.encoder_decoder_step: active_mask должен быть "
+                        "bool-вектором [batch]"
+                    )
+                active_rows = list(active_mask)
             if cache is None:
-                position = 0
+                positions = [0] * batch_size
                 block_caches = [None] * block_count
             else:
                 if (
@@ -4079,10 +4191,25 @@ class ModuleRegistry:
                     raise R(
                         "nn.encoder_decoder_step: cache несовместим с model"
                     )
-                position = cache["position"]
+                positions = (
+                    list(cache["positions"])
+                    if "positions" in cache
+                    else [cache["position"]] * batch_size
+                )
+                if (
+                    len(positions) != batch_size
+                    or any(
+                        not isinstance(position, int)
+                        or isinstance(position, bool)
+                        or position < 0
+                        for position in positions
+                    )
+                ):
+                    raise R(
+                        "nn.encoder_decoder_step: positions повреждены"
+                    )
                 block_caches = cache["block_caches"]
 
-            output = _grad_operand("encoder_decoder_step", token_source)
             updated_caches = []
             block_index = 0
             for layer in layers:
@@ -4091,12 +4218,24 @@ class ModuleRegistry:
                     output = layer["W"].embedding(output)
                 elif kind == "positional_encoding":
                     table = layer["W"]
-                    if position >= table.shape()[0]:
+                    if any(
+                        position >= table.shape()[0]
+                        for position in positions
+                    ):
                         raise R(
                             "nn.encoder_decoder_step: position превысила "
                             "max_length positional_encoding"
                         )
-                    output = output.add(table.select(position, axis=0))
+                    if len(output.shape()) == 1:
+                        position_values = table.select(
+                            positions[0], axis=0
+                        )
+                    else:
+                        position_values = as_grad_tensor([
+                            table.select(position, axis=0).data
+                            for position in positions
+                        ])
+                    output = output.add(position_values)
                 elif kind == "transformer_decoder_block":
                     block_cache = block_caches[block_index]
                     block_output, next_cache = _run_transformer_decoder_block_step(
@@ -4105,6 +4244,7 @@ class ModuleRegistry:
                         context,
                         context_mask,
                         block_cache,
+                        active_rows,
                     )
                     block_index += 1
                     updated_caches.append(next_cache)
@@ -4116,7 +4256,12 @@ class ModuleRegistry:
             new_cache = DictValue()
             new_cache["kind"] = "uray-encoder-decoder-cache-v1"
             new_cache["model_id"] = id(model)
-            new_cache["position"] = position + 1
+            next_positions = [
+                positions[index] + (1 if active_rows[index] else 0)
+                for index in range(batch_size)
+            ]
+            new_cache["position"] = max(next_positions) if next_positions else 0
+            new_cache["positions"] = next_positions
             new_cache["block_caches"] = updated_caches
             result = DictValue()
             result["output"] = Tensor(output.data)

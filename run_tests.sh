@@ -645,6 +645,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+encoder_decoder_variable_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/encoder_decoder_variable_decode.ur" 2>&1
+)"
+if [[ "$encoder_decoder_variable_output" == *"Encoder-decoder output shape: [2, 5]"* ]] && \
+    [[ "$encoder_decoder_variable_output" == *"Per-example positions: [3, 2]"* ]] && \
+    [[ "$encoder_decoder_variable_output" == *"Self-attention KV lengths: [3, 2]"* ]]; then
+    echo "PASS cli_encoder_decoder_variable_decode"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_encoder_decoder_variable_decode"
+    echo "$encoder_decoder_variable_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"
