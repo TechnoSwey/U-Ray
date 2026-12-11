@@ -1897,6 +1897,27 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(kernel.grad[0][0], kernel_numeric, places=6)
         self.assertAlmostEqual(bias.grad[0], bias_numeric, places=6)
 
+    def test_rotary_embedding_forward_backward_and_batch_shapes(self):
+        value = GradTensor([[1.0, 0.0], [0.0, 1.0]], True)
+        result = self.nn.members["rotary_embedding"].fn([value, 10000.0])
+        self.assertEqual(result.shape(), [2, 2])
+        self.assertAlmostEqual(result.data[0][0], 1.0)
+        self.assertAlmostEqual(result.data[0][1], 0.0)
+        self.assertAlmostEqual(result.data[1][0], -math.sin(1.0))
+        self.assertAlmostEqual(result.data[1][1], math.cos(1.0))
+        result.sum_all().backward()
+        self.assertAlmostEqual(value.grad[0][0], 1.0)
+        self.assertAlmostEqual(value.grad[0][1], 1.0)
+        self.assertAlmostEqual(
+            value.grad[1][0], math.cos(1.0) + math.sin(1.0)
+        )
+        self.assertAlmostEqual(
+            value.grad[1][1], math.cos(1.0) - math.sin(1.0)
+        )
+        batched = GradTensor([[[0.0, 1.0], [1.0, 0.0]]], True)
+        batched_result = self.nn.members["rotary_embedding"].fn([batched])
+        self.assertEqual(batched_result.shape(), [1, 2, 2])
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

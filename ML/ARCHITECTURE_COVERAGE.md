@@ -66,8 +66,8 @@ AvgPool1D/2D/3D,
 MaxPool1D/2D/3D, nearest-neighbor 1D/2D/3D upsampling,
 bilinear 2D and trilinear 3D resize,
 BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
-Transformer-блоки, RNN/LSTM/GRU sequence layers, фиксированное sinusoidal
-positional encoding, differentiable `nn.index_select`/`nn.index_add` для
+Transformer-блоки, rotary and fixed sinusoidal positional encoding,
+RNN/LSTM/GRU sequence layers, differentiable `nn.index_select`/`nn.index_add` для
 gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает
 целочисленные token IDs. VAE-путь включает `nn.reparameterize` и
 `nn.kl_divergence_standard_normal` с аналитическими градиентами; diffusion —

@@ -148,6 +148,7 @@ nn.ssm_associative_scan(inputs, input_kernel, decay, output_kernel, initial_stat
 nn.selective_ssm_scan(inputs, input_kernel, decay_kernel, output_kernel, initial_state=None)
 nn.ssm_linear_scan(inputs, input_kernel, transition, output_kernel, initial_state=None)
 nn.neural_ode_rk4(initial_state, field_kernel, field_bias, dt, steps)
+nn.rotary_embedding(value, base=10000)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
@@ -251,6 +252,7 @@ write на компактной матрице слотов.
 `selective_ssm.ur` обучает input-selective state-space sequence model.
 `ssm_linear_scan.ur` обучает SSM с полной transition matrix.
 `neural_ode_rk4.ur` обучает параметры vector field через RK4 trajectory loss.
+`rotary_embedding.ur` применяет RoPE к последовательностям query/key features.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
@@ -280,6 +282,8 @@ decay vector и сохраняет BPTT через все state-to-state свя�
 `neural_ode_rk4` интегрирует обучаемое tanh-векторное поле фиксированным шагом
 RK4 и дифференцирует через все шаги к начальному состоянию и параметрам поля.
 Это reference CPU-путь без adaptive step-size или stiff solver.
+`rotary_embedding` вращает пары признаков по стандартной частотной сетке RoPE
+и сохраняет батчевую форму; обратный проход применяет transpose rotation.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

@@ -590,6 +590,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+rope_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/rotary_embedding.ur" 2>&1
+)"
+if [[ "$rope_output" == *"RoPE query shape: [3, 4]"* ]] && \
+    [[ "$rope_output" == *"RoPE key shape: [3, 4]"* ]]; then
+    echo "PASS cli_rotary_embedding"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_rotary_embedding"
+    echo "$rope_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

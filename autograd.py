@@ -7877,6 +7877,77 @@ class GradTensor(Tensor):
             backward,
         )
 
+    @staticmethod
+    def rotary_embedding(value, base=10000.0):
+        value = as_grad_tensor(value)
+        shape = value.shape()
+        if (
+            len(shape) not in (2, 3)
+            or shape[-2] <= 0
+            or shape[-1] <= 0
+            or shape[-1] % 2 != 0
+        ):
+            raise RuntimeErrorUray(
+                "rotary_embedding ожидает [sequence, even_features] "
+                "или [batch, sequence, even_features]"
+            )
+        if (
+            not isinstance(base, (int, float))
+            or isinstance(base, bool)
+            or not math.isfinite(base)
+            or base <= 1.0
+        ):
+            raise RuntimeErrorUray(
+                "rotary_embedding base должен быть конечным числом > 1"
+            )
+        batch_size = shape[0] if len(shape) == 3 else 1
+        sequence_length = shape[-2]
+        features = shape[-1]
+        pairs = features // 2
+        values = _flatten(value.data)
+        output = [0.0] * len(values)
+        rotations = []
+        for batch_index in range(batch_size):
+            for position in range(sequence_length):
+                for pair_index in range(pairs):
+                    angle = position / (
+                        float(base) ** (2.0 * pair_index / features)
+                    )
+                    cosine = math.cos(angle)
+                    sine = math.sin(angle)
+                    index = (
+                        (batch_index * sequence_length + position)
+                        * features
+                        + pair_index * 2
+                    )
+                    first = values[index]
+                    second = values[index + 1]
+                    output[index] = first * cosine - second * sine
+                    output[index + 1] = first * sine + second * cosine
+                    rotations.append((index, cosine, sine))
+        if any(not math.isfinite(number) for number in output):
+            raise RuntimeErrorUray("rotary_embedding output переполнен")
+
+        def backward(gradient):
+            grad_values = _flatten(gradient)
+            grad_input = [0.0] * len(values)
+            for index, cosine, sine in rotations:
+                grad_first = grad_values[index]
+                grad_second = grad_values[index + 1]
+                grad_input[index] = (
+                    grad_first * cosine + grad_second * sine
+                )
+                grad_input[index + 1] = (
+                    -grad_first * sine + grad_second * cosine
+                )
+            return (_from_flat(grad_input, shape),)
+
+        return value._result_owned(
+            _from_flat(output, shape),
+            (value,),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

@@ -460,6 +460,22 @@ class ModuleRegistry:
             except RuntimeErrorUray as error:
                 raise R(str(error))
 
+        def rotary_embedding(args):
+            if len(args) not in (1, 2):
+                raise R(
+                    "nn.rotary_embedding ожидает value и optional base"
+                )
+            value = _grad_operand("rotary_embedding", args[0])
+            base = (
+                som_number(args[1], "nn.rotary_embedding: base")
+                if len(args) == 2
+                else 10000.0
+            )
+            try:
+                return GradTensor.rotary_embedding(value, base)
+            except RuntimeErrorUray as error:
+                raise R(str(error))
+
         def memory_usage_update(args):
             if len(args) not in (3, 4):
                 raise R(
@@ -9027,6 +9043,9 @@ class ModuleRegistry:
             ),
             "neural_ode_rk4": Builtin(
                 "neural_ode_rk4", neural_ode_rk4
+            ),
+            "rotary_embedding": Builtin(
+                "rotary_embedding", rotary_embedding
             ),
             "memory_usage_update": Builtin(
                 "memory_usage_update", memory_usage_update
