@@ -5493,6 +5493,83 @@ class AutogradTests(unittest.TestCase):
                         for left, right in zip(batch_row, individual_row):
                             self.assertAlmostEqual(left, right, places=11)
 
+    def test_greedy_token_generation_stops_per_example_at_eos(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([730])
+                output_layer = self.nn.members["linear_layer"].fn([4, 6])
+                output_layer["W"]._data = [
+                    [0.0] * 4 for _ in range(6)
+                ]
+                output_layer["b"]._data = [
+                    10.0, 0.0, 0.0, 0.0, 0.0, 0.0
+                ]
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([8, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True, True]
+                    ),
+                    output_layer,
+                ]])
+                result = self.nn.members["generate_tokens"].fn([
+                    model, [[1, 2, 3], [4]], 5, 0,
+                ])
+                self.assertEqual(result["tokens"], [[0], [0]])
+                self.assertEqual(result["finished"], [True, True])
+                self.assertEqual(result["cache"]["positions"], [4, 2])
+                self.assertEqual(
+                    [
+                        cache["lengths"]
+                        for cache in result["cache"]["attention_caches"]
+                    ],
+                    [[4, 2]],
+                )
+                self.nn.members["rand_seed"].fn([701])
+                staggered_model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([10, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 6]),
+                ]])
+                staggered = self.nn.members["generate_tokens"].fn([
+                    staggered_model, [[1, 2], [4]], 5, 5,
+                ])
+                self.assertEqual(
+                    staggered["tokens"],
+                    [[2, 5], [2, 2, 3, 5]],
+                )
+                self.assertEqual(staggered["finished"], [True, True])
+                self.assertEqual(
+                    staggered["cache"]["positions"], [4, 5]
+                )
+
+    def test_greedy_generation_handles_zero_budget_and_rejects_bad_ids(self):
+        self.nn.members["rand_seed"].fn([731])
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["embedding_layer"].fn([8, 4]),
+            self.nn.members["positional_encoding_layer"].fn([8, 4]),
+            self.nn.members["transformer_block"].fn(
+                [4, 2, 8, 0.0, True, True]
+            ),
+            self.nn.members["linear_layer"].fn([4, 6]),
+        ]])
+        result = self.nn.members["generate_tokens"].fn([
+            model, [[1, 2], [3]], 0,
+        ])
+        self.assertEqual(result["tokens"], [[], []])
+        self.assertEqual(result["finished"], [False, False])
+        self.assertEqual(result["cache"]["positions"], [2, 1])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["generate_tokens"].fn([
+                model, [[1], [2]], 1, 6,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["generate_tokens"].fn([model, [[1]], -1])
+
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]
         contexts = [

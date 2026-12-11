@@ -4335,6 +4335,158 @@ class ModuleRegistry:
             result["cache"] = new_cache
             return result
 
+        def generate_tokens(args):
+            if len(args) not in (3, 4):
+                raise R(
+                    "nn.generate_tokens ожидает model, prompt, "
+                    "max_new_tokens и eos_token?"
+                )
+            model, prompt, max_new_tokens = args[:3]
+            eos_token = args[3] if len(args) == 4 else None
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+                or "layers" not in model
+                or not model["layers"]
+                or not isinstance(model["layers"][0], DictValue)
+                or "kind" not in model["layers"][0]
+                or model["layers"][0]["kind"] != "embedding"
+            ):
+                raise R(
+                    "nn.generate_tokens требует sequential decoder, "
+                    "начинающийся с embedding_layer"
+                )
+            if (
+                not isinstance(max_new_tokens, int)
+                or isinstance(max_new_tokens, bool)
+                or max_new_tokens < 0
+            ):
+                raise R(
+                    "nn.generate_tokens: max_new_tokens должен быть "
+                    "неотрицательным целым числом"
+                )
+            if eos_token is not None and (
+                not isinstance(eos_token, int)
+                or isinstance(eos_token, bool)
+                or eos_token < 0
+            ):
+                raise R(
+                    "nn.generate_tokens: eos_token должен быть "
+                    "неотрицательным целым числом"
+                )
+            if isinstance(prompt, Tensor):
+                prompt = prompt.to_list()
+            if not isinstance(prompt, list) or not prompt:
+                raise R(
+                    "nn.generate_tokens: prompt должен быть непустым "
+                    "token-вектором или batch token-векторов"
+                )
+            if isinstance(prompt[0], list):
+                prompts = [list(sequence) for sequence in prompt]
+            else:
+                prompts = [list(prompt)]
+            if not prompts or any(not sequence for sequence in prompts):
+                raise R("nn.generate_tokens: каждый prompt должен быть непустым")
+            for sequence in prompts:
+                if any(
+                    not isinstance(token, int)
+                    or isinstance(token, bool)
+                    or token < 0
+                    for token in sequence
+                ):
+                    raise R(
+                        "nn.generate_tokens: prompt содержит некорректный "
+                        "token id"
+                    )
+
+            batch_size = len(prompts)
+            cache = None
+            last_logits = [None] * batch_size
+            for position in range(max(len(sequence) for sequence in prompts)):
+                active = [
+                    position < len(sequence) for sequence in prompts
+                ]
+                tokens = [
+                    sequence[position] if active[index] else 0
+                    for index, sequence in enumerate(prompts)
+                ]
+                result = transformer_decoder_step(
+                    [model, tokens, cache, active]
+                )
+                cache = result["cache"]
+                rows = result["output"].to_list()
+                if (
+                    len(rows) != batch_size
+                    or any(not isinstance(row, list) or not row for row in rows)
+                    or (
+                        rows
+                        and any(len(row) != len(rows[0]) for row in rows)
+                    )
+                ):
+                    raise R(
+                        "nn.generate_tokens: decoder должен вернуть logits "
+                        "с формой [batch, vocabulary]"
+                    )
+                for index, is_active in enumerate(active):
+                    if is_active:
+                        last_logits[index] = rows[index]
+            if eos_token is not None and eos_token >= len(last_logits[0]):
+                raise R(
+                    "nn.generate_tokens: eos_token превышает размер словаря "
+                    "выходной модели"
+                )
+
+            generated = [[] for _ in prompts]
+            finished = [False] * batch_size
+            for _ in range(max_new_tokens):
+                active = [not value for value in finished]
+                if not any(active):
+                    break
+                next_tokens = []
+                for index, is_active in enumerate(active):
+                    if not is_active:
+                        next_tokens.append(0)
+                        continue
+                    row = last_logits[index]
+                    if (
+                        not isinstance(row, list)
+                        or not row
+                        or any(
+                            not isinstance(value, (int, float))
+                            or isinstance(value, bool)
+                            or not _pymath.isfinite(value)
+                            for value in row
+                        )
+                    ):
+                        raise R(
+                            "nn.generate_tokens: logits содержат некорректные "
+                            "значения"
+                        )
+                    next_tokens.append(max(
+                        range(len(row)), key=lambda token_id: row[token_id]
+                    ))
+                result = transformer_decoder_step(
+                    [model, next_tokens, cache, active]
+                )
+                cache = result["cache"]
+                next_rows = result["output"].to_list()
+                for index, is_active in enumerate(active):
+                    if not is_active:
+                        continue
+                    token_id = next_tokens[index]
+                    generated[index].append(token_id)
+                    if eos_token is not None and token_id == eos_token:
+                        finished[index] = True
+                    else:
+                        last_logits[index] = next_rows[index]
+
+            output = DictValue()
+            output["tokens"] = generated
+            output["finished"] = finished
+            output["cache"] = cache
+            return output
+
         def transformer_block_layer(args):
             if len(args) < 3 or len(args) > 6:
                 raise R(
@@ -9459,6 +9611,7 @@ class ModuleRegistry:
             "transformer_decoder_step": Builtin(
                 "transformer_decoder_step", transformer_decoder_step
             ),
+            "generate_tokens": Builtin("generate_tokens", generate_tokens),
             "encoder_decoder_step": Builtin(
                 "encoder_decoder_step", encoder_decoder_step
             ),

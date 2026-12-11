@@ -618,6 +618,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+greedy_generation_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/transformer_generate_greedy.ur" 2>&1
+)"
+if [[ "$greedy_generation_output" == *"Greedy generated token IDs:"* ]] && \
+    [[ "$greedy_generation_output" == *"Finished by EOS:"* ]] && \
+    [[ "$greedy_generation_output" == *"Final decoder positions:"* ]]; then
+    echo "PASS cli_transformer_generate_greedy"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_transformer_generate_greedy"
+    echo "$greedy_generation_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"
