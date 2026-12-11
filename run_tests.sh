@@ -538,6 +538,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+ssm_associative_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/ssm_associative_scan.ur" 2>&1
+)"
+if [[ "$ssm_associative_output" == *"Associative SSM output shape: [4, 1]"* ]] && \
+    [[ "$ssm_associative_output" == *"Associative SSM final-state shape: [1]"* ]]; then
+    echo "PASS cli_ssm_associative_scan"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_ssm_associative_scan"
+    echo "$ssm_associative_output"
+    FAIL=$((FAIL + 1))
+fi
+
 selective_ssm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/selective_ssm.ur" 2>&1
 )"

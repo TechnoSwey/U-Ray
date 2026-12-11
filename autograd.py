@@ -7058,6 +7058,219 @@ class GradTensor(Tensor):
         ]
 
     @staticmethod
+    def ssm_associative_scan(
+        inputs, input_kernel, decay, output_kernel, initial_state=None
+    ):
+        inputs = as_grad_tensor(inputs)
+        input_kernel = as_grad_tensor(input_kernel)
+        decay = as_grad_tensor(decay)
+        output_kernel = as_grad_tensor(output_kernel)
+        inputs_shape = inputs.shape()
+        input_kernel_shape = input_kernel.shape()
+        output_kernel_shape = output_kernel.shape()
+        if (
+            len(inputs_shape) != 2
+            or inputs_shape[0] <= 0
+            or inputs_shape[1] <= 0
+            or len(input_kernel_shape) != 2
+            or input_kernel_shape[0] != inputs_shape[1]
+            or input_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "ssm_associative_scan ожидает inputs [time,input] "
+                "и input_kernel [input,state]"
+            )
+        steps, input_size = inputs_shape
+        state_size = input_kernel_shape[1]
+        if (
+            decay.shape() != [state_size]
+            or len(output_kernel_shape) != 2
+            or output_kernel_shape[0] != state_size
+            or output_kernel_shape[1] <= 0
+        ):
+            raise RuntimeErrorUray(
+                "ssm_associative_scan ожидает decay [state] "
+                "и output_kernel [state,output]"
+            )
+        output_size = output_kernel_shape[1]
+        if initial_state is None:
+            initial_state = as_grad_tensor([0.0] * state_size)
+        else:
+            initial_state = as_grad_tensor(initial_state)
+        if initial_state.shape() != [state_size]:
+            raise RuntimeErrorUray(
+                "ssm_associative_scan initial_state должен иметь форму [state]"
+            )
+        input_values = _flatten(inputs.data)
+        input_kernel_values = _flatten(input_kernel.data)
+        decay_values = _flatten(decay.data)
+        output_kernel_values = _flatten(output_kernel.data)
+        initial_values = _flatten(initial_state.data)
+        all_values = (
+            input_values
+            + input_kernel_values
+            + decay_values
+            + output_kernel_values
+            + initial_values
+        )
+        if any(not math.isfinite(value) for value in all_values):
+            raise RuntimeErrorUray(
+                "ssm_associative_scan требует конечные значения"
+            )
+        if any(value < 0.0 or value > 1.0 for value in decay_values):
+            raise RuntimeErrorUray(
+                "ssm_associative_scan decay должен быть в [0,1]"
+            )
+
+        # Each time step is an affine map h -> decay * h + input_projection.
+        # Prefix composition uses (a2,b2) o (a1,b1) = (a2*a1,a2*b1+b2).
+        factors = [
+            list(decay_values)
+            for _ in range(steps)
+        ]
+        biases = [
+            [
+                sum(
+                    input_values[step * input_size + input_index]
+                    * input_kernel_values[
+                        input_index * state_size + state_index
+                    ]
+                    for input_index in range(input_size)
+                )
+                for state_index in range(state_size)
+            ]
+            for step in range(steps)
+        ]
+        offset = 1
+        while offset < steps:
+            previous_factors = factors
+            previous_biases = biases
+            factors = [list(row) for row in previous_factors]
+            biases = [list(row) for row in previous_biases]
+            for step in range(offset, steps):
+                for state_index in range(state_size):
+                    current_factor = previous_factors[step][state_index]
+                    factors[step][state_index] = (
+                        current_factor
+                        * previous_factors[step - offset][state_index]
+                    )
+                    biases[step][state_index] = (
+                        previous_biases[step][state_index]
+                        + current_factor
+                        * previous_biases[step - offset][state_index]
+                    )
+            offset *= 2
+
+        states = [
+            [
+                factors[step][state_index]
+                * initial_values[state_index]
+                + biases[step][state_index]
+                for state_index in range(state_size)
+            ]
+            for step in range(steps)
+        ]
+        output_values = [
+            sum(
+                states[step][state_index]
+                * output_kernel_values[
+                    state_index * output_size + output_index
+                ]
+                for state_index in range(state_size)
+            )
+            for step in range(steps)
+            for output_index in range(output_size)
+        ]
+        final_state = list(states[-1])
+        if any(
+            not math.isfinite(value)
+            for value in output_values + final_state
+        ):
+            raise RuntimeErrorUray(
+                "ssm_associative_scan output переполнен"
+            )
+
+        def backward(grad_output=None, grad_final=None):
+            grad_outputs = (
+                [0.0] * (steps * output_size)
+                if grad_output is None
+                else _flatten(grad_output)
+            )
+            grad_final_values = (
+                [0.0] * state_size
+                if grad_final is None
+                else _flatten(grad_final)
+            )
+            grad_inputs = [0.0] * len(input_values)
+            grad_input_kernel = [0.0] * len(input_kernel_values)
+            grad_decay = [0.0] * state_size
+            grad_output_kernel = [0.0] * len(output_kernel_values)
+            grad_state = list(grad_final_values)
+            for step in range(steps - 1, -1, -1):
+                input_offset = step * input_size
+                output_offset = step * output_size
+                previous_state = (
+                    initial_values if step == 0 else states[step - 1]
+                )
+                current_state = states[step]
+                grad_pre_state = list(grad_state)
+                for state_index in range(state_size):
+                    for output_index in range(output_size):
+                        grad = grad_outputs[output_offset + output_index]
+                        kernel_index = (
+                            state_index * output_size + output_index
+                        )
+                        grad_pre_state[state_index] += (
+                            grad
+                            * output_kernel_values[kernel_index]
+                        )
+                        grad_output_kernel[kernel_index] += (
+                            current_state[state_index] * grad
+                        )
+                next_grad_state = [0.0] * state_size
+                for state_index in range(state_size):
+                    grad = grad_pre_state[state_index]
+                    grad_decay[state_index] += (
+                        grad * previous_state[state_index]
+                    )
+                    next_grad_state[state_index] = (
+                        grad * decay_values[state_index]
+                    )
+                    for input_index in range(input_size):
+                        input_index_flat = input_offset + input_index
+                        kernel_index = (
+                            input_index * state_size + state_index
+                        )
+                        grad_inputs[input_index_flat] += (
+                            grad * input_kernel_values[kernel_index]
+                        )
+                        grad_input_kernel[kernel_index] += (
+                            input_values[input_index_flat] * grad
+                        )
+                grad_state = next_grad_state
+            return (
+                _from_flat(grad_inputs, inputs_shape),
+                _from_flat(grad_input_kernel, input_kernel_shape),
+                _from_flat(grad_decay, [state_size]),
+                _from_flat(grad_output_kernel, output_kernel_shape),
+                _from_flat(grad_state, [state_size]),
+            )
+
+        parents = (inputs, input_kernel, decay, output_kernel, initial_state)
+        return [
+            inputs._result_owned(
+                _from_flat(output_values, [steps, output_size]),
+                parents,
+                lambda gradient: backward(grad_output=gradient),
+            ),
+            inputs._result_owned(
+                _from_flat(final_state, [state_size]),
+                parents,
+                lambda gradient: backward(grad_final=gradient),
+            ),
+        ]
+
+    @staticmethod
     def selective_ssm_scan(
         inputs, input_kernel, decay_kernel, output_kernel, initial_state=None
     ):

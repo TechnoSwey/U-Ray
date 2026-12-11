@@ -1749,6 +1749,62 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(output_kernel.grad[0][0], 7.0)
         self.assertAlmostEqual(initial_state.grad[0], 2.5)
 
+    def test_associative_ssm_scan_matches_sequential_forward_and_backward(self):
+        sequential_inputs = GradTensor([[1.0], [2.0], [0.5]], True)
+        sequential_kernel = GradTensor([[0.7]], True)
+        sequential_decay = GradTensor([0.8], True)
+        sequential_output = GradTensor([[1.2]], True)
+        sequential_initial = GradTensor([0.3], True)
+        associative_inputs = GradTensor([[1.0], [2.0], [0.5]], True)
+        associative_kernel = GradTensor([[0.7]], True)
+        associative_decay = GradTensor([0.8], True)
+        associative_output = GradTensor([[1.2]], True)
+        associative_initial = GradTensor([0.3], True)
+        sequential = self.nn.members["ssm_scan"].fn([
+            sequential_inputs,
+            sequential_kernel,
+            sequential_decay,
+            sequential_output,
+            sequential_initial,
+        ])
+        associative = self.nn.members["ssm_associative_scan"].fn([
+            associative_inputs,
+            associative_kernel,
+            associative_decay,
+            associative_output,
+            associative_initial,
+        ])
+        for sequential_row, associative_row in zip(
+            sequential[0].data, associative[0].data
+        ):
+            self.assertAlmostEqual(
+                sequential_row[0], associative_row[0]
+            )
+        self.assertAlmostEqual(
+            sequential[1].data[0], associative[1].data[0]
+        )
+        sequential[0].sum_all().add(sequential[1].sum_all()).backward()
+        associative[0].sum_all().add(associative[1].sum_all()).backward()
+        for sequential_gradient, associative_gradient in (
+            (sequential_inputs.grad, associative_inputs.grad),
+            (sequential_kernel.grad, associative_kernel.grad),
+            (sequential_decay.grad, associative_decay.grad),
+            (sequential_output.grad, associative_output.grad),
+            (sequential_initial.grad, associative_initial.grad),
+        ):
+            flatten = lambda value: (
+                sum((flatten(part) for part in value), [])
+                if isinstance(value, list)
+                else [value]
+            )
+            for sequential_value, associative_value in zip(
+                flatten(sequential_gradient),
+                flatten(associative_gradient),
+            ):
+                self.assertAlmostEqual(
+                    sequential_value, associative_value
+                )
+
     def test_selective_ssm_scan_forward_and_bptt_gradients(self):
         inputs = GradTensor([[1.0], [2.0]], True)
         input_kernel = GradTensor([[0.5]], True)

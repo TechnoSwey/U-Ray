@@ -370,6 +370,29 @@ class ModuleRegistry:
                 initial_state,
             )
 
+        def ssm_associative_scan(args):
+            if len(args) not in (4, 5):
+                raise R(
+                    "nn.ssm_associative_scan ожидает inputs, input_kernel, "
+                    "decay, output_kernel, initial_state?"
+                )
+            inputs, input_kernel, decay, output_kernel = [
+                _grad_operand("ssm_associative_scan", value)
+                for value in args[:4]
+            ]
+            initial_state = (
+                _grad_operand("ssm_associative_scan", args[4])
+                if len(args) == 5
+                else None
+            )
+            return GradTensor.ssm_associative_scan(
+                inputs,
+                input_kernel,
+                decay,
+                output_kernel,
+                initial_state,
+            )
+
         def selective_ssm_scan(args):
             if len(args) not in (4, 5):
                 raise R(
@@ -8972,6 +8995,9 @@ class ModuleRegistry:
                 "memory_read_weights", memory_read_weights
             ),
             "ssm_scan": Builtin("ssm_scan", ssm_scan),
+            "ssm_associative_scan": Builtin(
+                "ssm_associative_scan", ssm_associative_scan
+            ),
             "selective_ssm_scan": Builtin(
                 "selective_ssm_scan", selective_ssm_scan
             ),

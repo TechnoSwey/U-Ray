@@ -144,6 +144,7 @@ nn.memory_usage_update(usage, read_weights, write_weights, free_gate=0.0)
 nn.memory_allocation(usage)
 nn.memory_write_weights(content_weights, allocation_weights, allocation_gate)
 nn.ssm_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
+nn.ssm_associative_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
 nn.selective_ssm_scan(inputs, input_kernel, decay_kernel, output_kernel, initial_state=None)
 nn.ssm_linear_scan(inputs, input_kernel, transition, output_kernel, initial_state=None)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
@@ -245,6 +246,7 @@ write на компактной матрице слотов.
 `memory_allocation.ur` показывает обновление usage/free gate, выбор наименее
 используемых слотов и gated write-weight mixing.
 `ssm_scan.ur` обучает компактный state-space sequence model с BPTT.
+`ssm_associative_scan.ur` обучает ту же модель через prefix-scan вариант.
 `selective_ssm.ur` обучает input-selective state-space sequence model.
 `ssm_linear_scan.ur` обучает SSM с полной transition matrix.
 `memory_update` также предоставляет NTM-style erase/add обновление с
@@ -266,6 +268,9 @@ backpropagation.
 outputs вместе с финальным состоянием; BPTT дифференцирует через время и
 обучает input/state/output matrices. Это последовательный scan, не
 оптимизированный parallel S4/Mamba kernel.
+`ssm_associative_scan` вычисляет те же diagonal affine recurrences через
+associative prefix composition; текущий pure-CPU runtime выполняет scan stages
+последовательно и не получает автоматического ускорения от этой формы.
 `selective_ssm_scan` использует input-conditioned sigmoid gate для каждого
 state channel и также обучает recurrence через BPTT.
 `ssm_linear_scan` использует полную dense transition matrix вместо diagonal
