@@ -284,6 +284,8 @@ RK4 и дифференцирует через все шаги к начальн
 Это reference CPU-путь без adaptive step-size или stiff solver.
 `rotary_embedding` вращает пары признаков по стандартной частотной сетке RoPE
 и сохраняет батчевую форму; обратный проход применяет transpose rotation.
+RoPE можно включить непосредственно в self-attention и Transformer-блок, включая
+causal full-sequence forward и incremental KV-cache decoding.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт
@@ -615,7 +617,9 @@ sequence trainer. Packed-sequence kernels, bucketing и optimized masking пок
 Вложенные слои входят в `nn.parameters`, обучение и сохранение модели.
 
 Для последовательностей доступны `nn.self_attention_layer(embed_dim, heads,
-causal)` и `nn.transformer_block(embed_dim, heads, hidden_dim, dropout, causal)`.
+causal, rotary)` и `nn.transformer_block(embed_dim, heads, hidden_dim, dropout,
+causal, rotary)`. Опциональный `rotary=true` применяет RoPE к Q/K после
+проекций; в cached decoding позиции берутся из текущей длины KV-cache.
 Self-attention работает с формами `[sequence, features]` и
 `[batch, sequence, features]`; число признаков должно делиться на число голов.
 `nn.embedding_layer` можно поставить перед Transformer-блоком, чтобы напрямую

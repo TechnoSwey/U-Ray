@@ -23,7 +23,7 @@
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
 | 1 | Классические сети | Основа есть | Специализированные семейства и полноценные train/eval workflows |
-| 2 | Transformer | Частично | variable-length batched decoding и обучение с inference cache |
+| 2 | Transformer | Частично | Per-example variable-length caches and complete generation workflow |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
@@ -65,7 +65,8 @@ Conv2D с группами и depthwise-вариантом, Conv3D, ConvTranspos
 AvgPool1D/2D/3D,
 MaxPool1D/2D/3D, nearest-neighbor 1D/2D/3D upsampling,
 bilinear 2D and trilinear 3D resize,
-BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention,
+BatchNorm, LayerNorm, Dropout, residual-ветви, multi-head self-attention with
+causal KV-cache, integrated RoPE, and rotary cached decoding,
 Transformer-блоки, rotary and fixed sinusoidal positional encoding,
 RNN/LSTM/GRU sequence layers, differentiable `nn.index_select`/`nn.index_add` для
 gather/scatter-add, losses и Adam/SGD. Обучаемая таблица embeddings принимает

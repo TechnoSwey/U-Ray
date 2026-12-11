@@ -594,7 +594,8 @@ rope_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rotary_embedding.ur" 2>&1
 )"
 if [[ "$rope_output" == *"RoPE query shape: [3, 4]"* ]] && \
-    [[ "$rope_output" == *"RoPE key shape: [3, 4]"* ]]; then
+    [[ "$rope_output" == *"RoPE key shape: [3, 4]"* ]] && \
+    [[ "$rope_output" == *"RoPE attention shape: [3, 4]"* ]]; then
     echo "PASS cli_rotary_embedding"
     PASS=$((PASS + 1))
 else

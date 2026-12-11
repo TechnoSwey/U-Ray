@@ -3011,13 +3011,15 @@ class ModuleRegistry:
             return layer
 
         def self_attention_layer(args):
-            if len(args) not in (1, 2, 3):
+            if len(args) not in (1, 2, 3, 4):
                 raise R(
-                    "nn.self_attention_layer ожидает embed_dim, heads?, causal?"
+                    "nn.self_attention_layer ожидает embed_dim, heads?, "
+                    "causal?, rotary?"
                 )
             features = args[0]
             heads = args[1] if len(args) >= 2 else 1
             causal = args[2] if len(args) >= 3 else False
+            rotary = args[3] if len(args) >= 4 else False
             _positive_int("self_attention_layer", features)
             _positive_int("self_attention_layer heads", heads)
             if features % heads:
@@ -3026,11 +3028,19 @@ class ModuleRegistry:
                 )
             if not isinstance(causal, bool):
                 raise R("nn.self_attention_layer: causal должен быть bool")
+            if not isinstance(rotary, bool):
+                raise R("nn.self_attention_layer: rotary должен быть bool")
+            if rotary and (features // heads) % 2:
+                raise R(
+                    "nn.self_attention_layer: rotary требует чётную "
+                    "размерность каждого head"
+                )
             limit = _pymath.sqrt(3.0 / features)
             layer = DictValue()
             layer["kind"] = "self_attention"
             layer["heads"] = heads
             layer["causal"] = causal
+            layer["rotary"] = rotary
             for projection in ("q", "k", "v", "o"):
                 layer[f"W{projection}"] = as_grad_tensor([
                     [
@@ -3107,7 +3117,13 @@ class ModuleRegistry:
             biases = [layer[f"b{name}"] for name in ("q", "k", "v", "o")]
             if padding_mask is None:
                 return sequence.multihead_attention(
-                    weights, biases, layer["heads"], layer["causal"]
+                    weights,
+                    biases,
+                    layer["heads"],
+                    layer["causal"],
+                    rotary=(
+                        layer["rotary"] if "rotary" in layer else False
+                    ),
                 )
             return sequence.multihead_attention(
                 weights,
@@ -3116,6 +3132,9 @@ class ModuleRegistry:
                 layer["causal"],
                 key_padding_mask=padding_mask,
                 query_padding_mask=padding_mask,
+                rotary=(
+                    layer["rotary"] if "rotary" in layer else False
+                ),
             )
 
         def cross_attention_forward(args):
@@ -3186,6 +3205,9 @@ class ModuleRegistry:
                 )
             features = len(token_rows[0]) if token_rows else 0
             heads = layer["heads"]
+            rotary = layer["rotary"] if "rotary" in layer else False
+            if not isinstance(rotary, bool):
+                raise R("nn.self_attention_step: rotary должен быть bool")
             if (
                 not token_rows
                 or features <= 0
@@ -3295,6 +3317,33 @@ class ModuleRegistry:
                 for batch_index, sequence in enumerate(past_value_sequences)
             ]
             depth = features // heads
+            if rotary and depth % 2:
+                raise R(
+                    "nn.self_attention_step: rotary требует чётную "
+                    "размерность каждого head"
+                )
+            if rotary:
+                position = old_length
+                for batch_index in range(batch_size):
+                    for head in range(heads):
+                        start = head * depth
+                        for pair_index in range(depth // 2):
+                            angle = position / (
+                                10000.0 ** (2.0 * pair_index / depth)
+                            )
+                            cosine = _pymath.cos(angle)
+                            sine = _pymath.sin(angle)
+                            index = start + 2 * pair_index
+                            for name in ("q", "k"):
+                                row = projected[name][batch_index]
+                                first = row[index]
+                                second = row[index + 1]
+                                row[index] = (
+                                    first * cosine - second * sine
+                                )
+                                row[index + 1] = (
+                                    first * sine + second * cosine
+                                )
             scale = 1.0 / _pymath.sqrt(depth)
             sequence_length = len(key_sequences[0])
             native_keys = None
@@ -4105,14 +4154,15 @@ class ModuleRegistry:
             return result
 
         def transformer_block_layer(args):
-            if len(args) < 3 or len(args) > 5:
+            if len(args) < 3 or len(args) > 6:
                 raise R(
                     "nn.transformer_block ожидает embed_dim, heads, "
-                    "hidden_dim, dropout?, causal?"
+                    "hidden_dim, dropout?, causal?, rotary?"
                 )
             features, heads, hidden_dim = args[:3]
             dropout_rate = args[3] if len(args) >= 4 else 0.1
             causal = args[4] if len(args) >= 5 else False
+            rotary = args[5] if len(args) >= 6 else False
             _positive_int("transformer_block", features)
             _positive_int("transformer_block heads", heads)
             _positive_int("transformer_block hidden_dim", hidden_dim)
@@ -4123,11 +4173,18 @@ class ModuleRegistry:
                 )
             if not isinstance(causal, bool):
                 raise R("nn.transformer_block: causal должен быть bool")
+            if not isinstance(rotary, bool):
+                raise R("nn.transformer_block: rotary должен быть bool")
+            if rotary and (features // heads) % 2:
+                raise R(
+                    "nn.transformer_block: rotary требует чётную "
+                    "размерность каждого head"
+                )
             layer = DictValue()
             layer["kind"] = "transformer_block"
             layer["norm1"] = layer_norm_layer([features])
             layer["attention"] = self_attention_layer(
-                [features, heads, causal]
+                [features, heads, causal, rotary]
             )
             layer["norm2"] = layer_norm_layer([features])
             layer["ff_layers"] = [
@@ -4139,14 +4196,15 @@ class ModuleRegistry:
             return layer
 
         def transformer_decoder_block(args):
-            if len(args) < 4 or len(args) > 6:
+            if len(args) < 4 or len(args) > 7:
                 raise R(
                     "nn.transformer_decoder_block ожидает query_dim, "
-                    "context_dim, heads, hidden_dim, dropout?, causal?"
+                    "context_dim, heads, hidden_dim, dropout?, causal?, rotary?"
                 )
             query_dim, context_dim, heads, hidden_dim = args[:4]
             dropout_rate = args[4] if len(args) >= 5 else 0.1
             causal = args[5] if len(args) >= 6 else True
+            rotary = args[6] if len(args) >= 7 else False
             _positive_int("transformer_decoder_block query_dim", query_dim)
             _positive_int("transformer_decoder_block context_dim", context_dim)
             _positive_int("transformer_decoder_block heads", heads)
@@ -4163,11 +4221,18 @@ class ModuleRegistry:
                 )
             if not isinstance(causal, bool):
                 raise R("nn.transformer_decoder_block: causal должен быть bool")
+            if not isinstance(rotary, bool):
+                raise R("nn.transformer_decoder_block: rotary должен быть bool")
+            if rotary and (query_dim // heads) % 2:
+                raise R(
+                    "nn.transformer_decoder_block: rotary требует чётную "
+                    "размерность каждого head"
+                )
             layer = DictValue()
             layer["kind"] = "transformer_decoder_block"
             layer["norm1"] = layer_norm_layer([query_dim])
             layer["self_attention"] = self_attention_layer(
-                [query_dim, heads, causal]
+                [query_dim, heads, causal, rotary]
             )
             layer["norm2"] = layer_norm_layer([query_dim])
             layer["cross_attention"] = cross_attention_layer(
@@ -5067,6 +5132,9 @@ class ModuleRegistry:
                         layer["causal"],
                         key_padding_mask=key_padding_mask,
                         query_padding_mask=query_padding_mask,
+                        rotary=(
+                            layer["rotary"] if "rotary" in layer else False
+                        ),
                     )
                 elif kind == "cross_attention":
                     if attention_context is None:

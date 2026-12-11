@@ -7956,6 +7956,7 @@ class GradTensor(Tensor):
         causal=False,
         key_padding_mask=None,
         query_padding_mask=None,
+        rotary=False,
     ):
         """Scaled dot-product self-attention for [sequence, features] inputs."""
         if key_padding_mask is not None or query_padding_mask is not None:
@@ -7967,6 +7968,7 @@ class GradTensor(Tensor):
                 key_padding_mask=key_padding_mask,
                 query_padding_mask=query_padding_mask,
                 causal=causal,
+                rotary=rotary,
             )
         if len(self.shape()) not in (2, 3):
             raise RuntimeErrorUray(
@@ -7977,6 +7979,8 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("multihead_attention: heads должен быть > 0")
         if not isinstance(causal, bool):
             raise RuntimeErrorUray("multihead_attention: causal должен быть bool")
+        if not isinstance(rotary, bool):
+            raise RuntimeErrorUray("multihead_attention: rotary должен быть bool")
         if len(weights) != 4 or len(biases) != 4:
             raise RuntimeErrorUray("multihead_attention ожидает 4 матрицы и 4 bias")
         weights = [as_grad_tensor(value) for value in weights]
@@ -7997,9 +8001,15 @@ class GradTensor(Tensor):
                     "[features, features] и [features]"
                 )
         depth = features // heads
+        if rotary and depth % 2:
+            raise RuntimeErrorUray(
+                "multihead_attention rotary требует чётную размерность head"
+            )
         scale = 1.0 / math.sqrt(depth)
         parents = (self, *weights, *biases)
         native = get_native()
+        if rotary:
+            native = None
         if native is not None:
             output_data, cache = native.multihead_attention_forward(
                 self._data,
@@ -8038,6 +8048,34 @@ class GradTensor(Tensor):
                 )
                 for value in projected
             ]
+            if rotary:
+                def rotate_array(value, inverse=False):
+                    rotated = value.copy()
+                    for position in range(sequence):
+                        for pair_index in range(depth // 2):
+                            angle = position / (
+                                10000.0 ** (2.0 * pair_index / depth)
+                            )
+                            cosine = math.cos(angle)
+                            sine = (
+                                -math.sin(angle)
+                                if inverse
+                                else math.sin(angle)
+                            )
+                            first = value[:, :, position, 2 * pair_index]
+                            second = value[
+                                :, :, position, 2 * pair_index + 1
+                            ]
+                            rotated[:, :, position, 2 * pair_index] = (
+                                first * cosine - second * sine
+                            )
+                            rotated[
+                                :, :, position, 2 * pair_index + 1
+                            ] = first * sine + second * cosine
+                    return rotated
+
+                q = rotate_array(q)
+                k = rotate_array(k)
             scores = (q @ k.transpose(0, 1, 3, 2)) * scale
             future_mask = None
             if causal:
@@ -8091,6 +8129,9 @@ class GradTensor(Tensor):
                     grad_k[:, head] = (
                         grad_score.transpose(0, 2, 1) @ query_head
                     ) * scale
+                if rotary:
+                    grad_q = rotate_array(grad_q, inverse=True)
+                    grad_k = rotate_array(grad_k, inverse=True)
                 grad_projected = [
                     value.transpose(0, 2, 1, 3).reshape(
                         batch_count, sequence, features
@@ -8135,6 +8176,40 @@ class GradTensor(Tensor):
                 [row[head * depth:(head + 1) * depth] for row in projected[1]]
                 for head in range(heads)
             ]
+            if rotary:
+                def rotate_sequence(sequence_values, inverse=False):
+                    rotated = [list(row) for row in sequence_values]
+                    for position in range(sequence):
+                        for pair_index in range(depth // 2):
+                            angle = position / (
+                                10000.0 ** (2.0 * pair_index / depth)
+                            )
+                            cosine = math.cos(angle)
+                            sine = (
+                                -math.sin(angle)
+                                if inverse
+                                else math.sin(angle)
+                            )
+                            first = sequence_values[position][2 * pair_index]
+                            second = sequence_values[position][
+                                2 * pair_index + 1
+                            ]
+                            rotated[position][2 * pair_index] = (
+                                first * cosine - second * sine
+                            )
+                            rotated[position][2 * pair_index + 1] = (
+                                first * sine + second * cosine
+                            )
+                    return rotated
+
+                query_heads = [
+                    rotate_sequence(head_values)
+                    for head_values in query_heads
+                ]
+                key_heads = [
+                    rotate_sequence(head_values)
+                    for head_values in key_heads
+                ]
             value_heads = [
                 [row[head * depth:(head + 1) * depth] for row in projected[2]]
                 for head in range(heads)
@@ -8227,6 +8302,15 @@ class GradTensor(Tensor):
                     grad_key_heads.append(_scale_data(
                         _matmul(_transpose(grad_score), query_head), scale
                     ))
+                if rotary:
+                    grad_query_heads = [
+                        rotate_sequence(head_values, inverse=True)
+                        for head_values in grad_query_heads
+                    ]
+                    grad_key_heads = [
+                        rotate_sequence(head_values, inverse=True)
+                        for head_values in grad_key_heads
+                    ]
                 grad_projected = []
                 for head_groups in (
                     grad_query_heads, grad_key_heads, grad_value_heads
@@ -8275,6 +8359,7 @@ class GradTensor(Tensor):
         key_padding_mask=None,
         query_padding_mask=None,
         causal=False,
+        rotary=False,
     ):
         """Multi-head attention with separate query and key/value sequences.
 
@@ -8300,6 +8385,10 @@ class GradTensor(Tensor):
         if not isinstance(causal, bool):
             raise RuntimeErrorUray(
                 "multihead_cross_attention: causal должен быть bool"
+            )
+        if not isinstance(rotary, bool):
+            raise RuntimeErrorUray(
+                "multihead_cross_attention: rotary должен быть bool"
             )
         squeeze_batch = len(query_shape) == 2
         if squeeze_batch:
@@ -8387,6 +8476,10 @@ class GradTensor(Tensor):
             query_padding_mask, query_length, "query_padding_mask"
         )
         depth = query_features // heads
+        if rotary and depth % 2:
+            raise RuntimeErrorUray(
+                "multihead_cross_attention rotary требует чётную размерность head"
+            )
         scale = 1.0 / math.sqrt(depth)
         weight_data = [weight.data for weight in weights]
         bias_data = [bias.data for bias in biases]
@@ -8396,6 +8489,34 @@ class GradTensor(Tensor):
                 _matmul(rows, weight), bias, lambda left, right: left + right
             )
 
+        def rotate_rows(rows, inverse=False):
+            if not rotary:
+                return [list(row) for row in rows]
+            rotated = [list(row) for row in rows]
+            for position in range(len(rows)):
+                for head in range(heads):
+                    start = head * depth
+                    for pair_index in range(depth // 2):
+                        angle = position / (
+                            10000.0 ** (2.0 * pair_index / depth)
+                        )
+                        cosine = math.cos(angle)
+                        sine = (
+                            -math.sin(angle)
+                            if inverse
+                            else math.sin(angle)
+                        )
+                        index = start + pair_index * 2
+                        first = rows[position][index]
+                        second = rows[position][index + 1]
+                        rotated[position][index] = (
+                            first * cosine - second * sine
+                        )
+                        rotated[position][index + 1] = (
+                            first * sine + second * cosine
+                        )
+            return rotated
+
         outputs = []
         caches = []
         for batch_index in range(batch_count):
@@ -8404,6 +8525,8 @@ class GradTensor(Tensor):
             projected_query = project(query_rows, weight_data[0], bias_data[0])
             projected_key = project(context_rows, weight_data[1], bias_data[1])
             projected_value = project(context_rows, weight_data[2], bias_data[2])
+            projected_query = rotate_rows(projected_query)
+            projected_key = rotate_rows(projected_key)
             query_heads = [
                 [
                     row[head * depth:(head + 1) * depth]
@@ -8581,6 +8704,12 @@ class GradTensor(Tensor):
                         grad_projected_value[key_index][start:end] = (
                             grad_value[key_index]
                         )
+                grad_projected_query = rotate_rows(
+                    grad_projected_query, inverse=True
+                )
+                grad_projected_key = rotate_rows(
+                    grad_projected_key, inverse=True
+                )
                 grad_weights[0] = _add_data(
                     grad_weights[0],
                     _matmul(_transpose(query_rows), grad_projected_query),

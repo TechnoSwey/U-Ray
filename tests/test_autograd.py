@@ -1918,6 +1918,29 @@ class AutogradTests(unittest.TestCase):
         batched_result = self.nn.members["rotary_embedding"].fn([batched])
         self.assertEqual(batched_result.shape(), [1, 2, 2])
 
+    def test_rotary_self_attention_gradients_match_finite_difference(self):
+        self.nn.members["rand_seed"].fn([718])
+        layer = self.nn.members["self_attention_layer"].fn(
+            [4, 2, True, True]
+        )
+        input_data = [
+            [0.2, -0.1, 0.4, 0.3],
+            [-0.3, 0.5, 0.1, -0.2],
+        ]
+        inputs = GradTensor(input_data, True)
+        result = self.nn.members["self_attention_forward"].fn(
+            [layer, inputs]
+        )
+        result.sum_all().backward()
+        numeric = _finite_difference(
+            lambda value: self.nn.members[
+                "self_attention_forward"
+            ].fn([layer, GradTensor(value)]).sum_all().item(),
+            input_data,
+            [1, 2],
+        )
+        self.assertAlmostEqual(inputs.grad[1][2], numeric, places=5)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]
@@ -5201,6 +5224,90 @@ class AutogradTests(unittest.TestCase):
                     self.nn.members["self_attention_step"].fn(
                         [noncausal, sequence[0]]
                     )
+
+                rotary_attention = self.nn.members[
+                    "self_attention_layer"
+                ].fn([4, 2, True, True])
+                full_rotary = self.nn.members[
+                    "self_attention_forward"
+                ].fn([rotary_attention, sequence])
+                masked_rotary = self.nn.members[
+                    "self_attention_forward"
+                ].fn([rotary_attention, sequence, [False, False, True]])
+                self.assertEqual(masked_rotary.data[-1], [0.0] * 4)
+                rotary_cache = None
+                rotary_streamed = []
+                for token in sequence:
+                    result = self.nn.members["self_attention_step"].fn(
+                        [rotary_attention, token, rotary_cache]
+                        if rotary_cache is not None
+                        else [rotary_attention, token]
+                    )
+                    rotary_cache = result["cache"]
+                    rotary_streamed.append(result["output"].to_list())
+                for expected, actual in zip(
+                    full_rotary.data, rotary_streamed
+                ):
+                    for left, right in zip(expected, actual):
+                        self.assertAlmostEqual(left, right, places=11)
+
+                full_rotary_batch = self.nn.members[
+                    "self_attention_forward"
+                ].fn([rotary_attention, batch])
+                rotary_batch_cache = None
+                rotary_batch_streamed = [[] for _ in batch]
+                for time_index in range(len(sequence)):
+                    token_batch = [
+                        sample[time_index] for sample in batch
+                    ]
+                    result = self.nn.members["self_attention_step"].fn(
+                        [
+                            rotary_attention,
+                            token_batch,
+                            rotary_batch_cache,
+                        ]
+                        if rotary_batch_cache is not None
+                        else [rotary_attention, token_batch]
+                    )
+                    rotary_batch_cache = result["cache"]
+                    for batch_index, row in enumerate(
+                        result["output"].to_list()
+                    ):
+                        rotary_batch_streamed[batch_index].append(row)
+                for sample_expected, sample_actual in zip(
+                    full_rotary_batch.data, rotary_batch_streamed
+                ):
+                    for expected, actual in zip(
+                        sample_expected, sample_actual
+                    ):
+                        for left, right in zip(expected, actual):
+                            self.assertAlmostEqual(left, right, places=11)
+
+                rotary_block = self.nn.members["transformer_block"].fn(
+                    [4, 2, 8, 0.0, True, True]
+                )
+                full_rotary_block = self.nn.members[
+                    "forward_layers"
+                ].fn([self.nn.members["sequential"].fn([[rotary_block]]), sequence])
+                rotary_block_cache = None
+                rotary_block_streamed = []
+                for token in sequence:
+                    result = self.nn.members[
+                        "transformer_block_step"
+                    ].fn(
+                        [rotary_block, token, rotary_block_cache]
+                        if rotary_block_cache is not None
+                        else [rotary_block, token]
+                    )
+                    rotary_block_cache = result["cache"]
+                    rotary_block_streamed.append(
+                        result["output"].to_list()
+                    )
+                for expected, actual in zip(
+                    full_rotary_block.data, rotary_block_streamed
+                ):
+                    for left, right in zip(expected, actual):
+                        self.assertAlmostEqual(left, right, places=10)
 
     def test_stacked_transformer_decoder_step_tracks_position_and_per_block_cache(self):
         token_batches = [
