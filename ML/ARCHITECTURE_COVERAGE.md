@@ -35,7 +35,7 @@
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Основа есть | Full differentiable controller integration |
 | 13 | Спайковые сети | Частично | Heterosynaptic plasticity and broader STDP variants |
-| 14 | Физика и дифференциальные уравнения | Пробел | Дифференцирование по входу и численные ODE-решатели |
+| 14 | Физика и дифференциальные уравнения | Частично | Adaptive/stiff ODE solvers and higher-order input derivatives |
 | 15 | State Space Models | Частично | Compiled parallel scan and structured long-sequence kernels |
 | 16 | Liquid-сети | Пробел | Непрерывное время и обучаемая динамика состояния |
 | 17 | Гибридные сети | Частично | Примитивы из соответствующих базовых семейств |
@@ -106,6 +106,10 @@ parameters. Dense state transitions are available through
 prefix implementation through `nn.ssm_associative_scan`; its current pure-CPU
 runtime executes the scan stages serially. Compiled parallel and structured
 long-sequence kernels remain open.
+Neural ODEs have a fixed-step RK4 solver for a trainable tanh dense vector
+field through `nn.neural_ode_rk4`, with BPTT gradients for the initial state
+and field parameters. Adaptive/stiff solvers and derivatives with respect to
+time or solver controls remain open.
 Affine normalizing flow получил обратимый и differentiable coupling transform,
 Gaussian log-density и end-to-end maximum-likelihood обучение. Добавлен
 RealNVP-style conditioned affine block и MAF с causal conditioner получили

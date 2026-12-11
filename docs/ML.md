@@ -147,6 +147,7 @@ nn.ssm_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
 nn.ssm_associative_scan(inputs, input_kernel, decay, output_kernel, initial_state=None)
 nn.selective_ssm_scan(inputs, input_kernel, decay_kernel, output_kernel, initial_state=None)
 nn.ssm_linear_scan(inputs, input_kernel, transition, output_kernel, initial_state=None)
+nn.neural_ode_rk4(initial_state, field_kernel, field_bias, dt, steps)
 nn.lif_step(membrane, current, decay=0.9, threshold=1.0, surrogate_slope=1.0)
 nn.stdp_step(weights, pre_trace, post_trace, pre_spikes, post_spikes, ...)
 nn.actnorm_init(batch, epsilon=1e-6)
@@ -249,6 +250,7 @@ write на компактной матрице слотов.
 `ssm_associative_scan.ur` обучает ту же модель через prefix-scan вариант.
 `selective_ssm.ur` обучает input-selective state-space sequence model.
 `ssm_linear_scan.ur` обучает SSM с полной transition matrix.
+`neural_ode_rk4.ur` обучает параметры vector field через RK4 trajectory loss.
 `memory_update` также предоставляет NTM-style erase/add обновление с
 дифференцируемыми attention, erase и add векторами.
 `memory_link_update` обновляет temporal-link matrix и precedence vector при
@@ -275,6 +277,9 @@ associative prefix composition; текущий pure-CPU runtime выполняе
 state channel и также обучает recurrence через BPTT.
 `ssm_linear_scan` использует полную dense transition matrix вместо diagonal
 decay vector и сохраняет BPTT через все state-to-state связи.
+`neural_ode_rk4` интегрирует обучаемое tanh-векторное поле фиксированным шагом
+RK4 и дифференцирует через все шаги к начальному состоянию и параметрам поля.
+Это reference CPU-путь без adaptive step-size или stiff solver.
 
 `rbm_cd` выполняет stochastic CD-k: Bernoulli Gibbs sampling, положительную
 и отрицательную фазу, обновление весов и обоих bias. `gibbs_steps=1` задаёт

@@ -577,6 +577,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+neural_ode_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/neural_ode_rk4.ur" 2>&1
+)"
+if [[ "$neural_ode_output" == *"Neural ODE final-state shape: [2]"* ]] && \
+    [[ "$neural_ode_output" == *"Neural ODE field-kernel shape: [2, 2]"* ]]; then
+    echo "PASS cli_neural_ode_rk4"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_neural_ode_rk4"
+    echo "$neural_ode_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

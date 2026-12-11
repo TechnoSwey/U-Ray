@@ -1852,6 +1852,51 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(initial_state.grad[0], 1.6)
         self.assertAlmostEqual(initial_state.grad[1], 1.4)
 
+    def test_neural_ode_rk4_gradients_match_finite_differences(self):
+        state_data = [0.2]
+        kernel_data = [[0.3]]
+        bias_data = [0.1]
+        state = GradTensor(state_data, True)
+        kernel = GradTensor(kernel_data, True)
+        bias = GradTensor(bias_data, True)
+        output = self.nn.members["neural_ode_rk4"].fn([
+            state,
+            kernel,
+            bias,
+            0.05,
+            3,
+        ])
+        output.sum_all().backward()
+
+        def evaluate(state_values, kernel_values, bias_values):
+            result = self.nn.members["neural_ode_rk4"].fn([
+                GradTensor(state_values),
+                GradTensor(kernel_values),
+                GradTensor(bias_values),
+                0.05,
+                3,
+            ])
+            return result.data[0]
+
+        state_numeric = _finite_difference(
+            lambda value: evaluate(value, kernel_data, bias_data),
+            state_data,
+            [0],
+        )
+        kernel_numeric = _finite_difference(
+            lambda value: evaluate(state_data, value, bias_data),
+            kernel_data,
+            [0, 0],
+        )
+        bias_numeric = _finite_difference(
+            lambda value: evaluate(state_data, kernel_data, value),
+            bias_data,
+            [0],
+        )
+        self.assertAlmostEqual(state.grad[0], state_numeric, places=6)
+        self.assertAlmostEqual(kernel.grad[0][0], kernel_numeric, places=6)
+        self.assertAlmostEqual(bias.grad[0], bias_numeric, places=6)
+
     def test_rbm_meanfield_cd1_updates_parameters(self):
         visible = [1.0, 0.0, 1.0]
         weights = [[0.1, -0.2], [0.2, 0.3], [-0.1, 0.1]]

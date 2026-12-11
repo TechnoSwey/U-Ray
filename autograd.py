@@ -7698,6 +7698,185 @@ class GradTensor(Tensor):
             ),
         ]
 
+    @staticmethod
+    def neural_ode_rk4(initial_state, field_kernel, field_bias, dt, steps):
+        initial_state = as_grad_tensor(initial_state)
+        field_kernel = as_grad_tensor(field_kernel)
+        field_bias = as_grad_tensor(field_bias)
+        state_shape = initial_state.shape()
+        kernel_shape = field_kernel.shape()
+        if (
+            len(state_shape) != 1
+            or state_shape[0] <= 0
+            or kernel_shape != [state_shape[0], state_shape[0]]
+            or field_bias.shape() != state_shape
+        ):
+            raise RuntimeErrorUray(
+                "neural_ode_rk4 ожидает state [hidden], "
+                "field_kernel [hidden,hidden] и field_bias [hidden]"
+            )
+        if not isinstance(dt, (int, float)) or isinstance(dt, bool):
+            raise RuntimeErrorUray("neural_ode_rk4 dt должен быть числом")
+        if (
+            not isinstance(steps, int)
+            or isinstance(steps, bool)
+            or steps < 1
+            or steps > 4096
+        ):
+            raise RuntimeErrorUray(
+                "neural_ode_rk4 steps должен быть целым числом от 1 до 4096"
+            )
+        dt = float(dt)
+        if not math.isfinite(dt) or dt == 0.0:
+            raise RuntimeErrorUray(
+                "neural_ode_rk4 dt должен быть конечным ненулевым числом"
+            )
+        state_size = state_shape[0]
+        state_values = _flatten(initial_state.data)
+        kernel_values = _flatten(field_kernel.data)
+        bias_values = _flatten(field_bias.data)
+        if any(
+            not math.isfinite(value)
+            for value in state_values + kernel_values + bias_values
+        ):
+            raise RuntimeErrorUray(
+                "neural_ode_rk4 требует конечные значения"
+            )
+
+        def vector_field(state):
+            return [
+                math.tanh(
+                    sum(
+                        kernel_values[row * state_size + column]
+                        * state[column]
+                        for column in range(state_size)
+                    )
+                    + bias_values[row]
+                )
+                for row in range(state_size)
+            ]
+
+        records = []
+        state = list(state_values)
+        half_dt = dt * 0.5
+        for _ in range(steps):
+            k1 = vector_field(state)
+            state2 = [
+                state[index] + half_dt * k1[index]
+                for index in range(state_size)
+            ]
+            k2 = vector_field(state2)
+            state3 = [
+                state[index] + half_dt * k2[index]
+                for index in range(state_size)
+            ]
+            k3 = vector_field(state3)
+            state4 = [
+                state[index] + dt * k3[index]
+                for index in range(state_size)
+            ]
+            k4 = vector_field(state4)
+            next_state = [
+                state[index]
+                + dt
+                / 6.0
+                * (
+                    k1[index]
+                    + 2.0 * k2[index]
+                    + 2.0 * k3[index]
+                    + k4[index]
+                )
+                for index in range(state_size)
+            ]
+            records.append(
+                (
+                    list(state),
+                    k1,
+                    state2,
+                    k2,
+                    state3,
+                    k3,
+                    state4,
+                    k4,
+                )
+            )
+            state = next_state
+        if any(not math.isfinite(value) for value in state):
+            raise RuntimeErrorUray("neural_ode_rk4 output переполнен")
+
+        def backward(gradient):
+            grad_kernel = [0.0] * len(kernel_values)
+            grad_bias = [0.0] * len(bias_values)
+            grad_state = _flatten(gradient)
+            for record in reversed(records):
+                (
+                    state0,
+                    k1,
+                    state2,
+                    k2,
+                    state3,
+                    k3,
+                    state4,
+                    k4,
+                ) = record
+                grad_state0 = list(grad_state)
+                grad_k1 = [dt / 6.0 * value for value in grad_state]
+                grad_k2 = [dt / 3.0 * value for value in grad_state]
+                grad_k3 = [dt / 3.0 * value for value in grad_state]
+                grad_k4 = [dt / 6.0 * value for value in grad_state]
+
+                def backward_field(field_input, field_output, grad_field):
+                    grad_pre_activation = [
+                        grad_field[index]
+                        * (1.0 - field_output[index] * field_output[index])
+                        for index in range(state_size)
+                    ]
+                    grad_input = [0.0] * state_size
+                    for row in range(state_size):
+                        grad_bias[row] += grad_pre_activation[row]
+                        for column in range(state_size):
+                            kernel_index = row * state_size + column
+                            grad_kernel[kernel_index] += (
+                                grad_pre_activation[row]
+                                * field_input[column]
+                            )
+                            grad_input[column] += (
+                                kernel_values[kernel_index]
+                                * grad_pre_activation[row]
+                            )
+                    return grad_input
+
+                grad_state4 = backward_field(state4, k4, grad_k4)
+                for index in range(state_size):
+                    grad_state0[index] += grad_state4[index]
+                    grad_k3[index] += dt * grad_state4[index]
+
+                grad_state3 = backward_field(state3, k3, grad_k3)
+                for index in range(state_size):
+                    grad_state0[index] += grad_state3[index]
+                    grad_k2[index] += half_dt * grad_state3[index]
+
+                grad_state2 = backward_field(state2, k2, grad_k2)
+                for index in range(state_size):
+                    grad_state0[index] += grad_state2[index]
+                    grad_k1[index] += half_dt * grad_state2[index]
+
+                grad_state1 = backward_field(state0, k1, grad_k1)
+                for index in range(state_size):
+                    grad_state0[index] += grad_state1[index]
+                grad_state = grad_state0
+            return (
+                _from_flat(grad_state, state_shape),
+                _from_flat(grad_kernel, kernel_shape),
+                _from_flat(grad_bias, state_shape),
+            )
+
+        return initial_state._result_owned(
+            _from_flat(state, state_shape),
+            (initial_state, field_kernel, field_bias),
+            backward,
+        )
+
     def multihead_attention(
         self,
         weights,

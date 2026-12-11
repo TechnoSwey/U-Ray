@@ -439,6 +439,27 @@ class ModuleRegistry:
                 initial_state,
             )
 
+        def neural_ode_rk4(args):
+            if len(args) != 5:
+                raise R(
+                    "nn.neural_ode_rk4 ожидает initial_state, "
+                    "field_kernel, field_bias, dt, steps"
+                )
+            state, kernel, bias = [
+                _grad_operand("neural_ode_rk4", value)
+                for value in args[:3]
+            ]
+            dt = som_number(args[3], "nn.neural_ode_rk4: dt")
+            steps = args[4]
+            if not isinstance(steps, int) or isinstance(steps, bool):
+                raise R("nn.neural_ode_rk4: steps должен быть целым числом")
+            try:
+                return GradTensor.neural_ode_rk4(
+                    state, kernel, bias, dt, steps
+                )
+            except RuntimeErrorUray as error:
+                raise R(str(error))
+
         def memory_usage_update(args):
             if len(args) not in (3, 4):
                 raise R(
@@ -9003,6 +9024,9 @@ class ModuleRegistry:
             ),
             "ssm_linear_scan": Builtin(
                 "ssm_linear_scan", ssm_linear_scan
+            ),
+            "neural_ode_rk4": Builtin(
+                "neural_ode_rk4", neural_ode_rk4
             ),
             "memory_usage_update": Builtin(
                 "memory_usage_update", memory_usage_update
