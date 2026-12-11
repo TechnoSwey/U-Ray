@@ -23,7 +23,7 @@
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
 | 1 | Классические сети | Основа есть | Специализированные семейства и полноценные train/eval workflows |
-| 2 | Transformer | Частично | Cache-aware training, variable-length encoder-decoder, temperature/top-k/top-p sampling |
+| 2 | Transformer | Частично | Cache-aware training, variable-length encoder-decoder and beam/speculative decoding |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |

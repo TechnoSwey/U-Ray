@@ -4336,13 +4336,16 @@ class ModuleRegistry:
             return result
 
         def generate_tokens(args):
-            if len(args) not in (3, 4):
+            if len(args) < 3 or len(args) > 7:
                 raise R(
                     "nn.generate_tokens ожидает model, prompt, "
-                    "max_new_tokens и eos_token?"
+                    "max_new_tokens, eos_token?, temperature?, top_k? и top_p?"
                 )
             model, prompt, max_new_tokens = args[:3]
-            eos_token = args[3] if len(args) == 4 else None
+            eos_token = args[3] if len(args) >= 4 else None
+            temperature = args[4] if len(args) >= 5 else 0.0
+            top_k = args[5] if len(args) >= 6 else 0
+            top_p = args[6] if len(args) >= 7 else 1.0
             if (
                 not isinstance(model, DictValue)
                 or "kind" not in model
@@ -4374,6 +4377,34 @@ class ModuleRegistry:
                 raise R(
                     "nn.generate_tokens: eos_token должен быть "
                     "неотрицательным целым числом"
+                )
+            if (
+                not isinstance(temperature, (int, float))
+                or isinstance(temperature, bool)
+                or not _pymath.isfinite(temperature)
+                or temperature < 0
+            ):
+                raise R(
+                    "nn.generate_tokens: temperature должен быть "
+                    "неотрицательным конечным числом"
+                )
+            if (
+                not isinstance(top_k, int)
+                or isinstance(top_k, bool)
+                or top_k < 0
+            ):
+                raise R(
+                    "nn.generate_tokens: top_k должен быть "
+                    "неотрицательным целым числом"
+                )
+            if (
+                not isinstance(top_p, (int, float))
+                or isinstance(top_p, bool)
+                or not _pymath.isfinite(top_p)
+                or not 0 < top_p <= 1
+            ):
+                raise R(
+                    "nn.generate_tokens: top_p должен быть в интервале (0, 1]"
                 )
             if isinstance(prompt, Tensor):
                 prompt = prompt.to_list()
@@ -4437,6 +4468,69 @@ class ModuleRegistry:
                     "выходной модели"
                 )
 
+            def select_token(row):
+                if temperature == 0:
+                    return max(
+                        range(len(row)), key=lambda token_id: row[token_id]
+                    )
+                maximum = max(row)
+                try:
+                    scores = [
+                        (value - maximum) / temperature for value in row
+                    ]
+                except OverflowError:
+                    raise R(
+                        "nn.generate_tokens: temperature слишком мала для logits"
+                    )
+                if any(_pymath.isnan(score) for score in scores):
+                    raise R(
+                        "nn.generate_tokens: temperature создала "
+                        "некорректные sampling logits"
+                    )
+                candidates = sorted(
+                    range(len(scores)),
+                    key=lambda token_id: scores[token_id],
+                    reverse=True,
+                )
+                if top_k:
+                    candidates = candidates[:top_k]
+                candidate_max = max(
+                    scores[token_id] for token_id in candidates
+                )
+                probabilities = [
+                    _pymath.exp(scores[token_id] - candidate_max)
+                    for token_id in candidates
+                ]
+                total = sum(probabilities)
+                if not total or not _pymath.isfinite(total):
+                    raise R(
+                        "nn.generate_tokens: sampling softmax неустойчив"
+                    )
+                probabilities = [
+                    probability / total for probability in probabilities
+                ]
+                if top_p < 1:
+                    kept_candidates = []
+                    kept_probabilities = []
+                    cumulative = 0.0
+                    for token_id, probability in zip(
+                        candidates, probabilities
+                    ):
+                        kept_candidates.append(token_id)
+                        kept_probabilities.append(probability)
+                        cumulative += probability
+                        if cumulative >= top_p:
+                            break
+                    candidates = kept_candidates
+                    probabilities = kept_probabilities
+                draw = _pyrandom.random() * sum(probabilities)
+                cumulative = 0.0
+                for token_id, probability in zip(candidates, probabilities):
+                    cumulative += probability
+                    if draw < cumulative:
+                        return token_id
+                return candidates[-1]
+
             generated = [[] for _ in prompts]
             finished = [False] * batch_size
             for _ in range(max_new_tokens):
@@ -4463,9 +4557,7 @@ class ModuleRegistry:
                             "nn.generate_tokens: logits содержат некорректные "
                             "значения"
                         )
-                    next_tokens.append(max(
-                        range(len(row)), key=lambda token_id: row[token_id]
-                    ))
+                    next_tokens.append(select_token(row))
                 result = transformer_decoder_step(
                     [model, next_tokens, cache, active]
                 )

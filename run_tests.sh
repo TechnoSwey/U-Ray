@@ -632,6 +632,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+sampling_generation_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/transformer_generate_sampling.ur" 2>&1
+)"
+if [[ "$sampling_generation_output" == *"Sampled token IDs:"* ]] && \
+    [[ "$sampling_generation_output" == *"Finished by EOS:"* ]]; then
+    echo "PASS cli_transformer_generate_sampling"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_transformer_generate_sampling"
+    echo "$sampling_generation_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

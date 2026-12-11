@@ -701,14 +701,18 @@ inference-only: cache и результат отрезаны от графа aut
 projected cache; Python backend сохраняет fallback. Для decoder-only модели см.
 `examples/transformer_kv_cache.ur`.
 
-Для greedy autoregressive generation доступен
-`nn.generate_tokens(model, prompt, max_new_tokens, eos_token?)`. `prompt` может
-быть одним token-вектором или batch token-векторов разной длины; функция
-обрабатывает padding через per-example cache mask, выбирает argmax и останавливает
-каждый пример после EOS. Результат содержит только новые token ID в `tokens`,
-флаги `finished` и cache после prompt и сгенерированных tokens. Это inference-only
-greedy API: sampling с temperature/top-k/top-p и обучение с cache пока не входят.
-Пример: `examples/transformer_generate_greedy.ur`.
+Для autoregressive generation доступен
+`nn.generate_tokens(model, prompt, max_new_tokens, eos_token?, temperature?,
+top_k?, top_p?)`. `prompt` может быть одним token-вектором или batch token-
+векторов разной длины; функция обрабатывает padding через per-example cache
+mask и останавливает каждый пример после EOS. `temperature=0` выбирает greedy
+argmax; положительная temperature включает sampling, `top_k=0` отключает top-k,
+`top_p=1` отключает nucleus-фильтр. `nn.rand_seed` делает sampling
+воспроизводимым. Результат содержит только новые token ID в `tokens`, флаги
+`finished` и cache после prompt и сгенерированных tokens. API inference-only;
+обучение с cache пока не входит. Примеры:
+`examples/transformer_generate_greedy.ur` и
+`examples/transformer_generate_sampling.ur`.
 
 ```uray
 model = nn.sequential([

@@ -5570,6 +5570,52 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["generate_tokens"].fn([model, [[1]], -1])
 
+    def test_token_sampling_supports_top_k_top_p_and_seeded_runs(self):
+        self.nn.members["rand_seed"].fn([732])
+        output_layer = self.nn.members["linear_layer"].fn([4, 6])
+        output_layer["W"]._data = [[0.0] * 4 for _ in range(6)]
+        output_layer["b"]._data = [
+            0.0, 1.0, 2.0, 3.0, 4.0, 5.0
+        ]
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["embedding_layer"].fn([8, 4]),
+            self.nn.members["positional_encoding_layer"].fn([8, 4]),
+            self.nn.members["transformer_block"].fn(
+                [4, 2, 8, 0.0, True, True]
+            ),
+            output_layer,
+        ]])
+
+        def generate(seed, top_k, top_p):
+            self.nn.members["rand_seed"].fn([seed])
+            return self.nn.members["generate_tokens"].fn([
+                model, [[1, 2]], 6, None, 1.0, top_k, top_p,
+            ])
+
+        first = generate(733, 2, 1.0)
+        second = generate(733, 2, 1.0)
+        self.assertEqual(first["tokens"], second["tokens"])
+        self.assertEqual(len(first["tokens"][0]), 6)
+        self.assertTrue(
+            all(token in (4, 5) for token in first["tokens"][0])
+        )
+        top_k_one = self.nn.members["generate_tokens"].fn([
+            model, [[1]], 3, None, 0.8, 1, 1.0,
+        ])
+        self.assertEqual(top_k_one["tokens"], [[5, 5, 5]])
+        top_p_narrow = self.nn.members["generate_tokens"].fn([
+            model, [[1]], 3, None, 1.0, 0, 0.5,
+        ])
+        self.assertEqual(top_p_narrow["tokens"], [[5, 5, 5]])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["generate_tokens"].fn([
+                model, [[1]], 1, None, 1.0, -1, 1.0,
+            ])
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["generate_tokens"].fn([
+                model, [[1]], 1, None, 1.0, 0, 0.0,
+            ])
+
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]
         contexts = [
