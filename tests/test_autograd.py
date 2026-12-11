@@ -5309,6 +5309,65 @@ class AutogradTests(unittest.TestCase):
                     for left, right in zip(expected, actual):
                         self.assertAlmostEqual(left, right, places=10)
 
+    def test_variable_length_batched_attention_cache_matches_masked_forward(self):
+        batch = [
+            [
+                [0.1, 0.2, -0.1, 0.4],
+                [0.5, -0.2, 0.3, 0.7],
+                [-0.3, 0.6, 0.8, -0.4],
+            ],
+            [
+                [-0.3, 0.2, 0.6, 0.4],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+        ]
+        mask = [[False, False, False], [False, True, True]]
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([728])
+                layer = self.nn.members["self_attention_layer"].fn(
+                    [4, 2, True, True]
+                )
+                full = self.nn.members["self_attention_forward"].fn(
+                    [layer, batch, mask]
+                )
+                cache = None
+                streamed = [[], []]
+                active_steps = (
+                    [True, True],
+                    [True, False],
+                    [True, False],
+                )
+                for time_index, active in enumerate(active_steps):
+                    tokens = [
+                        batch[batch_index][time_index]
+                        for batch_index in range(2)
+                    ]
+                    result = self.nn.members["self_attention_step"].fn(
+                        [layer, tokens, active]
+                        if cache is None
+                        else [layer, tokens, cache, active]
+                    )
+                    cache = result["cache"]
+                    rows = result["output"].to_list()
+                    for batch_index in range(2):
+                        if active[batch_index]:
+                            streamed[batch_index].append(rows[batch_index])
+                        else:
+                            self.assertEqual(rows[batch_index], [0.0] * 4)
+                self.assertEqual(cache["lengths"], [3, 1])
+                self.assertEqual(len(cache["keys"][0]), 3)
+                self.assertEqual(len(cache["keys"][1]), 1)
+                for batch_index, valid_length in enumerate((3, 1)):
+                    for expected, actual in zip(
+                        full.data[batch_index][:valid_length],
+                        streamed[batch_index],
+                    ):
+                        for left, right in zip(expected, actual):
+                            self.assertAlmostEqual(left, right, places=11)
+
     def test_stacked_transformer_decoder_step_tracks_position_and_per_block_cache(self):
         token_batches = [
             [1, 3, 4, 0],
@@ -5368,6 +5427,71 @@ class AutogradTests(unittest.TestCase):
                             streamed[batch_index][time_index],
                         ):
                             self.assertAlmostEqual(expected, actual, places=12)
+
+    def test_transformer_decoder_step_tracks_per_example_lengths(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([729])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([10, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([6, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 5]),
+                ]])
+                batch_tokens = [[1, 4], [2, 0], [3, 5]]
+                active_steps = [
+                    [True, True],
+                    [True, False],
+                    [True, True],
+                ]
+                cache = None
+                batch_outputs = [[], []]
+                for tokens, active in zip(batch_tokens, active_steps):
+                    result = self.nn.members[
+                        "transformer_decoder_step"
+                    ].fn(
+                        [model, tokens, active]
+                        if cache is None
+                        else [model, tokens, cache, active]
+                    )
+                    cache = result["cache"]
+                    rows = result["output"].to_list()
+                    for batch_index in range(2):
+                        if active[batch_index]:
+                            batch_outputs[batch_index].append(
+                                rows[batch_index]
+                            )
+                self.assertEqual(cache["positions"], [3, 2])
+                self.assertEqual(
+                    [
+                        attention_cache["lengths"]
+                        for attention_cache in cache["attention_caches"]
+                    ],
+                    [[3, 2]],
+                )
+                for batch_index, tokens in enumerate(([1, 2, 3], [4, 5])):
+                    individual_cache = None
+                    individual_outputs = []
+                    for token in tokens:
+                        result = self.nn.members[
+                            "transformer_decoder_step"
+                        ].fn(
+                            [model, token, individual_cache]
+                            if individual_cache is not None
+                            else [model, token]
+                        )
+                        individual_cache = result["cache"]
+                        individual_outputs.append(
+                            result["output"].to_list()
+                        )
+                    for batch_row, individual_row in zip(
+                        batch_outputs[batch_index], individual_outputs
+                    ):
+                        for left, right in zip(batch_row, individual_row):
+                            self.assertAlmostEqual(left, right, places=11)
 
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]

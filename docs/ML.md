@@ -676,8 +676,10 @@ options пока не поддерживаются для multi-input training. 
 `examples/cross_attention_training.ur`. Прямой одинарный градиентный шаг остаётся
 в `examples/cross_attention.ur`.
 
-Для incremental inference доступны `nn.transformer_decoder_step(model, token,
-cache?), а для encoder–decoder — `nn.encoder_decoder_step(model, token, context,
+Для incremental inference доступны `nn.self_attention_step(layer, token,
+cache?, active_mask?)`, `nn.transformer_block_step(block, token, cache?,
+active_mask?)` и `nn.transformer_decoder_step(model, token, cache?,
+active_mask?)`; для encoder–decoder — `nn.encoder_decoder_step(model, token, context,
 context_key_padding_mask?, cache?)` и
 `nn.transformer_decoder_block_step(block, token, context,
 context_key_padding_mask?, cache?)`. Model-level API хранит отдельный self-
@@ -688,9 +690,13 @@ attention K/V cache и encoder-context K/V cache для каждого causal de
 
 Cache привязан к тому же объекту модели, весам и неизменённому объекту encoder
 context; передавай следующий cache обратно и не меняй эти данные между шагами.
-Batch decoding сейчас требует синхронную длину всех примеров. API inference-only:
-cache и результат отрезаны от графа autograd. Обучение с cache и
-variable-length batched decoding пока отсутствуют. Native backend использует
+Decoder-only API принимает `active_mask` — bool-вектор по batch: `true` добавляет
+токен в KV-cache и увеличивает позицию только этого примера, `false` оставляет
+его cache неизменным. Поэтому batch может содержать разные длины и паузы между
+шагами; в cache доступны векторы `positions` и per-layer `lengths`. Encoder-
+decoder incremental API пока требует синхронные длины batch. Все cache API
+inference-only: cache и результат отрезаны от графа autograd. Обучение с cache
+пока отсутствует. Native backend использует
 встроенные C kernels для Q/K/V projection, self-cache append и attention over
 projected cache; Python backend сохраняет fallback. Для decoder-only модели см.
 `examples/transformer_kv_cache.ur`.

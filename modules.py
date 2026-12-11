@@ -3174,7 +3174,7 @@ class ModuleRegistry:
                 causal=layer["causal"],
             )
 
-        def _self_attention_step(layer, token, cache=None):
+        def _self_attention_step(layer, token, cache=None, active_mask=None):
             if (
                 not isinstance(layer, DictValue)
                 or "kind" not in layer
@@ -3203,6 +3203,28 @@ class ModuleRegistry:
                     "nn.self_attention_step ожидает [features], [batch, features] "
                     "или [batch, 1, features]"
                 )
+            if active_mask is None:
+                active_rows = [True] * batch_size
+            elif isinstance(active_mask, bool):
+                if batch_size != 1:
+                    raise R(
+                        "nn.self_attention_step: bool active_mask допустим "
+                        "только для batch=1"
+                    )
+                active_rows = [active_mask]
+            else:
+                if isinstance(active_mask, Tensor):
+                    active_mask = active_mask.to_list()
+                if (
+                    not isinstance(active_mask, list)
+                    or len(active_mask) != batch_size
+                    or any(type(value) is not bool for value in active_mask)
+                ):
+                    raise R(
+                        "nn.self_attention_step: active_mask должен быть "
+                        "bool или bool-вектором [batch]"
+                    )
+                active_rows = list(active_mask)
             features = len(token_rows[0]) if token_rows else 0
             heads = layer["heads"]
             rotary = layer["rotary"] if "rotary" in layer else False
@@ -3227,6 +3249,7 @@ class ModuleRegistry:
             if cache is None:
                 key_sequences = [[] for _ in range(batch_size)]
                 value_sequences = [[] for _ in range(batch_size)]
+                lengths = [0] * batch_size
                 previous_native_keys = None
                 previous_native_values = None
             else:
@@ -3246,36 +3269,62 @@ class ModuleRegistry:
                     or cache["batch_size"] != batch_size
                     or not isinstance(cache["length"], int)
                     or isinstance(cache["length"], bool)
-                    or cache["length"] <= 0
+                    or cache["length"] < 0
                 ):
                     raise R(
                         "nn.self_attention_step: cache несовместим с layer/token"
                     )
                 key_sequences = [sequence[:] for sequence in cache["keys"]]
                 value_sequences = [sequence[:] for sequence in cache["values"]]
+                lengths = (
+                    list(cache["lengths"])
+                    if "lengths" in cache
+                    else [cache["length"]] * batch_size
+                )
                 previous_native_keys = (
                     cache["native_keys"] if "native_keys" in cache else None
                 )
                 previous_native_values = (
                     cache["native_values"] if "native_values" in cache else None
                 )
-                if len(key_sequences) != batch_size or len(value_sequences) != batch_size:
+                if (
+                    len(key_sequences) != batch_size
+                    or len(value_sequences) != batch_size
+                    or len(lengths) != batch_size
+                    or any(
+                        not isinstance(length, int)
+                        or isinstance(length, bool)
+                        or length < 0
+                        for length in lengths
+                    )
+                ):
                     raise R("nn.self_attention_step: повреждён KV-cache")
                 for batch_index in range(batch_size):
                     key_shape = Tensor._shape_list(key_sequences[batch_index])
                     value_shape = Tensor._shape_list(value_sequences[batch_index])
-                    expected = [len(key_sequences[batch_index]), features]
                     if (
-                        len(expected) != 2
-                        or key_shape != expected
-                        or value_shape != expected
-                        or len(key_sequences[batch_index])
+                        len(key_sequences[batch_index])
                         != len(value_sequences[batch_index])
-                        or len(key_sequences[batch_index]) != cache["length"]
+                        or len(key_sequences[batch_index])
+                        != lengths[batch_index]
+                        or (
+                            lengths[batch_index] > 0
+                            and (
+                                key_shape
+                                != [lengths[batch_index], features]
+                                or value_shape
+                                != [lengths[batch_index], features]
+                            )
+                        )
                     ):
                         raise R("nn.self_attention_step: повреждён KV-cache")
 
             native = get_native()
+            if (
+                not all(active_rows)
+                or len(set(lengths)) > 1
+            ):
+                native = None
             projected = {}
             if native is not None:
                 projection_input = [
@@ -3307,14 +3356,26 @@ class ModuleRegistry:
                     ]
             past_key_sequences = key_sequences
             past_value_sequences = value_sequences
-            old_length = len(past_key_sequences[0])
+            old_lengths = list(lengths)
             key_sequences = [
-                sequence + [projected["k"][batch_index]]
+                (
+                    sequence + [projected["k"][batch_index]]
+                    if active_rows[batch_index]
+                    else sequence
+                )
                 for batch_index, sequence in enumerate(past_key_sequences)
             ]
             value_sequences = [
-                sequence + [projected["v"][batch_index]]
+                (
+                    sequence + [projected["v"][batch_index]]
+                    if active_rows[batch_index]
+                    else sequence
+                )
                 for batch_index, sequence in enumerate(past_value_sequences)
+            ]
+            lengths = [
+                old_lengths[index] + (1 if active_rows[index] else 0)
+                for index in range(batch_size)
             ]
             depth = features // heads
             if rotary and depth % 2:
@@ -3323,8 +3384,10 @@ class ModuleRegistry:
                     "размерность каждого head"
                 )
             if rotary:
-                position = old_length
                 for batch_index in range(batch_size):
+                    if not active_rows[batch_index]:
+                        continue
+                    position = old_lengths[batch_index]
                     for head in range(heads):
                         start = head * depth
                         for pair_index in range(depth // 2):
@@ -3345,10 +3408,11 @@ class ModuleRegistry:
                                     first * sine + second * cosine
                                 )
             scale = 1.0 / _pymath.sqrt(depth)
-            sequence_length = len(key_sequences[0])
             native_keys = None
             native_values = None
             if native is not None:
+                old_length = old_lengths[0]
+                sequence_length = lengths[0]
                 past_native_keys = (
                     previous_native_keys
                     if isinstance(previous_native_keys, NativeTensorBuffer)
@@ -3389,6 +3453,9 @@ class ModuleRegistry:
             else:
                 output_rows = []
                 for batch_index in range(batch_size):
+                    if not active_rows[batch_index]:
+                        output_rows.append([0.0] * features)
+                        continue
                     context_row = [0.0] * features
                     for head in range(heads):
                         start = head * depth
@@ -3439,7 +3506,8 @@ class ModuleRegistry:
             new_cache["heads"] = heads
             new_cache["features"] = features
             new_cache["batch_size"] = batch_size
-            new_cache["length"] = len(key_sequences[0])
+            new_cache["length"] = max(lengths) if lengths else 0
+            new_cache["lengths"] = lengths
             new_cache["keys"] = key_sequences
             new_cache["values"] = value_sequences
             if native_keys is not None:
@@ -3454,12 +3522,26 @@ class ModuleRegistry:
             return Tensor(output_data), new_cache
 
         def self_attention_step(args):
-            if len(args) not in (2, 3):
+            if len(args) < 2 or len(args) > 4:
                 raise R(
-                    "nn.self_attention_step ожидает layer, token и cache?"
+                    "nn.self_attention_step ожидает layer, token, cache? "
+                    "и active_mask?"
                 )
+            cache = None
+            active_mask = None
+            for optional in args[2:]:
+                if isinstance(optional, DictValue):
+                    if cache is not None:
+                        raise R("nn.self_attention_step: cache передан дважды")
+                    cache = optional
+                elif active_mask is None:
+                    active_mask = optional
+                else:
+                    raise R(
+                        "nn.self_attention_step: active_mask передан дважды"
+                    )
             output, cache = _self_attention_step(
-                args[0], args[1], args[2] if len(args) == 3 else None
+                args[0], args[1], cache, active_mask
             )
             result = DictValue()
             result["output"] = output
@@ -3467,9 +3549,10 @@ class ModuleRegistry:
             return result
 
         def transformer_block_step(args):
-            if len(args) not in (2, 3):
+            if len(args) < 2 or len(args) > 4:
                 raise R(
-                    "nn.transformer_block_step ожидает block, token и cache?"
+                    "nn.transformer_block_step ожидает block, token, cache? "
+                    "и active_mask?"
                 )
             block = args[0]
             if (
@@ -3483,6 +3566,21 @@ class ModuleRegistry:
                     "nn.transformer_block_step требует causal=true"
                 )
             token = _grad_operand("transformer_block_step", args[1])
+            cache = None
+            active_mask = None
+            for optional in args[2:]:
+                if isinstance(optional, DictValue):
+                    if cache is not None:
+                        raise R(
+                            "nn.transformer_block_step: cache передан дважды"
+                        )
+                    cache = optional
+                elif active_mask is None:
+                    active_mask = optional
+                else:
+                    raise R(
+                        "nn.transformer_block_step: active_mask передан дважды"
+                    )
             normalized = token.layer_norm(
                 block["norm1"]["gamma"],
                 block["norm1"]["beta"],
@@ -3491,7 +3589,8 @@ class ModuleRegistry:
             attended, cache = _self_attention_step(
                 block["attention"],
                 normalized,
-                args[2] if len(args) == 3 else None,
+                cache,
+                active_mask,
             )
             residual = token.add(as_grad_tensor(attended))
             normalized = residual.layer_norm(
@@ -4025,11 +4124,27 @@ class ModuleRegistry:
             return result
 
         def transformer_decoder_step(args):
-            if len(args) not in (2, 3):
+            if len(args) < 2 or len(args) > 4:
                 raise R(
-                    "nn.transformer_decoder_step ожидает model, token и cache?"
+                    "nn.transformer_decoder_step ожидает model, token, "
+                    "cache? и active_mask?"
                 )
             model, token_source = args[:2]
+            cache = None
+            active_mask = None
+            for optional in args[2:]:
+                if isinstance(optional, DictValue):
+                    if cache is not None:
+                        raise R(
+                            "nn.transformer_decoder_step: cache передан дважды"
+                        )
+                    cache = optional
+                elif active_mask is None:
+                    active_mask = optional
+                else:
+                    raise R(
+                        "nn.transformer_decoder_step: active_mask передан дважды"
+                    )
             if (
                 not isinstance(model, DictValue)
                 or "kind" not in model
@@ -4079,11 +4194,44 @@ class ModuleRegistry:
                     "causal attention layer"
                 )
 
-            if len(args) == 2:
-                position = 0
+            token_value = _grad_operand(
+                "transformer_decoder_step", token_source
+            )
+            token_shape = token_value.shape()
+            first_kind = layers[0]["kind"] if layers else None
+            if first_kind == "embedding" and len(token_shape) == 1:
+                batch_size = token_shape[0]
+            elif len(token_shape) >= 2:
+                batch_size = token_shape[0]
+            else:
+                batch_size = 1
+            if active_mask is None:
+                active_rows = [True] * batch_size
+            elif isinstance(active_mask, bool):
+                if batch_size != 1:
+                    raise R(
+                        "nn.transformer_decoder_step: bool active_mask "
+                        "допустим только для batch=1"
+                    )
+                active_rows = [active_mask]
+            else:
+                if isinstance(active_mask, Tensor):
+                    active_mask = active_mask.to_list()
+                if (
+                    not isinstance(active_mask, list)
+                    or len(active_mask) != batch_size
+                    or any(type(value) is not bool for value in active_mask)
+                ):
+                    raise R(
+                        "nn.transformer_decoder_step: active_mask должен "
+                        "быть bool-вектором [batch]"
+                    )
+                active_rows = list(active_mask)
+
+            if cache is None:
+                positions = [0] * batch_size
                 attention_caches = [None] * attention_count
             else:
-                cache = args[2]
                 if (
                     not isinstance(cache, DictValue)
                     or any(
@@ -4103,10 +4251,26 @@ class ModuleRegistry:
                     raise R(
                         "nn.transformer_decoder_step: cache несовместим с model"
                     )
-                position = cache["position"]
+                positions = (
+                    list(cache["positions"])
+                    if "positions" in cache
+                    else [cache["position"]] * batch_size
+                )
+                if (
+                    len(positions) != batch_size
+                    or any(
+                        not isinstance(position, int)
+                        or isinstance(position, bool)
+                        or position < 0
+                        for position in positions
+                    )
+                ):
+                    raise R(
+                        "nn.transformer_decoder_step: positions повреждены"
+                    )
                 attention_caches = cache["attention_caches"]
 
-            output = _grad_operand("transformer_decoder_step", token_source)
+            output = token_value
             updated_caches = []
             attention_index = 0
             for layer in layers:
@@ -4115,15 +4279,30 @@ class ModuleRegistry:
                     output = layer["W"].embedding(output)
                 elif kind == "positional_encoding":
                     table = layer["W"]
-                    if position >= table.shape()[0]:
+                    if any(
+                        position >= table.shape()[0]
+                        for position in positions
+                    ):
                         raise R(
                             "nn.transformer_decoder_step: position превысила "
                             "max_length positional_encoding"
                         )
-                    output = output.add(table.select(position, axis=0))
+                    if len(output.shape()) == 1:
+                        position_values = table.select(
+                            positions[0], axis=0
+                        )
+                    else:
+                        position_values = as_grad_tensor([
+                            table.select(position, axis=0).data
+                            for position in positions
+                        ])
+                    output = output.add(position_values)
                 elif kind == "self_attention":
                     result, next_cache = _self_attention_step(
-                        layer, output, attention_caches[attention_index]
+                        layer,
+                        output,
+                        attention_caches[attention_index],
+                        active_rows,
                     )
                     attention_index += 1
                     updated_caches.append(next_cache)
@@ -4131,9 +4310,7 @@ class ModuleRegistry:
                 elif kind == "transformer_block":
                     block_cache = attention_caches[attention_index]
                     step_result = transformer_block_step(
-                        [layer, output, block_cache]
-                        if block_cache is not None
-                        else [layer, output]
+                        [layer, output, block_cache, active_rows]
                     )
                     attention_index += 1
                     updated_caches.append(step_result["cache"])
@@ -4146,7 +4323,12 @@ class ModuleRegistry:
             new_cache = DictValue()
             new_cache["kind"] = "uray-transformer-cache-v1"
             new_cache["model_id"] = id(model)
-            new_cache["position"] = position + 1
+            next_positions = [
+                positions[index] + (1 if active_rows[index] else 0)
+                for index in range(batch_size)
+            ]
+            new_cache["position"] = max(next_positions) if next_positions else 0
+            new_cache["positions"] = next_positions
             new_cache["attention_caches"] = updated_caches
             result = DictValue()
             result["output"] = Tensor(output.data)

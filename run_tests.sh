@@ -604,6 +604,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+variable_decode_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/transformer_variable_decode.ur" 2>&1
+)"
+if [[ "$variable_decode_output" == *"Variable decode output shape: [2, 5]"* ]] && \
+    [[ "$variable_decode_output" == *"Per-example decode positions: [3, 2]"* ]] && \
+    [[ "$variable_decode_output" == *"Per-example KV lengths: [3, 2]"* ]]; then
+    echo "PASS cli_transformer_variable_decode"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_transformer_variable_decode"
+    echo "$variable_decode_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

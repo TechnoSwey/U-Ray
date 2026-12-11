@@ -56,6 +56,7 @@
 | [`ssm_linear_scan.ur`](ssm_linear_scan.ur) | Обучает SSM с полной dense transition matrix | `./uray examples/ssm_linear_scan.ur` |
 | [`neural_ode_rk4.ur`](neural_ode_rk4.ur) | Обучает tanh-vector field через fixed-step RK4 | `./uray examples/neural_ode_rk4.ur` |
 | [`rotary_embedding.ur`](rotary_embedding.ur) | Применяет RoPE к Q/K и включает RoPE в causal self-attention | `./uray examples/rotary_embedding.ur` |
+| [`transformer_variable_decode.ur`](transformer_variable_decode.ur) | Декодирует batch с независимыми active masks и KV-cache длинами | `./uray examples/transformer_variable_decode.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
 | [`tabular_classification.ur`](tabular_classification.ur) | Читает CSV, делит данные на train/test, нормализует признаки и обучает классификатор | `./uray examples/tabular_classification.ur` |
