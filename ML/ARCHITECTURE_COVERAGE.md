@@ -30,7 +30,7 @@
 | 6 | Вариационные автоэнкодеры | Частично | Canonical trainable model, decoder and reconstruction objective |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
-| 9 | Авторегрессионные модели | Частично | Sampling, causal loss и KV-cache |
+| 9 | Авторегрессионные модели | Частично | Causal loss workflow, cache-aware training and beam decoding |
 | 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Основа есть | Full differentiable controller integration |
