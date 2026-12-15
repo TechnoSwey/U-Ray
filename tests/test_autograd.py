@@ -5616,6 +5616,51 @@ class AutogradTests(unittest.TestCase):
                 model, [[1]], 1, None, 1.0, 0, 0.0,
             ])
 
+    def test_beam_generation_branches_cached_state_and_stops_on_eos(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([735])
+                output_layer = self.nn.members["linear_layer"].fn([4, 6])
+                output_layer["W"]._data = [[0.0] * 4 for _ in range(6)]
+                output_layer["b"]._data = [
+                    0.0, 1.0, 2.0, 3.0, 4.0, 5.0
+                ]
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([8, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True, True]
+                    ),
+                    output_layer,
+                ]])
+                result = self.nn.members["generate_beam_tokens"].fn([
+                    model, [1, 2], 3, 3,
+                ])
+                self.assertEqual(result["tokens"], [5, 5, 5])
+                self.assertEqual(result["sequence"], [1, 2, 5, 5, 5])
+                self.assertEqual(result["finished"], False)
+                self.assertEqual(len(result["beams"]), 3)
+                self.assertEqual(result["cache"]["position"], 5)
+                self.assertEqual(
+                    result["cache"]["attention_caches"][0]["lengths"],
+                    [5],
+                )
+                stopped = self.nn.members["generate_beam_tokens"].fn([
+                    model, [1, 2], 5, 2, 5,
+                ])
+                self.assertEqual(stopped["tokens"], [5])
+                self.assertEqual(stopped["finished"], True)
+                self.assertEqual(stopped["cache"]["position"], 3)
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["generate_beam_tokens"].fn([
+                        model, [1], 2, 0,
+                    ])
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["generate_beam_tokens"].fn([
+                        model, [1], 2, 2, 6,
+                    ])
+
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]
         contexts = [

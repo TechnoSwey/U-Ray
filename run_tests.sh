@@ -645,6 +645,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+beam_generation_output="$(
+    "$URAY_DIR/uray" "$URAY_DIR/examples/transformer_generate_beam.ur" 2>&1
+)"
+if [[ "$beam_generation_output" == *"Beam token IDs:"* ]] && \
+    [[ "$beam_generation_output" == *"Finished by EOS:"* ]] && \
+    [[ "$beam_generation_output" == *"Beam candidates:"* ]]; then
+    echo "PASS cli_transformer_generate_beam"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_transformer_generate_beam"
+    echo "$beam_generation_output"
+    FAIL=$((FAIL + 1))
+fi
+
 encoder_decoder_variable_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/encoder_decoder_variable_decode.ur" 2>&1
 )"

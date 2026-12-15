@@ -717,6 +717,13 @@ argmax; положительная temperature включает sampling, `top_k
 `examples/transformer_generate_greedy.ur` и
 `examples/transformer_generate_sampling.ur`.
 
+Для beam search одного prompt доступен
+`nn.generate_beam_tokens(model, prompt, max_new_tokens, beam_width, eos_token?,
+length_penalty?)`. Он возвращает лучшую последовательность, cumulative
+log-probability, статус EOS, финальный cache и список сохранённых beams.
+`length_penalty` по умолчанию равен 0; batched beam search и speculative decoding
+пока не реализованы. Пример: `examples/transformer_generate_beam.ur`.
+
 ```uray
 model = nn.sequential([
     nn.batch_norm_layer(32),

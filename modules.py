@@ -4724,6 +4724,217 @@ class ModuleRegistry:
             output["cache"] = cache
             return output
 
+        def generate_beam_tokens(args):
+            if len(args) < 4 or len(args) > 6:
+                raise R(
+                    "nn.generate_beam_tokens ожидает model, prompt, "
+                    "max_new_tokens, beam_width, eos_token? и length_penalty?"
+                )
+            model, prompt, max_new_tokens, beam_width = args[:4]
+            eos_token = args[4] if len(args) >= 5 else None
+            length_penalty = args[5] if len(args) >= 6 else 0.0
+            if (
+                not isinstance(max_new_tokens, int)
+                or isinstance(max_new_tokens, bool)
+                or max_new_tokens < 0
+            ):
+                raise R(
+                    "nn.generate_beam_tokens: max_new_tokens должен быть "
+                    "неотрицательным целым числом"
+                )
+            if (
+                not isinstance(beam_width, int)
+                or isinstance(beam_width, bool)
+                or beam_width <= 0
+            ):
+                raise R(
+                    "nn.generate_beam_tokens: beam_width должен быть "
+                    "положительным целым числом"
+                )
+            if eos_token is not None and (
+                not isinstance(eos_token, int)
+                or isinstance(eos_token, bool)
+                or eos_token < 0
+            ):
+                raise R(
+                    "nn.generate_beam_tokens: eos_token должен быть "
+                    "неотрицательным целым числом"
+                )
+            if (
+                not isinstance(length_penalty, (int, float))
+                or isinstance(length_penalty, bool)
+                or not _pymath.isfinite(length_penalty)
+                or length_penalty < 0
+            ):
+                raise R(
+                    "nn.generate_beam_tokens: length_penalty должен быть "
+                    "неотрицательным конечным числом"
+                )
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+                or "layers" not in model
+                or not model["layers"]
+                or not isinstance(model["layers"][0], DictValue)
+                or "kind" not in model["layers"][0]
+                or model["layers"][0]["kind"] != "embedding"
+            ):
+                raise R(
+                    "nn.generate_beam_tokens требует sequential decoder, "
+                    "начинающийся с embedding_layer"
+                )
+            if isinstance(prompt, Tensor):
+                prompt = prompt.to_list()
+            if (
+                not isinstance(prompt, list)
+                or not prompt
+                or any(
+                    not isinstance(token, int)
+                    or isinstance(token, bool)
+                    or token < 0
+                    for token in prompt
+                )
+            ):
+                raise R(
+                    "nn.generate_beam_tokens: prompt должен быть "
+                    "непустым вектором token ID"
+                )
+
+            def clone_cache(value):
+                if isinstance(value, DictValue):
+                    cloned = DictValue()
+                    for key, nested in value.items():
+                        cloned[key] = clone_cache(nested)
+                    return cloned
+                if isinstance(value, list):
+                    return [clone_cache(nested) for nested in value]
+                if isinstance(value, NativeTensorBuffer):
+                    return NativeTensorBuffer.from_nested(
+                        value.to_nested(), value.shape
+                    )
+                return value
+
+            def logits_row(output):
+                row = output.to_list()
+                if (
+                    isinstance(row, list)
+                    and row
+                    and isinstance(row[0], list)
+                ):
+                    if len(row) != 1:
+                        raise R(
+                            "nn.generate_beam_tokens ожидает prompt одного "
+                            "примера"
+                        )
+                    row = row[0]
+                if (
+                    not isinstance(row, list)
+                    or not row
+                    or any(
+                        not isinstance(value, (int, float))
+                        or isinstance(value, bool)
+                        or not _pymath.isfinite(value)
+                        for value in row
+                    )
+                ):
+                    raise R(
+                        "nn.generate_beam_tokens: decoder должен вернуть "
+                        "конечные logits"
+                    )
+                return row
+
+            cache = None
+            logits = None
+            for token in prompt:
+                result = transformer_decoder_step(
+                    [model, token, cache]
+                    if cache is not None
+                    else [model, token]
+                )
+                cache = result["cache"]
+                logits = logits_row(result["output"])
+            if eos_token is not None and eos_token >= len(logits):
+                raise R(
+                    "nn.generate_beam_tokens: eos_token превышает размер "
+                    "словаря выходной модели"
+                )
+            beams = [{
+                "tokens": [],
+                "score": 0.0,
+                "cache": cache,
+                "logits": logits,
+                "finished": False,
+            }]
+
+            def rank_score(beam):
+                length = max(1, len(beam["tokens"]))
+                return beam["score"] / (length ** length_penalty)
+
+            for _ in range(max_new_tokens):
+                candidates = []
+                for beam in beams:
+                    if beam["finished"]:
+                        candidates.append(beam)
+                        continue
+                    row = beam["logits"]
+                    maximum = max(row)
+                    exp_sum = sum(
+                        _pymath.exp(value - maximum) for value in row
+                    )
+                    if not exp_sum or not _pymath.isfinite(exp_sum):
+                        raise R(
+                            "nn.generate_beam_tokens: softmax logits "
+                            "неустойчивы"
+                        )
+                    log_normalizer = maximum + _pymath.log(exp_sum)
+                    token_scores = [
+                        value - log_normalizer for value in row
+                    ]
+                    token_ids = sorted(
+                        range(len(row)),
+                        key=lambda token_id: token_scores[token_id],
+                        reverse=True,
+                    )[:beam_width]
+                    for token_id in token_ids:
+                        token_sequence = beam["tokens"] + [token_id]
+                        finished = (
+                            eos_token is not None and token_id == eos_token
+                        )
+                        branch_cache = clone_cache(beam["cache"])
+                        step = transformer_decoder_step([
+                            model, token_id, branch_cache,
+                        ])
+                        candidates.append({
+                            "tokens": token_sequence,
+                            "score": beam["score"] + token_scores[token_id],
+                            "cache": step["cache"],
+                            "logits": logits_row(step["output"]),
+                            "finished": finished,
+                        })
+                beams = sorted(
+                    candidates, key=rank_score, reverse=True
+                )[:beam_width]
+                if beams and all(beam["finished"] for beam in beams):
+                    break
+
+            best = beams[0]
+            output = DictValue()
+            output["tokens"] = best["tokens"]
+            output["sequence"] = list(prompt) + best["tokens"]
+            output["score"] = best["score"]
+            output["rank_score"] = rank_score(best)
+            output["finished"] = best["finished"]
+            output["cache"] = best["cache"]
+            output["beams"] = []
+            for beam in beams:
+                view = DictValue()
+                view["tokens"] = beam["tokens"]
+                view["score"] = beam["score"]
+                view["finished"] = beam["finished"]
+                output["beams"].append(view)
+            return output
+
         def transformer_block_layer(args):
             if len(args) < 3 or len(args) > 6:
                 raise R(
@@ -9849,6 +10060,9 @@ class ModuleRegistry:
                 "transformer_decoder_step", transformer_decoder_step
             ),
             "generate_tokens": Builtin("generate_tokens", generate_tokens),
+            "generate_beam_tokens": Builtin(
+                "generate_beam_tokens", generate_beam_tokens
+            ),
             "encoder_decoder_step": Builtin(
                 "encoder_decoder_step", encoder_decoder_step
             ),

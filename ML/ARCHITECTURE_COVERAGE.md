@@ -23,14 +23,14 @@
 | № | Семейство | Статус сейчас | Главный недостающий блок |
 |---:|---|---|---|
 | 1 | Классические сети | Основа есть | Специализированные семейства и полноценные train/eval workflows |
-| 2 | Transformer | Частично | Cache-aware training and beam/speculative decoding |
+| 2 | Transformer | Частично | Cache-aware training and speculative decoding |
 | 3 | Рекуррентные сети | Частично | Packed kernels, bucketing, optimized masking и streaming bidirectional |
 | 4 | Свёрточные сети | Частично | Antialiased interpolation and vector-valued resizing |
 | 5 | GAN | Основа есть | Стабильные adversarial losses и независимые оптимизаторы |
 | 6 | Вариационные автоэнкодеры | Частично | Canonical trainable model, decoder and reconstruction objective |
 | 7 | Автоэнкодеры | Основа есть | Маскирование и специализированные reconstruction losses |
 | 8 | Диффузионные модели | Частично | Высокоразмерные/реальные данные, условная генерация и масштабирование |
-| 9 | Авторегрессионные модели | Частично | Causal loss workflow, cache-aware training and beam decoding |
+| 9 | Авторегрессионные модели | Частично | Causal loss workflow, cache-aware training and batched beam search |
 | 10 | Normalizing flows | Частично | Arbitrary-depth Glow, differentiable MAF inverse and spline flows |
 | 11 | Графовые сети | Частично | Graph batching, graph attention и специализированные sparse operators |
 | 12 | Сети с внешней памятью | Основа есть | Full differentiable controller integration |
