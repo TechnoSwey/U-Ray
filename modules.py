@@ -3371,13 +3371,14 @@ class ModuleRegistry:
                         "bool или bool-вектором [batch]"
                     )
                 active_rows = list(active_mask)
-            features = len(token_rows[0]) if token_rows else 0
+            token_count = len(token_rows)
+            features = len(token_rows[0]) if token_count else 0
             heads = layer["heads"]
             rotary = layer["rotary"] if "rotary" in layer else False
             if not isinstance(rotary, bool):
                 raise R("nn.self_attention_step: rotary должен быть bool")
             if (
-                not token_rows
+                not token_count
                 or features <= 0
                 or features % heads
                 or layer["Wq"].shape() != [features, features]
@@ -3464,6 +3465,156 @@ class ModuleRegistry:
                         )
                     ):
                         raise R("nn.self_attention_step: повреждён KV-cache")
+
+            if get_backend() == "gpu" and get_numpy() is not None:
+                array_module = get_numpy()
+                token_array = array_module.asarray(value._data, dtype=float)
+                if input_rank == 1:
+                    token_array = token_array[None, :]
+                elif input_rank == 3:
+                    token_array = token_array[:, 0, :]
+                weight_arrays = {
+                    name: array_module.asarray(
+                        layer[f"W{name}"]._data, dtype=float
+                    )
+                    for name in ("q", "k", "v", "o")
+                }
+                bias_arrays = {
+                    name: array_module.asarray(
+                        layer[f"b{name}"]._data, dtype=float
+                    )
+                    for name in ("q", "k", "v", "o")
+                }
+                old_lengths = list(lengths)
+                key_sequences = [
+                    (
+                        array_module.asarray(sequence, dtype=float).reshape(
+                            (-1, features)
+                        )
+                        if len(sequence)
+                        else array_module.empty((0, features), dtype=float)
+                    )
+                    for sequence in key_sequences
+                ]
+                value_sequences = [
+                    (
+                        array_module.asarray(sequence, dtype=float).reshape(
+                            (-1, features)
+                        )
+                        if len(sequence)
+                        else array_module.empty((0, features), dtype=float)
+                    )
+                    for sequence in value_sequences
+                ]
+                projected = {
+                    name: token_array @ weight_arrays[name] + bias_arrays[name]
+                    for name in ("q", "k", "v")
+                }
+                depth = features // heads
+                if rotary and depth % 2:
+                    raise R(
+                        "nn.self_attention_step: rotary требует чётную "
+                        "размерность каждого head"
+                    )
+
+                def rotate_step_rows(rows):
+                    if not rotary:
+                        return rows
+                    values = rows.reshape(batch_size, heads, depth)
+                    positions = array_module.asarray(
+                        old_lengths, dtype=float
+                    )[:, None]
+                    frequencies = 1.0 / (
+                        10000.0 ** (
+                            array_module.arange(depth // 2, dtype=float)
+                            * 2.0 / depth
+                        )
+                    )
+                    angles = positions * frequencies[None, :]
+                    cosine = array_module.cos(angles)[:, None, :]
+                    sine = array_module.sin(angles)[:, None, :]
+                    even = values[..., 0::2]
+                    odd = values[..., 1::2]
+                    rotated = array_module.empty_like(values)
+                    rotated[..., 0::2] = even * cosine - odd * sine
+                    rotated[..., 1::2] = even * sine + odd * cosine
+                    return rotated.reshape(batch_size, features)
+
+                projected["q"] = rotate_step_rows(projected["q"])
+                projected["k"] = rotate_step_rows(projected["k"])
+                key_sequences = [
+                    array_module.concatenate(
+                        (sequence, projected["k"][batch_index:batch_index + 1]),
+                        axis=0,
+                    )
+                    if active_rows[batch_index] else sequence
+                    for batch_index, sequence in enumerate(key_sequences)
+                ]
+                value_sequences = [
+                    array_module.concatenate(
+                        (sequence, projected["v"][batch_index:batch_index + 1]),
+                        axis=0,
+                    )
+                    if active_rows[batch_index] else sequence
+                    for batch_index, sequence in enumerate(value_sequences)
+                ]
+                new_lengths = [
+                    old_lengths[index] + (1 if active_rows[index] else 0)
+                    for index in range(batch_size)
+                ]
+                scale = 1.0 / _pymath.sqrt(depth)
+                output_rows = []
+                for batch_index in range(batch_size):
+                    if not active_rows[batch_index]:
+                        output_rows.append(
+                            array_module.zeros((1, features), dtype=float)
+                        )
+                        continue
+                    query_heads = projected["q"][batch_index].reshape(
+                        heads, 1, depth
+                    )
+                    key_heads = key_sequences[batch_index].reshape(
+                        -1, heads, depth
+                    ).transpose(1, 0, 2)
+                    value_heads = value_sequences[batch_index].reshape(
+                        -1, heads, depth
+                    ).transpose(1, 0, 2)
+                    scores = (
+                        query_heads @ key_heads.transpose(0, 2, 1)
+                    ) * scale
+                    scores = scores - array_module.max(
+                        scores, axis=-1, keepdims=True
+                    )
+                    probabilities = array_module.exp(scores)
+                    probabilities = probabilities / array_module.sum(
+                        probabilities, axis=-1, keepdims=True
+                    )
+                    context_rows = probabilities @ value_heads
+                    merged = context_rows.transpose(1, 0, 2).reshape(
+                        1, features
+                    )
+                    output_rows.append(
+                        merged @ weight_arrays["o"] + bias_arrays["o"]
+                    )
+
+                output_array = array_module.concatenate(output_rows, axis=0)
+                if input_rank == 1:
+                    output_data = output_array[0]
+                elif input_rank == 2:
+                    output_data = output_array
+                else:
+                    output_data = output_array[:, None, :]
+                new_cache = DictValue()
+                new_cache["kind"] = "uray-kv-cache-v1"
+                new_cache["layer_id"] = id(layer)
+                new_cache["heads"] = heads
+                new_cache["features"] = features
+                new_cache["batch_size"] = batch_size
+                new_cache["length"] = max(new_lengths) if new_lengths else 0
+                new_cache["lengths"] = new_lengths
+                new_cache["keys"] = key_sequences
+                new_cache["values"] = value_sequences
+                return Tensor(output_data), new_cache
 
             native = get_native()
             if (

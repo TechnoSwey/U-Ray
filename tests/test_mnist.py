@@ -471,6 +471,108 @@ class MNISTTests(unittest.TestCase):
         finally:
             set_backend("python")
 
+    def test_gpu_kv_cache_decode_matches_full_rotary_attention(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        try:
+            with patch(
+                "tensor.importlib.import_module",
+                return_value=adapter,
+            ):
+                self.assertEqual(set_backend("gpu"), "gpu")
+                self.nn.members["rand_seed"].fn([193])
+                layer = self.nn.members["self_attention_layer"].fn([
+                    4, 2, True, True,
+                ])
+                batch = [
+                    [
+                        [0.1, 0.2, -0.1, 0.4],
+                        [0.5, -0.2, 0.3, 0.7],
+                        [-0.3, 0.6, 0.8, -0.4],
+                    ],
+                    [
+                        [-0.2, 0.4, 0.3, -0.1],
+                        [0.6, 0.1, -0.5, 0.2],
+                        [0.2, -0.7, 0.5, 0.3],
+                    ],
+                ]
+                full = self.nn.members["self_attention_forward"].fn([
+                    layer, batch,
+                ])
+                cache = None
+                for time_index in range(3):
+                    tokens = [
+                        sequence[time_index] for sequence in batch
+                    ]
+                    arguments = [layer, tokens]
+                    if cache is not None:
+                        arguments.append(cache)
+                    result = self.nn.members["self_attention_step"].fn(
+                        arguments
+                    )
+                    cache = result["cache"]
+                    self.assertIsInstance(result["output"]._data, numpy.ndarray)
+                    numpy.testing.assert_allclose(
+                        result["output"]._data,
+                        full._data[:, time_index, :],
+                        rtol=1e-11,
+                        atol=1e-11,
+                    )
+                self.assertEqual(cache["length"], 3)
+                self.assertIsInstance(cache["keys"][0], numpy.ndarray)
+                self.assertIsInstance(cache["values"][1], numpy.ndarray)
+
+                staggered_cache = None
+                first = self.nn.members["self_attention_step"].fn([
+                    layer,
+                    [batch[0][0], batch[1][0]],
+                    [True, False],
+                ])
+                staggered_cache = first["cache"]
+                self.assertEqual(staggered_cache["lengths"], [1, 0])
+                numpy.testing.assert_array_equal(
+                    first["output"]._data[1], numpy.zeros(4)
+                )
+                second = self.nn.members["self_attention_step"].fn([
+                    layer,
+                    [batch[0][1], batch[1][1]],
+                    staggered_cache,
+                    [True, True],
+                ])
+                self.assertEqual(second["cache"]["lengths"], [2, 1])
+
+                block = self.nn.members["transformer_block"].fn([
+                    4, 2, 8, 0.0, True,
+                ])
+                model = self.nn.members["sequential"].fn([[block]])
+                full_block = self.nn.members["forward_layers"].fn([
+                    model, batch, False,
+                ])
+                block_cache = None
+                for time_index in range(3):
+                    tokens = [
+                        sequence[time_index] for sequence in batch
+                    ]
+                    arguments = [block, tokens]
+                    if block_cache is not None:
+                        arguments.append(block_cache)
+                    step = self.nn.members["transformer_block_step"].fn(
+                        arguments
+                    )
+                    block_cache = step["cache"]
+                    numpy.testing.assert_allclose(
+                        step["output"]._data,
+                        full_block._data[:, time_index, :],
+                        rtol=1e-10,
+                        atol=1e-10,
+                    )
+        finally:
+            set_backend("python")
+
     def test_gpu_cross_entropy_losses_and_gradients_stay_on_array_backend(self):
         try:
             import numpy
