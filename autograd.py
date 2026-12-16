@@ -218,7 +218,8 @@ def _gpu_attention_probability_kernel(array_module):
             "int64 query_sequence_stride, int64 query_feature_stride, "
             "int64 key_batch_stride, int64 key_head_stride, "
             "int64 key_sequence_stride, int64 key_feature_stride, "
-            "int64 heads, int64 sequence, int64 depth, T scale, int causal",
+            "int64 heads, int64 sequence, int64 depth, T scale, "
+            "int64 causal",
             "T probability",
             """
             long long row = i / sequence;
@@ -8853,7 +8854,7 @@ class GradTensor(Tensor):
                     np.int64(sequence),
                     np.int64(depth),
                     q.dtype.type(scale),
-                    np.int32(causal),
+                    np.int64(causal),
                 )
             else:
                 scores = (q @ k.transpose(0, 1, 3, 2)) * scale
