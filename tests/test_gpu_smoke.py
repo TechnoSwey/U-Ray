@@ -1,12 +1,13 @@
 import contextlib
 import importlib
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
 from main import main
-from tensor import set_backend
+from tensor import get_backend, set_backend
 
 
 class OptionalGpuSmokeTests(unittest.TestCase):
@@ -42,6 +43,59 @@ class OptionalGpuSmokeTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         self.assertIn("GPU smoke completed: true", output.getvalue())
+
+    def test_gpu_backend_runs_multiple_architectures_on_real_gpu(self):
+        root = Path(__file__).resolve().parent.parent
+        cases = (
+            (
+                root / "tests" / "autograd_cnn_trainer.ur",
+                "CNN predictions: true",
+            ),
+            (
+                root / "examples" / "embedding_transformer.ur",
+                "Training epochs: 2",
+            ),
+            (
+                root / "examples" / "transformer_sequence.ur",
+                "Evaluation loss:",
+            ),
+            (
+                root / "examples" / "recurrent_sequence.ur",
+                "Masked sequence loss:",
+            ),
+            (
+                root / "examples" / "diffusion_train.ur",
+                "Diffusion noise loss decreased: true",
+            ),
+            (
+                root / "examples" / "llm_training_primitives.ur",
+                "Adam step after restore: 1",
+            ),
+        )
+        previous_directory = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                os.chdir(directory)
+                for script, expected_output in cases:
+                    with self.subTest(script=script.name):
+                        output = io.StringIO()
+                        errors = io.StringIO()
+                        with contextlib.redirect_stdout(output):
+                            with contextlib.redirect_stderr(errors):
+                                status = main([
+                                    str(script), "--backend=gpu",
+                                ])
+                        self.assertEqual(
+                            status,
+                            0,
+                            msg=f"{errors.getvalue()}\n{output.getvalue()}",
+                        )
+                        self.assertEqual(get_backend(), "gpu")
+                        self.assertIn(expected_output, output.getvalue())
+                        set_backend("python")
+        finally:
+            os.chdir(previous_directory)
+            set_backend("python")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import contextlib
 import gzip
 import io
 import math
+import os
 import struct
 import tempfile
 from types import SimpleNamespace
@@ -294,6 +295,49 @@ class MNISTTests(unittest.TestCase):
         self.assertIn("CNN training history: true", output.getvalue())
         self.assertIn("CNN evaluation: true", output.getvalue())
         self.assertIn("CNN predictions: true", output.getvalue())
+
+    def test_gpu_backend_supports_multiple_autodiff_architectures(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        root = Path(__file__).resolve().parent.parent
+        cases = (
+            ("embedding_transformer.ur", "Training epochs: 2"),
+            ("transformer_sequence.ur", "Evaluation loss:"),
+            ("recurrent_sequence.ur", "Masked sequence loss:"),
+            ("diffusion_train.ur", "Diffusion noise loss decreased: true"),
+            ("llm_training_primitives.ur", "Adam step after restore: 1"),
+        )
+        adapter = _NumpyCudaTestAdapter(numpy)
+        previous_directory = os.getcwd()
+        try:
+            os.chdir(self.directory)
+            for example, expected_output in cases:
+                with self.subTest(example=example):
+                    output = io.StringIO()
+                    errors = io.StringIO()
+                    with patch(
+                        "tensor.importlib.import_module",
+                        return_value=adapter,
+                    ):
+                        with contextlib.redirect_stdout(output):
+                            with contextlib.redirect_stderr(errors):
+                                status = main([
+                                    str(root / "examples" / example),
+                                    "--backend=gpu",
+                                ])
+                    self.assertEqual(
+                        status,
+                        0,
+                        msg=f"{errors.getvalue()}\n{output.getvalue()}",
+                    )
+                    self.assertIn(expected_output, output.getvalue())
+                set_backend("python")
+        finally:
+            os.chdir(previous_directory)
+            set_backend("python")
 
     def test_native_backend_trains_and_evaluates_lazy_mnist(self):
         try:
