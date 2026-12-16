@@ -23,7 +23,6 @@ _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
-_GPU_ATTENTION_PROJECTION_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -207,28 +206,6 @@ def _gpu_linear_kernels(array_module):
         kernels = (forward, backward)
         _GPU_LINEAR_KERNELS[array_module] = kernels
     return kernels
-
-
-def _gpu_attention_projection_kernel(array_module):
-    kernel = _GPU_ATTENTION_PROJECTION_KERNELS.get(array_module)
-    if kernel is None:
-        kernel = array_module.ElementwiseKernel(
-            "T seed, raw T values, raw T weight, raw T bias, int64 features",
-            "T output",
-            """
-            long long row = i / features;
-            long long column = i % features;
-            T result = bias[column];
-            for (long long inner = 0; inner < features; ++inner) {
-                result += values[row * features + inner]
-                    * weight[inner * features + column];
-            }
-            output = result;
-            """,
-            "uray_attention_projection_forward",
-        )
-        _GPU_ATTENTION_PROJECTION_KERNELS[array_module] = kernel
-    return kernel
 
 
 def _shape(value):
@@ -8796,28 +8773,7 @@ class GradTensor(Tensor):
             merged = context.transpose(0, 2, 1, 3).reshape(
                 batch_count, sequence, features
             )
-            if (
-                gpu_backend
-                and features <= 64
-                and batch_count * sequence <= 32
-                and hasattr(np, "ElementwiseKernel")
-            ):
-                merged = np.ascontiguousarray(merged)
-                weight_arrays[3] = np.ascontiguousarray(weight_arrays[3])
-                bias_arrays[3] = np.ascontiguousarray(bias_arrays[3])
-                projection_seed = np.empty(
-                    (batch_count, sequence, features),
-                    dtype=merged.dtype,
-                )
-                output = _gpu_attention_projection_kernel(np)(
-                    projection_seed,
-                    merged,
-                    weight_arrays[3],
-                    bias_arrays[3],
-                    np.int64(features),
-                )
-            else:
-                output = merged @ weight_arrays[3] + bias_arrays[3]
+            output = merged @ weight_arrays[3] + bias_arrays[3]
 
             def backward(gradient):
                 grad = np.asarray(

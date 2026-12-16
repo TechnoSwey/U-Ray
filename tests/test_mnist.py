@@ -169,11 +169,6 @@ class _NumpyCudaTestAdapter:
                 return gradient * (output > 0.0)
 
             return run
-        if name == "uray_attention_projection_forward":
-            def run(seed, values, weight, bias, features):
-                return values @ weight + bias
-
-            return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):
