@@ -10,7 +10,13 @@ import math
 import operator
 
 from errors import RuntimeErrorUray
-from tensor import NativeTensorBuffer, Tensor, get_native, get_numpy
+from tensor import (
+    NativeTensorBuffer,
+    Tensor,
+    get_backend,
+    get_native,
+    get_numpy,
+)
 
 
 def _shape(value):
@@ -69,6 +75,14 @@ def _matrix_inverse_logdet(matrix):
 def _map(value, fn):
     if isinstance(value, NativeTensorBuffer):
         value = value.to_nested()
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None and hasattr(value, "shape"):
+        try:
+            return _array_to_data(
+                np.vectorize(fn, otypes=[float])(np.asarray(value))
+            )
+        except (TypeError, ValueError, OverflowError):
+            value = value.tolist()
     if isinstance(value, list):
         if not value or not isinstance(value[0], list):
             return [fn(item) for item in value]
@@ -81,6 +95,41 @@ def _zip_map(left, right, fn):
         left = left.to_nested()
     if isinstance(right, NativeTensorBuffer):
         right = right.to_nested()
+    np = get_numpy()
+    if (
+        get_backend() == "gpu"
+        and np is not None
+        and (hasattr(left, "shape") or hasattr(right, "shape"))
+    ):
+        left_shape = _shape(left)
+        right_shape = _shape(right)
+        if left_shape != right_shape:
+            raise RuntimeErrorUray(
+                f"Несовместимые размерности тензоров: "
+                f"{left_shape} и {right_shape}"
+            )
+        try:
+            return _array_to_data(fn(
+                np.asarray(left, dtype=float),
+                np.asarray(right, dtype=float),
+            ))
+        except (TypeError, ValueError, OverflowError) as error:
+            try:
+                vectorized = np.vectorize(fn, otypes=[float])
+                return _array_to_data(vectorized(
+                    np.asarray(left, dtype=float),
+                    np.asarray(right, dtype=float),
+                ))
+            except (TypeError, ValueError, OverflowError) as vector_error:
+                left_host = left.tolist() if hasattr(left, "shape") else left
+                right_host = right.tolist() if hasattr(right, "shape") else right
+                try:
+                    return _zip_map(left_host, right_host, fn)
+                except (TypeError, ValueError, OverflowError) as host_error:
+                    raise RuntimeErrorUray(
+                        f"Несовместимые размерности тензоров: "
+                        f"{left_shape} и {right_shape}"
+                    ) from host_error
     if isinstance(left, list) and isinstance(right, list):
         if len(left) != len(right):
             raise RuntimeErrorUray("Несовместимые размерности тензоров")
@@ -91,10 +140,16 @@ def _zip_map(left, right, fn):
 
 
 def _zeros_like(value):
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None and hasattr(value, "shape"):
+        return _array_to_data(np.zeros_like(value, dtype=float))
     return _map(value, lambda _: 0.0)
 
 
 def _ones_like(value):
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None and hasattr(value, "shape"):
+        return _array_to_data(np.ones_like(value, dtype=float))
     return _map(value, lambda _: 1.0)
 
 
@@ -149,7 +204,10 @@ def _count(value):
 
 def _array_to_data(value):
     if getattr(value, "ndim", 0) == 0:
-        return float(value)
+        scalar = value.item() if hasattr(value, "item") else value
+        return float(scalar)
+    if get_backend() == "gpu":
+        return value
     return value.tolist()
 
 
@@ -173,6 +231,9 @@ def _unbroadcast(value, target_shape):
 
 
 def _sum_axis0(value):
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None and hasattr(value, "shape"):
+        return _array_to_data(np.sum(value, axis=0))
     if not value:
         return []
     if not isinstance(value[0], list):
@@ -212,6 +273,38 @@ def _broadcast_binary(left, right, operation):
         right = right.to_nested()
     left_shape = _shape(left)
     right_shape = _shape(right)
+    if get_backend() == "gpu":
+        compatible = (
+            left_shape == right_shape
+            or not left_shape
+            or not right_shape
+            or (
+                len(left_shape) >= 2
+                and len(right_shape) == 1
+                and left_shape[-1] == right_shape[0]
+            )
+            or (
+                len(right_shape) >= 2
+                and len(left_shape) == 1
+                and right_shape[-1] == left_shape[0]
+            )
+        )
+        if not compatible:
+            raise RuntimeErrorUray(
+                f"Несовместимые размерности для broadcasting: "
+                f"{left_shape} и {right_shape}"
+            )
+        np = get_numpy()
+        try:
+            return _array_to_data(operation(
+                np.asarray(left, dtype=float),
+                np.asarray(right, dtype=float),
+            ))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RuntimeErrorUray(
+                f"Несовместимые размерности для broadcasting: "
+                f"{left_shape} и {right_shape}"
+            ) from error
     if left_shape == right_shape:
         return _zip_map(left, right, operation)
     if not left_shape:
@@ -242,6 +335,8 @@ def _broadcast_binary(left, right, operation):
 def _flatten(value):
     if isinstance(value, NativeTensorBuffer):
         return list(value.values)
+    if get_backend() == "gpu" and get_numpy() is not None and hasattr(value, "shape"):
+        return get_numpy().asarray(value).reshape(-1).tolist()
     result = []
     pending = [value]
     while pending:
@@ -257,6 +352,20 @@ def _flatten(value):
 
 
 def _from_flat(values, shape):
+    if get_backend() == "gpu":
+        np = get_numpy()
+        if np is not None:
+            try:
+                flat = np.asarray(values, dtype=float)
+                if flat.size != math.prod(shape):
+                    raise RuntimeErrorUray(
+                        "Неверное число элементов при reshape"
+                    )
+                return _array_to_data(flat.reshape(shape))
+            except (TypeError, ValueError) as error:
+                raise RuntimeErrorUray(
+                    f"Невозможно сформировать тензор формы {shape}"
+                ) from error
     if not shape:
         if len(values) != 1:
             raise RuntimeErrorUray("Неверное число элементов при reshape")
@@ -321,6 +430,11 @@ def _rows_to_image_batch(data, shape):
 def _transpose(data):
     if isinstance(data, NativeTensorBuffer):
         data = data.to_nested()
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None and hasattr(data, "shape"):
+        if len(data.shape) != 2:
+            raise RuntimeErrorUray("Транспонирование ожидает двумерный тензор")
+        return _array_to_data(np.transpose(data))
     if not isinstance(data, list) or not data or not isinstance(data[0], list):
         raise RuntimeErrorUray("Транспонирование ожидает двумерный тензор")
     if any(len(row) != len(data[0]) for row in data):
@@ -343,7 +457,7 @@ def _matmul(left, right):
             result = np.matmul(
                 np.asarray(left, dtype=float), np.asarray(right, dtype=float)
             )
-            return result.item() if result.ndim == 0 else result.tolist()
+            return _array_to_data(result)
         except (TypeError, ValueError) as error:
             raise RuntimeErrorUray(f"matmul: {error}") from error
     native = get_native()
@@ -378,10 +492,28 @@ def _matmul(left, right):
 
 
 def _outer(left, right):
+    np = get_numpy()
+    if get_backend() == "gpu" and np is not None:
+        return _array_to_data(np.outer(
+            np.asarray(left, dtype=float),
+            np.asarray(right, dtype=float),
+        ))
     return [[a * b for b in right] for a in left]
 
 
 def _softmax_rows(data):
+    np = get_numpy()
+    if np is not None:
+        values = np.asarray(data, dtype=float)
+        if values.ndim == 0:
+            raise RuntimeErrorUray("softmax ожидает вектор или матрицу")
+        if any(dimension == 0 for dimension in values.shape):
+            raise RuntimeErrorUray("softmax от пустого тензора")
+        shifted = values - np.max(values, axis=-1, keepdims=True)
+        exponentials = np.exp(shifted)
+        return _array_to_data(
+            exponentials / np.sum(exponentials, axis=-1, keepdims=True)
+        )
     if isinstance(data, list) and data and isinstance(data[0], list):
         return [_softmax_rows(row) for row in data]
     values = [float(x) for x in data]
@@ -427,7 +559,18 @@ class GradTensor(Tensor):
         self._grad = value
 
     def __init__(self, data, requires_grad=False, parents=(), backward_fn=None):
-        if get_native() is not None and not isinstance(data, NativeTensorBuffer):
+        if (
+            get_backend() == "gpu"
+            and get_numpy() is not None
+            and not isinstance(data, NativeTensorBuffer)
+        ):
+            try:
+                self._data = get_numpy().asarray(data, dtype=float)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise RuntimeErrorUray(
+                    "Данные тензора должны быть прямоугольными числами"
+                ) from error
+        elif get_native() is not None and not isinstance(data, NativeTensorBuffer):
             shape = Tensor._shape_list(data)
             self._data = NativeTensorBuffer.from_nested(data, shape)
         else:
@@ -1234,6 +1377,39 @@ class GradTensor(Tensor):
         index_shape = _shape(index_data)
         if any(dimension <= 0 for dimension in index_shape):
             raise RuntimeErrorUray("embedding не принимает пустые индексы")
+        if get_backend() == "gpu" and get_numpy() is not None:
+            np = get_numpy()
+            index_array = np.asarray(index_data, dtype=float)
+            valid = (
+                np.isfinite(index_array)
+                & (index_array == np.floor(index_array))
+                & (index_array >= 0)
+                & (index_array < table_shape[0])
+            )
+            if not bool(np.all(valid)):
+                raise RuntimeErrorUray(
+                    f"embedding индекс должен быть целым в диапазоне "
+                    f"[0, {table_shape[0]})"
+                )
+            index_array = index_array.astype(np.int64, copy=False)
+            result = _array_to_data(
+                np.asarray(self._data, dtype=float)[index_array]
+            )
+
+            def gpu_backward(gradient):
+                table_gradient = np.zeros(table_shape, dtype=float)
+                np.add.at(
+                    table_gradient,
+                    index_array.reshape(-1),
+                    np.asarray(gradient, dtype=float).reshape(
+                        (-1, table_shape[1])
+                    ),
+                )
+                return (_array_to_data(table_gradient),)
+
+            return self._result_owned(
+                result, (self,), gpu_backward
+            )
         index_values = _flatten(index_data)
         vocabulary_size, embedding_dim = table_shape
         checked_indices = []
@@ -2782,7 +2958,7 @@ class GradTensor(Tensor):
                 output += numpy.asarray(
                     bias_tensor.data, dtype=float
                 )[None, :, None, None, None]
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -2811,11 +2987,15 @@ class GradTensor(Tensor):
                 else:
                     grad_input = grad_input_padded
                 result = [
-                    grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
-                    grad_weight.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
+                    _array_to_data(grad_weight),
                 ]
                 if bias_tensor is not None:
-                    result.append(grad_array.sum(axis=(0, 2, 3, 4)).tolist())
+                    result.append(_array_to_data(
+                        grad_array.sum(axis=(0, 2, 3, 4))
+                    ))
                 return tuple(result)
         elif native is not None:
             native_input = self._data
@@ -3024,7 +3204,7 @@ class GradTensor(Tensor):
                             input_slice,
                             w_array[:, :, offset],
                         )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -3049,11 +3229,13 @@ class GradTensor(Tensor):
                                 "ni,no->io", input_slice, grad_slice
                             )
                 result = [
-                    grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
-                    grad_weight.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
+                    _array_to_data(grad_weight),
                 ]
                 if bias_tensor is not None:
-                    result.append(grad_bias.tolist())
+                    result.append(_array_to_data(grad_bias))
                 return tuple(result)
         elif native is not None:
             native_input = self._data
@@ -3248,7 +3430,7 @@ class GradTensor(Tensor):
                                             input_slice,
                                             w_array[:, :, kd, kh, kw],
                                         )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -3283,11 +3465,13 @@ class GradTensor(Tensor):
                                                 "ni,no->io", input_slice, grad_slice
                                             )
                 result = [
-                    grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
-                    grad_weight.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
+                    _array_to_data(grad_weight),
                 ]
                 if bias_tensor is not None:
-                    result.append(grad_bias.tolist())
+                    result.append(_array_to_data(grad_bias))
                 return tuple(result)
         elif native is not None:
             native_input = self._data
@@ -3500,7 +3684,7 @@ class GradTensor(Tensor):
                                 input_slice,
                                 w_array[:, :, kh, kw],
                             )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -3531,11 +3715,13 @@ class GradTensor(Tensor):
                                     "ni,no->io", input_slice, grad_slice
                                 )
                 result = [
-                    grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
-                    grad_weight.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
+                    _array_to_data(grad_weight),
                 ]
                 if bias_tensor is not None:
-                    result.append(grad_bias.tolist())
+                    result.append(_array_to_data(grad_bias))
                 return tuple(result)
         elif native is not None:
             native_input = self._data
@@ -3721,7 +3907,7 @@ class GradTensor(Tensor):
                     )
             if bias_tensor is not None:
                 output += np.asarray(bias_tensor.data, dtype=float)[None, :, None, None]
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = np.asarray(grad, dtype=float)
@@ -3765,10 +3951,16 @@ class GradTensor(Tensor):
                     ]
                 else:
                     grad_input = grad_input_padded
-                grad_values = [grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),
-                               grad_weight.tolist()]
+                grad_values = [
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
+                    _array_to_data(grad_weight),
+                ]
                 if bias_tensor is not None:
-                    grad_values.append(grad_array.sum(axis=(0, 2, 3)).tolist())
+                    grad_values.append(_array_to_data(
+                        grad_array.sum(axis=(0, 2, 3))
+                    ))
                 return tuple(grad_values)
         elif native is not None:
             native_x_data = self._data
@@ -4264,7 +4456,9 @@ class GradTensor(Tensor):
         scale = scale_factor
         if numpy is not None:
             x_array = numpy.asarray(input_data, dtype=float)
-            output_data = numpy.repeat(x_array, scale, axis=-1).tolist()
+            output_data = _array_to_data(
+                numpy.repeat(x_array, scale, axis=-1)
+            )
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -4272,8 +4466,9 @@ class GradTensor(Tensor):
                     (batches, channels, length, scale)
                 ).sum(axis=-1)
                 return (
-                    grad_input[0].tolist()
-                    if squeeze_batch else grad_input.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
                 )
         elif native is not None:
             native_input = self._data
@@ -4418,7 +4613,7 @@ class GradTensor(Tensor):
                             output[:, :, od, oh, ow] += (
                                 x_array[:, :, id_, ih, iw] * weight
                             )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -4430,8 +4625,9 @@ class GradTensor(Tensor):
                             for id_, ih, iw, weight in neighbors(od, oh, ow):
                                 grad_input[:, :, id_, ih, iw] += value * weight
                 values = (
-                    grad_input[0].tolist()
-                    if squeeze_batch else grad_input.tolist()
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    )
                 )
                 return (values,)
         elif native is not None:
@@ -4555,7 +4751,7 @@ class GradTensor(Tensor):
                 ),
                 scale_w, axis=-1,
             )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float).reshape(
@@ -4566,8 +4762,9 @@ class GradTensor(Tensor):
                 )
                 grad_input = grad_array.sum(axis=(3, 5, 7))
                 return (
-                    grad_input[0].tolist()
-                    if squeeze_batch else grad_input.tolist(),
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    ),
                 )
         elif native is not None:
             native_input = self._data
@@ -4733,7 +4930,7 @@ class GradTensor(Tensor):
                     output[:, :, out_y, out_x] = (
                         top * (1.0 - wy) + bottom * wy
                     )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -4747,8 +4944,9 @@ class GradTensor(Tensor):
                         grad_input[:, :, y1, x0] += value * wy * (1.0 - wx)
                         grad_input[:, :, y1, x1] += value * wy * wx
                 values = (
-                    grad_input[0].tolist()
-                    if squeeze_batch else grad_input.tolist()
+                    _array_to_data(
+                        grad_input[0] if squeeze_batch else grad_input
+                    )
                 )
                 return (values,)
         elif native is not None:
@@ -4876,7 +5074,7 @@ class GradTensor(Tensor):
             output = numpy.repeat(
                 numpy.repeat(x_array, scale_h, axis=-2), scale_w, axis=-1
             )
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -4884,9 +5082,8 @@ class GradTensor(Tensor):
                     (batches, channels, height, scale_h, width, scale_w)
                 )
                 grad_input = reshaped.sum(axis=(3, 5))
-                values = (
-                    grad_input[0].tolist()
-                    if squeeze_batch else grad_input.tolist()
+                values = _array_to_data(
+                    grad_input[0] if squeeze_batch else grad_input
                 )
                 return (values,)
         elif native is not None:
@@ -4988,7 +5185,7 @@ class GradTensor(Tensor):
             flat = windows.reshape(n, channels, out_h, out_w, -1)
             indices = np.argmax(flat, axis=-1)
             output = np.max(flat, axis=-1)
-            output_data = output.tolist()
+            output_data = _array_to_data(output)
 
             def backward(grad):
                 grad_array = np.asarray(grad, dtype=float)
@@ -4997,7 +5194,9 @@ class GradTensor(Tensor):
                 rows = hi * stride + indices // kernel_size
                 cols = wi * stride + indices % kernel_size
                 np.add.at(grad_input, (ni, ci, rows, cols), grad_array)
-                return (grad_input[0].tolist() if squeeze_batch else grad_input.tolist(),)
+                return (_array_to_data(
+                    grad_input[0] if squeeze_batch else grad_input
+                ),)
         elif native is not None:
             output_data, context = native.max_pool2d_forward(
                 x_data, kernel_size, stride
@@ -5179,7 +5378,7 @@ class GradTensor(Tensor):
                 batches, channels, out_d, out_h, out_w, kernel_size ** 3
             )
             indices = numpy.argmax(flat, axis=-1)
-            output_data = numpy.max(flat, axis=-1).tolist()
+            output_data = _array_to_data(numpy.max(flat, axis=-1))
 
             def backward(grad):
                 grad_array = numpy.asarray(grad, dtype=float)
@@ -5198,7 +5397,9 @@ class GradTensor(Tensor):
                     ),
                     grad_array,
                 )
-                result = grad_input[0].tolist() if squeeze_batch else grad_input.tolist()
+                result = _array_to_data(
+                    grad_input[0] if squeeze_batch else grad_input
+                )
                 return (result,)
         elif native is not None:
             output_data, context = native.max_pool3d_forward(
@@ -5312,7 +5513,9 @@ class GradTensor(Tensor):
                 input_array, (kernel_size, kernel_size, kernel_size),
                 axis=(2, 3, 4),
             )[:, :, ::stride, ::stride, ::stride, :, :, :]
-            output_data = windows.mean(axis=(-1, -2, -3)).tolist()
+            output_data = _array_to_data(
+                windows.mean(axis=(-1, -2, -3))
+            )
             scale = 1.0 / (kernel_size ** 3)
 
             def backward(grad):
@@ -5326,7 +5529,9 @@ class GradTensor(Tensor):
                                 ky:ky + out_h * stride:stride,
                                 kx:kx + out_w * stride:stride,
                             ] += grad_array * scale
-                result = grad_input[0].tolist() if squeeze_batch else grad_input.tolist()
+                result = _array_to_data(
+                    grad_input[0] if squeeze_batch else grad_input
+                )
                 return (result,)
         elif native is not None:
             output_data, context = native.avg_pool3d_forward(
@@ -8778,7 +8983,10 @@ class GradTensor(Tensor):
             gradient = 1.0
         elif isinstance(gradient, (Tensor, GradTensor)):
             gradient = gradient.data
-        elif not isinstance(gradient, (int, float, list)):
+        elif (
+            not isinstance(gradient, (int, float, list))
+            and not hasattr(gradient, "shape")
+        ):
             raise RuntimeErrorUray("Начальный градиент должен быть числом или тензором")
         if _shape(gradient) != self.shape():
             raise RuntimeErrorUray(
@@ -8852,6 +9060,38 @@ class GradTensor(Tensor):
         if self._grad is None:
             return self
         native = get_native()
+        np = get_numpy()
+        if get_backend() == "gpu" and np is not None:
+            state["step"] = (
+                state["step"] if "step" in state else 0
+            ) + 1
+            value = np.asarray(self._data, dtype=float)
+            gradient = np.asarray(self._grad, dtype=float)
+            if tuple(value.shape) != tuple(gradient.shape):
+                raise RuntimeErrorUray("Adam: форма градиента не совпадает с параметром")
+            if "first" not in state:
+                state["first"] = np.zeros_like(value)
+                state["second"] = np.zeros_like(value)
+            first_previous = np.asarray(state["first"], dtype=float)
+            second_previous = np.asarray(state["second"], dtype=float)
+            if (
+                tuple(first_previous.shape) != tuple(value.shape)
+                or tuple(second_previous.shape) != tuple(value.shape)
+            ):
+                raise RuntimeErrorUray(
+                    "Adam: форма момента не совпадает с параметром"
+                )
+            first = beta1 * first_previous + (1.0 - beta1) * gradient
+            second = beta2 * second_previous + (1.0 - beta2) * gradient * gradient
+            step = state["step"]
+            corrected_first = first / (1.0 - beta1 ** step)
+            corrected_second = second / (1.0 - beta2 ** step)
+            self._data = value - learning_rate * corrected_first / (
+                np.sqrt(corrected_second) + epsilon
+            )
+            state["first"] = first
+            state["second"] = second
+            return self
         if native is not None:
             state["step"] = (
                 state["step"] if "step" in state else 0

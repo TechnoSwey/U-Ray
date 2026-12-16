@@ -339,6 +339,71 @@ class MNISTTests(unittest.TestCase):
             os.chdir(previous_directory)
             set_backend("python")
 
+    def test_gpu_tensor_math_keeps_results_and_adam_state_on_array_backend(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+        from tensor import Tensor
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        with patch("tensor.importlib.import_module", return_value=adapter):
+            self.assertEqual(set_backend("gpu"), "gpu")
+            try:
+                plain = Tensor([[1.0, 2.0]]).matmul(Tensor([[3.0], [4.0]]))
+                self.assertIsInstance(plain._data, numpy.ndarray)
+                self.assertEqual(plain.to_list(), [[11.0]])
+                zeros = Tensor.zeros([1, 2])
+                ones = Tensor.ones([1, 2])
+                self.assertIsInstance(zeros._data, numpy.ndarray)
+                added = zeros.add(ones)
+                self.assertIsInstance(added._data, numpy.ndarray)
+                self.assertEqual(added.to_list(), [[1.0, 1.0]])
+                added.set((0, 1), 3.0)
+                self.assertEqual(float(added.get((0, 1))), 3.0)
+
+                inputs = GradTensor([[1.0, 2.0]], requires_grad=True)
+                weights = GradTensor(
+                    [[3.0], [4.0]], requires_grad=True
+                )
+                prediction = inputs.matmul(weights).relu()
+                loss = prediction.mse_loss([[0.0]])
+                self.assertIsInstance(inputs.matmul(weights)._data, numpy.ndarray)
+                loss.backward()
+                self.assertIsInstance(weights.grad, numpy.ndarray)
+
+                state = {}
+                weights.apply_adam(0.01, state)
+                self.assertIsInstance(weights._data, numpy.ndarray)
+                self.assertIsInstance(state["first"], numpy.ndarray)
+                self.assertIsInstance(state["second"], numpy.ndarray)
+
+                resumed = GradTensor([[2.0], [3.0]], requires_grad=True)
+                resumed.grad = numpy.ones((2, 1), dtype=float)
+                loaded_state = {
+                    "step": 1,
+                    "first": [[0.1], [0.1]],
+                    "second": [[0.2], [0.2]],
+                }
+                resumed.apply_adam(0.01, loaded_state)
+                self.assertIsInstance(loaded_state["first"], numpy.ndarray)
+                self.assertEqual(loaded_state["step"], 2)
+
+                table = GradTensor(
+                    [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]],
+                    requires_grad=True,
+                )
+                embedded = table.embedding([1, 1, 2])
+                embedded.backward([[1.0, 1.0]] * 3)
+                self.assertEqual(
+                    table.grad.tolist(),
+                    [[0.0, 0.0], [2.0, 2.0], [1.0, 1.0]],
+                )
+            finally:
+                set_backend("python")
+
     def test_native_backend_trains_and_evaluates_lazy_mnist(self):
         try:
             import numpy  # noqa: F401

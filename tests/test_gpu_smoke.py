@@ -44,6 +44,23 @@ class OptionalGpuSmokeTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("GPU smoke completed: true", output.getvalue())
 
+    def test_autograd_and_adam_keep_arrays_on_cuda_device(self):
+        from autograd import GradTensor
+
+        self.assertEqual(set_backend("gpu"), "gpu")
+        inputs = GradTensor([[1.0, 2.0]], requires_grad=True)
+        weights = GradTensor([[3.0], [4.0]], requires_grad=True)
+        prediction = inputs.matmul(weights).relu()
+        self.assertIsInstance(prediction._data, self.cupy.ndarray)
+        prediction.mse_loss([[0.0]]).backward()
+        self.assertIsInstance(weights.grad, self.cupy.ndarray)
+
+        state = {}
+        weights.apply_adam(0.01, state)
+        self.assertIsInstance(weights._data, self.cupy.ndarray)
+        self.assertIsInstance(state["first"], self.cupy.ndarray)
+        self.assertIsInstance(state["second"], self.cupy.ndarray)
+
     def test_gpu_backend_runs_multiple_architectures_on_real_gpu(self):
         root = Path(__file__).resolve().parent.parent
         cases = (

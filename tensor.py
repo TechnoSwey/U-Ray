@@ -190,6 +190,13 @@ class Tensor:
         )
 
     @classmethod
+    def _from_backend_data(cls, data):
+        """Wrap an array result without converting it to host-side lists."""
+        tensor = cls.__new__(cls)
+        tensor._data = data
+        return tensor
+
+    @classmethod
     def _from_native_data(cls, data):
         """Wrap a result produced by U-Ray's native kernels without recasting it."""
         tensor = cls.__new__(cls)
@@ -198,6 +205,13 @@ class Tensor:
 
     @staticmethod
     def _to_float_list(data):
+        if _backend == "gpu" and _numpy is not None and hasattr(data, "shape"):
+            try:
+                return _numpy.asarray(data, dtype=float)
+            except (TypeError, ValueError, OverflowError) as e:
+                raise RuntimeErrorUray(
+                    "Данные тензора должны быть прямоугольными числами"
+                ) from e
         if isinstance(data, list):
             converted = [Tensor._to_float_list(x) for x in data]
             if converted:
@@ -217,7 +231,12 @@ class Tensor:
         return self._data
 
     def to_list(self):
-        return self.data
+        data = self.data
+        if hasattr(data, "ndim") and data.ndim > 0:
+            return data.tolist()
+        if hasattr(data, "ndim") and data.ndim == 0:
+            return float(data.item())
+        return data
 
     def shape(self):
         return self._shape_list(self._data)
@@ -226,6 +245,9 @@ class Tensor:
     def _shape_list(data):
         if isinstance(data, NativeTensorBuffer):
             return list(data.shape)
+        shape = getattr(data, "shape", None)
+        if shape is not None:
+            return [int(dimension) for dimension in shape]
         if not isinstance(data, list):
             return []
         if not data:
@@ -236,14 +258,22 @@ class Tensor:
     def zeros(shape):
         Tensor._validate_shape(shape)
         if _backend in ("numpy", "gpu"):
-            return Tensor(_numpy.zeros(shape, dtype=float).tolist())
+            result = _numpy.zeros(shape, dtype=float)
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
+            )
         return Tensor(Tensor._fill(shape, 0.0))
 
     @staticmethod
     def ones(shape):
         Tensor._validate_shape(shape)
         if _backend in ("numpy", "gpu"):
-            return Tensor(_numpy.ones(shape, dtype=float).tolist())
+            result = _numpy.ones(shape, dtype=float)
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
+            )
         return Tensor(Tensor._fill(shape, 1.0))
 
     @staticmethod
@@ -266,7 +296,9 @@ class Tensor:
         indices = idx if isinstance(idx, tuple) else (idx,)
         cur = self._data
         for axis, index in enumerate(indices):
-            if not isinstance(cur, list):
+            if not isinstance(cur, list) and not (
+                hasattr(cur, "shape") and len(cur.shape) > 0
+            ):
                 raise RuntimeErrorUray("Слишком много индексов для тензора")
             self._check_index(index, len(cur), axis)
             cur = cur[index]
@@ -278,11 +310,16 @@ class Tensor:
             raise RuntimeErrorUray("Для присваивания тензору нужен индекс")
         cur = self._data
         for axis, index in enumerate(indices):
-            if not isinstance(cur, list):
+            if not isinstance(cur, list) and not (
+                hasattr(cur, "shape") and len(cur.shape) > 0
+            ):
                 raise RuntimeErrorUray("Слишком много индексов для тензора")
             self._check_index(index, len(cur), axis)
             if axis == len(indices) - 1:
-                if isinstance(cur[index], list):
+                child = cur[index]
+                if isinstance(child, list) or (
+                    hasattr(child, "shape") and len(child.shape) > 0
+                ):
                     raise RuntimeErrorUray(
                         "Для присваивания укажите индекс каждого измерения тензора"
                     )
@@ -304,6 +341,8 @@ class Tensor:
             )
 
     def slice(self, start, end):
+        if _backend == "gpu" and hasattr(self._data, "shape"):
+            return Tensor._from_backend_data(self._data[start:end])
         return Tensor(self._data[start:end])
 
     def add(self, other):
@@ -324,7 +363,10 @@ class Tensor:
             raise RuntimeErrorUray(
                 f"Несовместимые размерности тензоров для {label}"
             ) from e
-        return Tensor(result.tolist())
+        return (
+            Tensor._from_backend_data(result)
+            if _backend == "gpu" else Tensor(result.tolist())
+        )
 
     def _require_same_shape(self, other, label):
         if self.shape() != other.shape():
@@ -389,7 +431,10 @@ class Tensor:
                 raise RuntimeErrorUray(
                     f"Несовместимые размерности тензоров для matmul: {e}"
                 ) from e
-            return Tensor(result.tolist())
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
+            )
         if _backend == "native":
             # Tensor has already enforced rectangular numeric inputs and
             # matmul has checked the inner dimensions, so avoid rebuilding
@@ -414,15 +459,21 @@ class Tensor:
         if len(self.shape()) != 2:
             raise RuntimeErrorUray("Транспонирование ожидает матрицу")
         if _backend in ("numpy", "gpu"):
-            return Tensor(
-                _numpy.transpose(_numpy.asarray(self._data, dtype=float)).tolist()
+            result = _numpy.transpose(
+                _numpy.asarray(self._data, dtype=float)
+            )
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
             )
         return Tensor(list(map(list, zip(*self._data))))
 
     def scalar_mul(self, s):
         if _backend in ("numpy", "gpu"):
-            return Tensor(
-                (_numpy.asarray(self._data, dtype=float) * s).tolist()
+            result = _numpy.asarray(self._data, dtype=float) * s
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
             )
         return Tensor(Tensor._scalar_mul(self._data, s))
 
@@ -434,8 +485,10 @@ class Tensor:
 
     def scalar_add(self, s):
         if _backend in ("numpy", "gpu"):
-            return Tensor(
-                (_numpy.asarray(self._data, dtype=float) + s).tolist()
+            result = _numpy.asarray(self._data, dtype=float) + s
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
             )
         return Tensor(Tensor._scalar_add(self._data, s))
 
@@ -446,6 +499,8 @@ class Tensor:
         return a + s
 
     def map(self, fn):
+        if _backend == "gpu" and hasattr(self._data, "shape"):
+            return Tensor(Tensor._map(self.to_list(), fn))
         return Tensor(Tensor._map(self._data, fn))
 
     @staticmethod
@@ -460,11 +515,13 @@ class Tensor:
         if len(self.shape()) != 1 or len(other.shape()) != 1:
             raise RuntimeErrorUray("outer ожидает два вектора")
         if _backend in ("numpy", "gpu"):
-            return Tensor(
-                _numpy.outer(
-                    _numpy.asarray(self._data, dtype=float),
-                    _numpy.asarray(other._data, dtype=float),
-                ).tolist()
+            result = _numpy.outer(
+                _numpy.asarray(self._data, dtype=float),
+                _numpy.asarray(other._data, dtype=float),
+            )
+            return (
+                Tensor._from_backend_data(result)
+                if _backend == "gpu" else Tensor(result.tolist())
             )
         return Tensor([[x * y for y in other._data] for x in self._data])
 

@@ -2312,6 +2312,17 @@ class ModuleRegistry:
                 nonlocal total_norm
                 if isinstance(value, NativeTensorBuffer):
                     value = value.to_nested()
+                if hasattr(value, "shape") and get_numpy() is not None:
+                    array_value = get_numpy().asarray(value, dtype=float)
+                    if not bool(get_numpy().all(get_numpy().isfinite(array_value))):
+                        raise R(
+                            "nn.clip_grad_norm: градиенты должны быть конечными"
+                        )
+                    total_norm = _pymath.hypot(
+                        total_norm,
+                        float(get_numpy().sum(array_value * array_value)) ** 0.5,
+                    )
+                    return
                 if isinstance(value, list):
                     for child in value:
                         add_values(child)
@@ -2333,6 +2344,8 @@ class ModuleRegistry:
                 scale = float(max_norm) / total_norm
 
                 def scale_tree(value):
+                    if hasattr(value, "shape") and get_numpy() is not None:
+                        return get_numpy().asarray(value, dtype=float) * scale
                     if isinstance(value, list):
                         return [scale_tree(child) for child in value]
                     return float(value) * scale
@@ -6796,6 +6809,10 @@ class ModuleRegistry:
                             scale = 1.0 / pending_units
 
                             def scale_gradient(value):
+                                if hasattr(value, "shape") and get_numpy() is not None:
+                                    return get_numpy().asarray(
+                                        value, dtype=float
+                                    ) * scale
                                 if isinstance(value, list):
                                     return [scale_gradient(child) for child in value]
                                 return float(value) * scale
@@ -6968,6 +6985,8 @@ class ModuleRegistry:
                 total_loss += batch_loss.item() * batch_units
                 total_units += batch_units
                 output = logits.data
+                if hasattr(output, "shape"):
+                    output = output.tolist()
                 if len(logits.shape()) == 2:
                     if logits.shape()[1] == 1:
                         for row, label in zip(output, y_batch):
@@ -9172,6 +9191,8 @@ class ModuleRegistry:
             def plain_moment(value):
                 if isinstance(value, (Tensor, NativeTensorBuffer)):
                     value = value.to_list() if isinstance(value, Tensor) else value.to_nested()
+                elif hasattr(value, "shape") and hasattr(value, "tolist"):
+                    value = value.tolist()
                 if isinstance(value, list):
                     return [plain_moment(child) for child in value]
                 if (
