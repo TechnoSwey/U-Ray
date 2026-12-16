@@ -6419,7 +6419,10 @@ class ModuleRegistry:
                     )
                 elif kind == "linear":
                     weights = layer["W"]
-                    if get_native() is not None:
+                    if (
+                        get_native() is not None
+                        or get_backend() == "gpu"
+                    ):
                         fuse_relu = (
                             index + 1 < len(layers)
                             and isinstance(layers[index + 1], DictValue)

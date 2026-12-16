@@ -159,6 +159,16 @@ class _NumpyCudaTestAdapter:
                 ).reshape(gradient.shape)
 
             return run
+        if name == "uray_linear_bias_relu_forward":
+            def run(value, bias, features):
+                return self._numpy.maximum(value + bias, 0.0)
+
+            return run
+        if name == "uray_linear_bias_relu_backward":
+            def run(gradient, output):
+                return gradient * (output > 0.0)
+
+            return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):
@@ -990,6 +1000,63 @@ class MNISTTests(unittest.TestCase):
             return (
                 numpy.asarray(output._data),
                 numpy.asarray(source.grad),
+            )
+
+        try:
+            expected = run("python")
+            actual = run("gpu")
+            for actual_value, expected_value in zip(actual, expected):
+                numpy.testing.assert_allclose(
+                    actual_value,
+                    expected_value,
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+        finally:
+            set_backend("python")
+
+    def test_gpu_linear_bias_relu_fusion_matches_separate_operations(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        values = [[1.0, -2.0, 0.5], [-1.0, 0.5, 2.0]]
+        weights = [[0.5, -1.0, 0.2], [1.0, 0.4, -0.2]]
+        biases = [-0.1, 0.2]
+        probe = [[0.4, -0.8], [0.7, 0.3]]
+        adapter = _NumpyCudaTestAdapter(numpy)
+
+        def run(backend):
+            if backend == "gpu":
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend("gpu"), "gpu")
+            else:
+                set_backend(backend)
+            source = GradTensor(values, requires_grad=True)
+            weight = GradTensor(weights, requires_grad=True)
+            bias = GradTensor(biases, requires_grad=True)
+            affine = source.linear(
+                weight,
+                bias,
+                fused_relu=(backend == "gpu"),
+            )
+            output = affine if backend == "gpu" else affine.relu()
+            result = output.mul(probe)
+            result.sum_all().backward()
+            return tuple(
+                numpy.asarray(value)
+                for value in (
+                    result._data,
+                    source.grad,
+                    weight.grad,
+                    bias.grad,
+                )
             )
 
         try:

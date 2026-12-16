@@ -22,6 +22,7 @@ _GPU_ADAM_KERNELS = {}
 _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
+_GPU_LINEAR_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -180,6 +181,30 @@ def _gpu_softmax_kernels(array_module):
         )
         kernels = (forward, backward)
         _GPU_SOFTMAX_KERNELS[array_module] = kernels
+    return kernels
+
+
+def _gpu_linear_kernels(array_module):
+    kernels = _GPU_LINEAR_KERNELS.get(array_module)
+    if kernels is None:
+        forward = array_module.ElementwiseKernel(
+            "T value, raw T bias, int64 features",
+            "T output",
+            """
+            long long feature = i % features;
+            T affine = value + bias[feature];
+            output = affine > 0 ? affine : 0;
+            """,
+            "uray_linear_bias_relu_forward",
+        )
+        backward = array_module.ElementwiseKernel(
+            "T gradient, raw T output",
+            "T grad_affine",
+            "grad_affine = output[i] > 0 ? gradient : 0;",
+            "uray_linear_bias_relu_backward",
+        )
+        kernels = (forward, backward)
+        _GPU_LINEAR_KERNELS[array_module] = kernels
     return kernels
 
 
@@ -1701,8 +1726,9 @@ class GradTensor(Tensor):
             raise RuntimeErrorUray("linear не принимает пустой batch")
 
         output_shape = input_shape[:-1] + [output_features]
-        if fused_relu and native is None:
+        if fused_relu and native is None and get_backend() != "gpu":
             return self.linear(weight, bias).relu()
+        gpu_kernels = None
         if native is not None:
             output_matrix = native.matmul_bias(
                 input_matrix,
@@ -1717,16 +1743,25 @@ class GradTensor(Tensor):
                 output_matrix = native.relu_inplace(output_matrix)
             output_data = output_matrix
         elif get_backend() == "gpu":
+            numpy = get_numpy()
             weight_transposed = _transpose(weight._data)
-            output_matrix = _broadcast_binary(
-                _matmul(input_matrix, weight_transposed),
-                bias._data,
-                lambda value, offset: value + offset,
-            )
-            output_data = _array_to_data(
-                get_numpy().asarray(output_matrix, dtype=float).reshape(
-                    output_shape
+            affine = _matmul(input_matrix, weight_transposed)
+            if fused_relu:
+                gpu_kernels = _gpu_linear_kernels(numpy)
+                forward_kernel, backward_kernel = gpu_kernels
+                output_matrix = forward_kernel(
+                    affine,
+                    numpy.asarray(bias._data, dtype=float),
+                    numpy.int64(output_features),
                 )
+            else:
+                output_matrix = _broadcast_binary(
+                    affine,
+                    bias._data,
+                    lambda value, offset: value + offset,
+                )
+            output_data = _array_to_data(
+                numpy.asarray(output_matrix, dtype=float).reshape(output_shape)
             )
         else:
             weight_transposed = _transpose(weight.data)
@@ -1776,6 +1811,11 @@ class GradTensor(Tensor):
                 gradient_matrix = numpy.asarray(
                     gradient, dtype=float
                 ).reshape((rows, output_features))
+                if gpu_kernels is not None:
+                    gradient_matrix = gpu_kernels[1](
+                        gradient_matrix,
+                        output_matrix,
+                    )
                 weight_array = numpy.asarray(weight._data, dtype=float)
                 input_gradient = numpy.matmul(
                     gradient_matrix, weight_array
