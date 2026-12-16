@@ -1015,6 +1015,80 @@ class MNISTTests(unittest.TestCase):
         finally:
             set_backend("python")
 
+    def test_gpu_attention_fused_softmax_matches_python_gradients(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        values = [
+            [0.2, -0.1, 0.7, 0.3],
+            [0.5, 0.4, -0.2, 0.1],
+            [-0.3, 0.8, 0.2, -0.5],
+        ]
+        weight_values = (
+            (numpy.arange(64, dtype=float).reshape(4, 4, 4) - 31.5) / 100.0
+        )
+        bias_values = (
+            numpy.arange(16, dtype=float).reshape(4, 4) / 100.0 - 0.05
+        )
+        probe = [
+            [0.4, -0.3, 0.7, 0.2],
+            [-0.6, 0.1, 0.5, -0.2],
+            [0.8, -0.4, 0.3, 0.6],
+        ]
+        adapter = _NumpyCudaTestAdapter(numpy)
+
+        def run(backend):
+            if backend == "gpu":
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend("gpu"), "gpu")
+            else:
+                set_backend(backend)
+            source = GradTensor(values, requires_grad=True)
+            weights = [
+                GradTensor(value.tolist(), requires_grad=True)
+                for value in weight_values
+            ]
+            biases = [
+                GradTensor(value.tolist(), requires_grad=True)
+                for value in bias_values
+            ]
+            output = source.multihead_attention(
+                weights,
+                biases,
+                heads=2,
+                causal=True,
+            ).mul(probe)
+            output.sum_all().backward()
+            return tuple(
+                numpy.asarray(value)
+                for value in (
+                    output._data,
+                    source.grad,
+                    *(weight.grad for weight in weights),
+                    *(bias.grad for bias in biases),
+                )
+            )
+
+        try:
+            expected = run("python")
+            actual = run("gpu")
+            for actual_value, expected_value in zip(actual, expected):
+                numpy.testing.assert_allclose(
+                    actual_value,
+                    expected_value,
+                    rtol=1e-11,
+                    atol=1e-11,
+                )
+        finally:
+            set_backend("python")
+
     def test_gpu_linear_bias_relu_fusion_matches_separate_operations(self):
         try:
             import numpy

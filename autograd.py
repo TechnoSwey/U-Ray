@@ -8748,9 +8748,25 @@ class GradTensor(Tensor):
                     np.ones((sequence, sequence), dtype=bool), k=1
                 )
                 scores = np.where(future_mask[None, None, :, :], -1e30, scores)
-            scores -= scores.max(axis=-1, keepdims=True)
-            probabilities = np.exp(scores)
-            probabilities /= probabilities.sum(axis=-1, keepdims=True)
+            attention_softmax_kernels = (
+                _gpu_softmax_kernels(np)
+                if gpu_backend
+                and sequence <= 256
+                and hasattr(np, "ElementwiseKernel")
+                else None
+            )
+            if attention_softmax_kernels is not None:
+                if not scores.flags.c_contiguous:
+                    scores = np.ascontiguousarray(scores)
+                probabilities = attention_softmax_kernels[0](
+                    scores,
+                    scores,
+                    np.int64(sequence),
+                )
+            else:
+                scores -= scores.max(axis=-1, keepdims=True)
+                probabilities = np.exp(scores)
+                probabilities /= probabilities.sum(axis=-1, keepdims=True)
             context = probabilities @ v
             merged = context.transpose(0, 2, 1, 3).reshape(
                 batch_count, sequence, features
@@ -8776,13 +8792,24 @@ class GradTensor(Tensor):
                     grad_probability = (
                         grad_context @ v.transpose(0, 1, 3, 2)
                     )
-                    grad_score = probabilities * (
-                        grad_probability
-                        - (grad_probability * probabilities).sum(
-                            axis=-1, keepdims=True
+                    if attention_softmax_kernels is not None:
+                        grad_score = attention_softmax_kernels[1](
+                            grad_probability,
+                            grad_probability,
+                            probabilities,
+                            np.int64(sequence),
                         )
-                    )
-                    if future_mask is not None:
+                    else:
+                        grad_score = probabilities * (
+                            grad_probability
+                            - (grad_probability * probabilities).sum(
+                                axis=-1, keepdims=True
+                            )
+                        )
+                    if (
+                        future_mask is not None
+                        and attention_softmax_kernels is None
+                    ):
                         grad_score = np.where(
                             future_mask[None, None, :, :],
                             0.0,
