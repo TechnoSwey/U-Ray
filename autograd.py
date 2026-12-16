@@ -2787,7 +2787,23 @@ class GradTensor(Tensor):
                 "cross_entropy ожидает logits и labels одинаковой формы [C] или [N,C]"
             )
         native = get_native()
-        if native is None:
+        gpu = get_backend() == "gpu"
+        if gpu:
+            numpy = get_numpy()
+            logits_rows = numpy.asarray(self._data, dtype=float)
+            target_rows = numpy.asarray(target._data, dtype=float)
+            single = logits_rows.ndim == 1
+            if single:
+                logits_rows = logits_rows.reshape((1, -1))
+                target_rows = target_rows.reshape((1, -1))
+            probabilities = _softmax_rows(logits_rows)
+            eps = 1e-12
+            loss = -numpy.mean(numpy.sum(
+                target_rows * numpy.log(numpy.maximum(probabilities, eps)),
+                axis=1,
+            ))
+            loss = _array_to_data(loss)
+        elif native is None:
             probabilities = _softmax_rows(self.data)
             loss = None
         else:
@@ -2809,6 +2825,16 @@ class GradTensor(Tensor):
             loss /= len(logits_rows)
 
         def backward(grad):
+            if gpu:
+                gradients = (
+                    probabilities - target_rows
+                ) * (numpy.asarray(grad, dtype=float) / len(logits_rows))
+                return (
+                    _array_to_data(
+                        gradients[0] if single else gradients
+                    ),
+                    None,
+                )
             if native is not None:
                 return (
                     native.softmax_cross_entropy_backward(
@@ -2863,7 +2889,24 @@ class GradTensor(Tensor):
 
         native = get_native()
         single = len(shape) == 1
-        if native is not None:
+        gpu = get_backend() == "gpu"
+        if gpu:
+            numpy = get_numpy()
+            logits_rows = numpy.asarray(self._data, dtype=float)
+            if single:
+                logits_rows = logits_rows.reshape((1, classes))
+            probabilities = _softmax_rows(logits_rows)
+            row_indices = numpy.arange(rows)
+            target_indices = numpy.asarray(class_indices, dtype=int)
+            selected_probabilities = probabilities[
+                row_indices, target_indices
+            ]
+            loss = _array_to_data(
+                -numpy.mean(numpy.log(
+                    numpy.maximum(selected_probabilities, 1e-12)
+                ))
+            )
+        elif native is not None:
             loss, probabilities = native.softmax_cross_entropy_indices_forward(
                 self._data, class_indices, as_buffer=True
             )
@@ -2878,6 +2921,15 @@ class GradTensor(Tensor):
             probabilities = probability_rows[0] if single else probability_rows
 
         def backward(gradient):
+            if gpu:
+                gradients = probabilities.copy()
+                gradients[row_indices, target_indices] -= 1.0
+                gradients *= numpy.asarray(gradient, dtype=float) / rows
+                return (
+                    _array_to_data(
+                        gradients[0] if single else gradients
+                    ),
+                )
             if native is not None:
                 return (
                     native.softmax_cross_entropy_indices_backward(

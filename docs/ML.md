@@ -1058,6 +1058,9 @@ Transformer, recurrent sequence, diffusion training и BPE→causal-LM training.
 Скалярные результаты reduction/loss остаются 0-D массивами выбранного backend;
 вызов `item()` или явное преобразование к Python-числу считывает их и
 синхронизирует устройство.
+Dense и sparse (`cross_entropy_indices`) cross-entropy используют
+векторизованные вычисления GPU для loss и градиентов, без Python-цикла по
+классам.
 Поэтому GPU-режим модель-независим по API, но не означает, что каждый оператор
 выполняется на GPU или что маленькая модель станет быстрее.
 

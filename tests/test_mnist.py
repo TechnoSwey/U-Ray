@@ -339,6 +339,91 @@ class MNISTTests(unittest.TestCase):
             os.chdir(previous_directory)
             set_backend("python")
 
+    def test_gpu_cross_entropy_losses_and_gradients_stay_on_array_backend(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        cases = (
+            (
+                [2.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0],
+                1,
+            ),
+            (
+                [[2.0, 0.0, -1.0], [0.0, 1.0, 2.0]],
+                [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                [0, 2],
+            ),
+            (
+                [1000.0, -1000.0],
+                [0.0, 1.0],
+                1,
+            ),
+        )
+        adapter = _NumpyCudaTestAdapter(numpy)
+        with patch("tensor.importlib.import_module", return_value=adapter):
+            try:
+                for values, dense_targets, sparse_targets in cases:
+                    set_backend("python")
+                    dense_reference = GradTensor(values, requires_grad=True)
+                    dense_reference_loss = dense_reference.cross_entropy(
+                        dense_targets
+                    )
+                    dense_reference_value = dense_reference_loss.item()
+                    dense_reference_loss.backward()
+                    dense_reference_gradient = dense_reference.grad
+
+                    sparse_reference = GradTensor(values, requires_grad=True)
+                    sparse_reference_loss = (
+                        sparse_reference.cross_entropy_indices(sparse_targets)
+                    )
+                    sparse_reference_value = sparse_reference_loss.item()
+                    sparse_reference_loss.backward()
+                    sparse_reference_gradient = sparse_reference.grad
+
+                    set_backend("gpu")
+                    dense = GradTensor(values, requires_grad=True)
+                    dense_loss = dense.cross_entropy(dense_targets)
+                    self.assertIsInstance(dense_loss._data, numpy.ndarray)
+                    self.assertEqual(dense_loss._data.shape, ())
+                    dense_loss.backward()
+                    self.assertIsInstance(dense.grad, numpy.ndarray)
+
+                    sparse = GradTensor(values, requires_grad=True)
+                    sparse_loss = sparse.cross_entropy_indices(sparse_targets)
+                    self.assertIsInstance(sparse_loss._data, numpy.ndarray)
+                    self.assertEqual(sparse_loss._data.shape, ())
+                    sparse_loss.backward()
+                    self.assertIsInstance(sparse.grad, numpy.ndarray)
+
+                    self.assertAlmostEqual(
+                        dense_loss.item(), dense_reference_value, places=12
+                    )
+                    self.assertAlmostEqual(
+                        sparse_loss.item(), sparse_reference_value, places=12
+                    )
+                    numpy.testing.assert_allclose(
+                        dense.grad,
+                        dense_reference_gradient,
+                        rtol=1e-12,
+                        atol=1e-12,
+                    )
+                    numpy.testing.assert_allclose(
+                        sparse.grad,
+                        sparse_reference_gradient,
+                        rtol=1e-12,
+                        atol=1e-12,
+                    )
+                    self.assertAlmostEqual(
+                        dense_loss.item(), sparse_loss.item(), places=12
+                    )
+            finally:
+                set_backend("python")
+
     def test_gpu_tensor_math_keeps_results_and_adam_state_on_array_backend(self):
         try:
             import numpy
