@@ -5830,11 +5830,15 @@ class AutogradTests(unittest.TestCase):
             ["ababab", "abab", "héllo world", "héllo again"],
             280,
             1,
+            ["<bos>", "<eos>"],
         ])
         self.assertGreaterEqual(tokenizer["vocab_size"], 256)
-        text = "héllo world — привет"
+        text = "<bos>héllo world — привет<eos>"
         encoded = self.nn.members["bpe_encode"].fn([tokenizer, text])
         self.assertTrue(all(0 <= token < tokenizer["vocab_size"] for token in encoded))
+        special_offset = 256 + len(tokenizer["merges"])
+        self.assertEqual(encoded[0], special_offset)
+        self.assertEqual(encoded[-1], special_offset + 1)
         self.assertEqual(
             self.nn.members["bpe_decode"].fn([tokenizer, encoded]),
             text,
@@ -5854,6 +5858,7 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(
             self.nn.members["bpe_encode"].fn([restored, text]), encoded
         )
+        self.assertEqual(restored["special_tokens"], ["<bos>", "<eos>"])
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["bpe_decode"].fn([tokenizer, [255]])
 

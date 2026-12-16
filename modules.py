@@ -7896,6 +7896,11 @@ class ModuleRegistry:
             return _plain_to_model(data)
 
         def _validate_bpe(tokenizer, caller):
+            special_tokens = (
+                tokenizer["special_tokens"]
+                if isinstance(tokenizer, DictValue)
+                and "special_tokens" in tokenizer else []
+            )
             if (
                 not isinstance(tokenizer, DictValue)
                 or "kind" not in tokenizer
@@ -7904,8 +7909,15 @@ class ModuleRegistry:
                 or tokenizer["version"] != 1
                 or "merges" not in tokenizer
                 or not isinstance(tokenizer["merges"], list)
+                or not isinstance(special_tokens, list)
+                or any(
+                    not isinstance(token, str) or not token
+                    for token in special_tokens
+                )
+                or len(set(special_tokens)) != len(special_tokens)
                 or "vocab_size" not in tokenizer
-                or tokenizer["vocab_size"] != 256 + len(tokenizer["merges"])
+                or tokenizer["vocab_size"]
+                != 256 + len(tokenizer["merges"]) + len(special_tokens)
                 or (
                     "min_frequency" in tokenizer
                     and (
@@ -7932,12 +7944,21 @@ class ModuleRegistry:
                     raise R(f"{caller}: некорректное BPE merge #{index}")
 
         def bpe_train(args):
-            if len(args) < 2 or len(args) > 3:
+            if len(args) < 2 or len(args) > 4:
                 raise R(
-                    "nn.bpe_train ожидает corpus, vocab_size и min_frequency?"
+                    "nn.bpe_train ожидает corpus, vocab_size, min_frequency? "
+                    "и special_tokens?"
                 )
             corpus, vocab_size = args[:2]
-            min_frequency = args[2] if len(args) == 3 else 2
+            min_frequency = 2
+            special_tokens = []
+            if len(args) >= 3:
+                if isinstance(args[2], list):
+                    special_tokens = args[2]
+                else:
+                    min_frequency = args[2]
+            if len(args) == 4:
+                special_tokens = args[3]
             if isinstance(corpus, str):
                 corpus = [corpus]
             if (
@@ -7959,12 +7980,29 @@ class ModuleRegistry:
                 or min_frequency <= 0
             ):
                 raise R("nn.bpe_train: min_frequency должен быть положительным целым")
+            if (
+                not isinstance(special_tokens, list)
+                or any(
+                    not isinstance(token, str) or not token
+                    for token in special_tokens
+                )
+                or len(set(special_tokens)) != len(special_tokens)
+            ):
+                raise R(
+                    "nn.bpe_train: special_tokens должен быть списком "
+                    "уникальных непустых строк"
+                )
+            if vocab_size < 256 + len(special_tokens):
+                raise R(
+                    "nn.bpe_train: vocab_size должен вместить байты и "
+                    "special tokens"
+                )
             sequences = [
                 list(text.encode("utf-8"))
                 for text in corpus
             ]
             merges = []
-            for _ in range(vocab_size - 256):
+            for _ in range(vocab_size - 256 - len(special_tokens)):
                 pair_counts = Counter()
                 for sequence in sequences:
                     pair_counts.update(zip(sequence, sequence[1:]))
@@ -7999,9 +8037,12 @@ class ModuleRegistry:
             tokenizer = DictValue()
             tokenizer["kind"] = "byte_bpe"
             tokenizer["version"] = 1
-            tokenizer["vocab_size"] = 256 + len(merges)
+            tokenizer["vocab_size"] = (
+                256 + len(merges) + len(special_tokens)
+            )
             tokenizer["min_frequency"] = min_frequency
             tokenizer["merges"] = merges
+            tokenizer["special_tokens"] = list(special_tokens)
             return tokenizer
 
         def bpe_encode(args):
@@ -8009,24 +8050,49 @@ class ModuleRegistry:
                 raise R("nn.bpe_encode ожидает tokenizer и text")
             tokenizer, text = args
             _validate_bpe(tokenizer, "nn.bpe_encode")
-            sequence = list(text.encode("utf-8"))
-            for merge_index, pair in enumerate(tokenizer["merges"]):
-                merged_id = 256 + merge_index
-                updated = []
-                index = 0
-                while index < len(sequence):
-                    if (
-                        index + 1 < len(sequence)
-                        and sequence[index] == pair[0]
-                        and sequence[index + 1] == pair[1]
-                    ):
-                        updated.append(merged_id)
-                        index += 2
-                    else:
-                        updated.append(sequence[index])
-                        index += 1
-                sequence = updated
-            return sequence
+
+            def encode_plain(segment):
+                sequence = list(segment.encode("utf-8"))
+                for merge_index, pair in enumerate(tokenizer["merges"]):
+                    merged_id = 256 + merge_index
+                    updated = []
+                    index = 0
+                    while index < len(sequence):
+                        if (
+                            index + 1 < len(sequence)
+                            and sequence[index] == pair[0]
+                            and sequence[index + 1] == pair[1]
+                        ):
+                            updated.append(merged_id)
+                            index += 2
+                        else:
+                            updated.append(sequence[index])
+                            index += 1
+                    sequence = updated
+                return sequence
+
+            special_tokens = (
+                tokenizer["special_tokens"]
+                if "special_tokens" in tokenizer else []
+            )
+            token_ids = []
+            offset = 0
+            while offset < len(text):
+                matches = [
+                    (position, -len(token), token_index)
+                    for token_index, token in enumerate(special_tokens)
+                    if (position := text.find(token, offset)) >= 0
+                ]
+                if not matches:
+                    token_ids.extend(encode_plain(text[offset:]))
+                    break
+                position, _, token_index = min(matches)
+                token_ids.extend(encode_plain(text[offset:position]))
+                token_ids.append(
+                    256 + len(tokenizer["merges"]) + token_index
+                )
+                offset = position + len(special_tokens[token_index])
+            return token_ids
 
         def bpe_decode(args):
             if len(args) != 2:
@@ -8050,10 +8116,30 @@ class ModuleRegistry:
                     byte_tokens[pair[0]] + byte_tokens[pair[1]]
                 )
             decoded = bytearray()
+            parts = []
+            special_tokens = (
+                tokenizer["special_tokens"]
+                if "special_tokens" in tokenizer else []
+            )
+            special_offset = 256 + len(tokenizer["merges"])
             for token_id in token_ids:
-                decoded.extend(byte_tokens[token_id])
+                if token_id < special_offset:
+                    decoded.extend(byte_tokens[token_id])
+                else:
+                    try:
+                        parts.append(decoded.decode("utf-8"))
+                    except UnicodeDecodeError as error:
+                        raise R(
+                            "nn.bpe_decode: последовательность token IDs "
+                            "не образует UTF-8"
+                        ) from error
+                    decoded.clear()
+                    parts.append(
+                        special_tokens[token_id - special_offset]
+                    )
             try:
-                return decoded.decode("utf-8")
+                parts.append(decoded.decode("utf-8"))
+                return "".join(parts)
             except UnicodeDecodeError as error:
                 raise R(
                     "nn.bpe_decode: последовательность token IDs не образует UTF-8"
@@ -8081,6 +8167,10 @@ class ModuleRegistry:
                             if "min_frequency" in tokenizer else 2
                         ),
                         "merges": tokenizer["merges"],
+                        "special_tokens": (
+                            tokenizer["special_tokens"]
+                            if "special_tokens" in tokenizer else []
+                        ),
                     }, output, ensure_ascii=False, separators=(",", ":"))
                     output.flush()
                     os.fsync(output.fileno())
@@ -8108,6 +8198,7 @@ class ModuleRegistry:
                 or data.get("format") != "uray_byte_bpe"
                 or data.get("version") != 1
                 or not isinstance(data.get("merges"), list)
+                or not isinstance(data.get("special_tokens", []), list)
             ):
                 raise R("nn.bpe_load: неизвестный формат tokenizer")
             tokenizer = DictValue()
@@ -8116,6 +8207,7 @@ class ModuleRegistry:
             tokenizer["vocab_size"] = data.get("vocab_size")
             tokenizer["min_frequency"] = data.get("min_frequency", 2)
             tokenizer["merges"] = data["merges"]
+            tokenizer["special_tokens"] = data.get("special_tokens", [])
             _validate_bpe(tokenizer, "nn.bpe_load")
             return tokenizer
 

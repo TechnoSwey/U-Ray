@@ -802,12 +802,14 @@ nn.adam_checkpoint_save(model, adam_state, "training-checkpoint.json")
 градиентов по общей L2-норме и возвращает норму до clipping.
 
 Для текстового pipeline есть dependency-free byte-level BPE:
-`nn.bpe_train(corpus, vocab_size, min_frequency?)`,
+`nn.bpe_train(corpus, vocab_size, min_frequency?, special_tokens?)`,
 `nn.bpe_encode(tokenizer, text)`, `nn.bpe_decode(tokenizer, ids)`,
 `nn.bpe_save(tokenizer, path)` и `nn.bpe_load(path)`. Базовые ID 0–255
 соответствуют UTF-8 bytes; merge IDs добавляются детерминированно по частоте
-(при равенстве выбирается лексикографически меньшая пара). Специальные токены,
-Unicode normalization и streaming tokenization пока не входят в этот API.
+(при равенстве выбирается лексикографически меньшая пара). Пользовательские
+special tokens, например `["<bos>", "<eos>"]`, остаются атомарными, получают
+собственные ID после merge-словаря и round-trip-ятся через save/load. Unicode
+normalization и streaming tokenization пока не входят в этот API.
 Минимальный пример всех четырёх возможностей:
 `examples/llm_training_primitives.ur`.
 
