@@ -23,6 +23,7 @@ from tensor import (
     get_backend,
     get_native,
     get_numpy,
+    set_gpu_float_dtype,
     set_backend,
 )
 
@@ -443,7 +444,10 @@ def main(argv=None):
         "--torch-dtype",
         choices=("float32", "float64"),
         default="float64",
-        help="PyTorch dtype; float64 matches U-Ray's current double precision",
+        help=(
+            "PyTorch dtype; with --backend=gpu this also selects matching "
+            "U-Ray GPU precision"
+        ),
     )
     parser.add_argument(
         "--torch-foreach",
@@ -517,6 +521,9 @@ def main(argv=None):
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     set_backend(args.backend)
+    set_gpu_float_dtype(
+        args.torch_dtype if args.backend == "gpu" else "float64"
+    )
     if args.backend == "gpu" and get_backend() != "gpu":
         parser.error("CuPy/CUDA не активировались для U-Ray GPU backend")
     device = torch.device("cuda" if args.backend == "gpu" else "cpu")

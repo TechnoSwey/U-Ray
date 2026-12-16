@@ -130,14 +130,16 @@ cross-entropy, backward и Adam. Перед замером harness сверяе�
 входа и всех параметров с PyTorch; при несовпадении прогон останавливается.
 U-Ray запускает native backend по умолчанию; для GPU укажи `--backend gpu`.
 PyTorch использует тот же device и float64 по умолчанию, чтобы сравнение было
-сопоставимо по точности. CUDA stream U-Ray и PyTorch синхронизируется до и
+сопоставимо по точности. Для GPU `--torch-dtype float32` также переключает
+U-Ray на float32; так можно измерить сопоставимый FP32-путь. CUDA stream U-Ray
+и PyTorch синхронизируется до и
 после каждого замеряемого шага, чтобы учесть асинхронное выполнение GPU.
 Embedding batch и метки заранее преобразуются до таймера; стоимость подготовки
 каждого backend выводится отдельно.
-Опции `--torch-dtype float32 --uray-float32-matmul` проверяют встроенный
-float32 GEMM U-Ray против PyTorch float32; scalar/autograd операции U-Ray при
-этом остаются double, поэтому отчёт помечает режим как mixed precision.
-Float32 PyTorch без флага U-Ray — отдельное, несопоставимое сравнение.
+Опция `--torch-dtype float32` с `--backend gpu` проверяет GPU-путь U-Ray
+float32 против PyTorch float32. На CPU флаг `--uray-float32-matmul` проверяет
+встроенный float32 GEMM; остальные scalar/autograd операции там остаются double,
+поэтому этот CPU-режим смешанной точности нельзя напрямую сравнивать с GPU FP32.
 Это benchmark численного ядра, а не полного запуска `.ur`:
 токенизация, embedding lookup, загрузка данных и GPU не входят в замер.
 

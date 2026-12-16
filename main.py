@@ -14,6 +14,7 @@ from parser import parse
 from interpreter import Interpreter
 from tensor import (
     get_backend, get_backend_fallback_reason, set_backend,
+    set_gpu_float_dtype,
 )
 from ast_nodes import ExprStmt
 from values import format_value
@@ -168,6 +169,12 @@ def _build_argument_parser():
             "(необязательный CUDA/CuPy)"
         ),
     )
+    parser.add_argument(
+        "--gpu-dtype",
+        choices=("float32", "float64"),
+        default="float64",
+        help="численная точность GPU; по умолчанию float64",
+    )
     return parser
 
 
@@ -232,8 +239,9 @@ def _check_command(argv):
     return 0
 
 
-def _configure_backend(name):
+def _configure_backend(name, gpu_dtype="float64"):
     active_backend = set_backend(name)
+    set_gpu_float_dtype(gpu_dtype)
     if name == "gpu" and active_backend != "gpu":
         reason = get_backend_fallback_reason()
         print(
@@ -255,13 +263,19 @@ def _gpu_command(argv):
     parser.add_argument("action", choices=("active", "off"))
     parser.add_argument("file", nargs="?", help="путь к .ur файлу")
     parser.add_argument(
+        "--dtype",
+        choices=("float32", "float64"),
+        default="float64",
+        help="точность GPU-режима (по умолчанию float64)",
+    )
+    parser.add_argument(
         "--repl",
         action="store_true",
         help="запустить интерактивный режим",
     )
     args = parser.parse_args(argv)
     backend = "gpu" if args.action == "active" else "python"
-    forwarded = [f"--backend={backend}"]
+    forwarded = [f"--backend={backend}", f"--gpu-dtype={args.dtype}"]
     if args.file is not None:
         forwarded.append(args.file)
     if args.repl:
@@ -302,6 +316,12 @@ def _profile_command(argv):
         help="backend тензорных и пакетных ML-операций",
     )
     parser.add_argument(
+        "--gpu-dtype",
+        choices=("float32", "float64"),
+        default="float64",
+        help="численная точность GPU",
+    )
+    parser.add_argument(
         "--format",
         choices=("text", "json"),
         default="text",
@@ -310,7 +330,7 @@ def _profile_command(argv):
     args = parser.parse_args(argv)
     path = Path(args.file)
     try:
-        active_backend = _configure_backend(args.backend)
+        active_backend = _configure_backend(args.backend, args.gpu_dtype)
         source = path.read_text(encoding="utf-8")
         program = parse(source)
         StaticChecker().check(program)
@@ -365,7 +385,7 @@ def main(argv=None):
         parser.error("нельзя одновременно указать файл и --repl")
 
     try:
-        _configure_backend(args.backend)
+        _configure_backend(args.backend, args.gpu_dtype)
     except URayError as e:
         print(f"ошибка U-Ray: {e}", file=sys.stderr)
         return 1

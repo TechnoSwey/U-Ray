@@ -8,8 +8,56 @@ from errors import RuntimeErrorUray
 
 _backend = "python"
 _numpy = None
+_numpy_backend_raw = None
 _native = None
 _backend_fallback_reason = None
+_gpu_float_dtype = "float64"
+
+
+class _Float32ArrayModule:
+    """CuPy-compatible module view that maps explicit Python float casts to FP32."""
+
+    _dtype_functions = {
+        "array": 1,
+        "asarray": 1,
+        "asanyarray": 1,
+        "zeros": 1,
+        "ones": 1,
+        "empty": 1,
+        "full": 2,
+        "zeros_like": 1,
+        "ones_like": 1,
+        "empty_like": 1,
+        "full_like": 2,
+        "arange": 3,
+        "linspace": 5,
+        "eye": 3,
+        "identity": 1,
+    }
+
+    def __init__(self, module):
+        self._module = module
+
+    def __getattr__(self, name):
+        attribute = getattr(self._module, name)
+        if name not in self._dtype_functions or not callable(attribute):
+            return attribute
+
+        dtype_position = self._dtype_functions[name]
+
+        def convert_dtype(*args, **kwargs):
+            if kwargs.get("dtype") is float:
+                kwargs = dict(kwargs)
+                kwargs["dtype"] = self._module.float32
+            elif (
+                len(args) > dtype_position
+                and args[dtype_position] is float
+            ):
+                args = list(args)
+                args[dtype_position] = self._module.float32
+            return attribute(*args, **kwargs)
+
+        return convert_dtype
 
 
 def get_numpy():
@@ -27,14 +75,33 @@ def get_backend_fallback_reason():
     return _backend_fallback_reason
 
 
+def set_gpu_float_dtype(name):
+    """Choose the floating-point precision used by GPU array conversions."""
+    global _gpu_float_dtype, _numpy
+    if name not in ("float32", "float64"):
+        raise RuntimeErrorUray(
+            "GPU dtype должен быть 'float32' или 'float64'"
+        )
+    _gpu_float_dtype = name
+    if _backend == "gpu" and _numpy_backend_raw is not None:
+        _numpy = (
+            _Float32ArrayModule(_numpy_backend_raw)
+            if name == "float32" else _numpy_backend_raw
+        )
+    return _gpu_float_dtype
+
+
 def get_native():
     """Return the loaded U-Ray native engine, or None for another backend."""
     return _native
 
 
 def _fallback_to_cpu(reason):
-    global _backend, _numpy, _native, _backend_fallback_reason
+    global _backend, _numpy, _numpy_backend_raw, _native, _gpu_float_dtype
+    global _backend_fallback_reason
     _numpy = None
+    _numpy_backend_raw = None
+    _gpu_float_dtype = "float64"
     try:
         from native_backend import load_native
         _native = load_native()
@@ -48,18 +115,23 @@ def _fallback_to_cpu(reason):
 
 def set_backend(name):
     """Select the implementation used for tensor math operations."""
-    global _backend, _numpy, _native, _backend_fallback_reason
+    global _backend, _numpy, _numpy_backend_raw, _native
+    global _backend_fallback_reason, _gpu_float_dtype
     _backend_fallback_reason = None
     if name == "python":
         _backend = "python"
         _numpy = None
+        _numpy_backend_raw = None
         _native = None
+        _gpu_float_dtype = "float64"
         return _backend
     if name == "native":
         from native_backend import load_native
         _native = load_native()
         _numpy = None
+        _numpy_backend_raw = None
         _backend = "native"
+        _gpu_float_dtype = "float64"
         return _backend
     if name == "gpu":
         try:
@@ -82,7 +154,11 @@ def set_backend(name):
                 reason += f" ({detail})"
             return _fallback_to_cpu(reason)
         _backend = "gpu"
-        _numpy = array_module
+        _numpy_backend_raw = array_module
+        _numpy = (
+            _Float32ArrayModule(array_module)
+            if _gpu_float_dtype == "float32" else array_module
+        )
         _native = None
         return _backend
     if name != "numpy":
@@ -95,7 +171,9 @@ def set_backend(name):
             "python3 -m pip install numpy"
         ) from e
     _native = None
+    _numpy_backend_raw = None
     _backend = "numpy"
+    _gpu_float_dtype = "float64"
     return _backend
 class NativeTensorBuffer:
     """Contiguous native values with an explicit row-major shape."""

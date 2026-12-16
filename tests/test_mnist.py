@@ -13,7 +13,7 @@ from pathlib import Path
 from errors import RuntimeErrorUray
 from main import main
 from modules import ModuleRegistry
-from tensor import get_backend, set_backend
+from tensor import get_backend, get_numpy, set_backend, set_gpu_float_dtype
 
 
 def _write_split(directory, prefix, images, labels):
@@ -346,6 +346,48 @@ class MNISTTests(unittest.TestCase):
                     )
                     self.assertIn(expected_output, output.getvalue())
                 set_backend("python")
+        finally:
+            os.chdir(previous_directory)
+            set_backend("python")
+
+    def test_gpu_float32_runs_transformer_training_and_keeps_fp32_arrays(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        example = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "embedding_transformer.ur"
+        )
+        previous_directory = os.getcwd()
+        try:
+            with patch("tensor.importlib.import_module", return_value=adapter):
+                self.assertEqual(set_backend("gpu"), "gpu")
+            set_gpu_float_dtype("float32")
+            array_module = get_numpy()
+            arrays = (
+                array_module.asarray([1.0, 2.0], dtype=float),
+                array_module.zeros((2,), dtype=float),
+                array_module.full((2,), 1.0, dtype=float),
+                array_module.arange(2, dtype=float),
+                array_module.eye(2, dtype=float),
+            )
+            self.assertTrue(
+                all(array.dtype == numpy.float32 for array in arrays)
+            )
+            output = io.StringIO()
+            with patch("tensor.importlib.import_module", return_value=adapter):
+                with contextlib.redirect_stdout(output):
+                    status = main([
+                        str(example),
+                        "--backend=gpu",
+                        "--gpu-dtype=float32",
+                    ])
+            self.assertEqual(status, 0)
+            self.assertIn("Training epochs: 2", output.getvalue())
         finally:
             os.chdir(previous_directory)
             set_backend("python")
