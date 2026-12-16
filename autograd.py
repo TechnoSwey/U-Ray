@@ -56,8 +56,8 @@ def _gpu_layer_norm_kernels(array_module):
             "raw T bias, int64 features, T epsilon",
             "T output, T normalized_output, T inverse_std_output",
             """
-            int64 row = i / features;
-            int64 feature = i % features;
+            long long row = i / features;
+            long long feature = i % features;
             T inverse_std = 1.0 / sqrt(variance[row] + epsilon);
             T normalized = (value - mean[row]) * inverse_std;
             output = normalized * weight[feature] + bias[feature];
@@ -72,8 +72,8 @@ def _gpu_layer_norm_kernels(array_module):
             "int64 features",
             "T grad_input",
             """
-            int64 row = i / features;
-            int64 feature = i % features;
+            long long row = i / features;
+            long long feature = i % features;
             grad_input = weight[feature] * inverse_std[i] / features
                 * (
                     features * gradient
