@@ -7671,12 +7671,32 @@ class ModuleRegistry:
                     probabilities = logits.sigmoid().data
                 else:
                     probabilities = logits.softmax().data
+                array_module = get_numpy()
                 if sequence_lengths is not None and len(logits_shape) == 3:
-                    for batch_index, length in enumerate(batch_lengths):
-                        for time_index in range(length, logits_shape[1]):
-                            probabilities[batch_index][time_index] = [
-                                0.0
-                            ] * logits_shape[2]
+                    if (
+                        array_module is not None
+                        and hasattr(probabilities, "shape")
+                    ):
+                        time_indexes = array_module.arange(
+                            logits_shape[1]
+                        )[None, :]
+                        length_limits = array_module.asarray(
+                            batch_lengths
+                        )[:, None]
+                        padded_steps = time_indexes >= length_limits
+                        probabilities = array_module.where(
+                            padded_steps[:, :, None],
+                            0.0,
+                            probabilities,
+                        )
+                    else:
+                        for batch_index, length in enumerate(batch_lengths):
+                            for time_index in range(
+                                length, logits_shape[1]
+                            ):
+                                probabilities[batch_index][time_index] = [
+                                    0.0
+                                ] * logits_shape[2]
                 if batch_query_mask is not None and len(logits_shape) == 3:
                     mask_rows = _padding_mask_rows(
                         batch_query_mask,
@@ -7684,12 +7704,26 @@ class ModuleRegistry:
                         logits_shape[1],
                         "query_padding_mask",
                     )
-                    for batch_index, row in enumerate(mask_rows):
-                        for time_index, padded in enumerate(row):
-                            if padded:
-                                probabilities[batch_index][time_index] = [
-                                    0.0
-                                ] * logits_shape[2]
+                    if (
+                        array_module is not None
+                        and hasattr(probabilities, "shape")
+                    ):
+                        query_mask = array_module.asarray(
+                            mask_rows,
+                            dtype=bool,
+                        )
+                        probabilities = array_module.where(
+                            query_mask[:, :, None],
+                            0.0,
+                            probabilities,
+                        )
+                    else:
+                        for batch_index, row in enumerate(mask_rows):
+                            for time_index, padded in enumerate(row):
+                                if padded:
+                                    probabilities[batch_index][time_index] = [
+                                        0.0
+                                    ] * logits_shape[2]
                 if hasattr(probabilities, "tolist"):
                     probabilities = probabilities.tolist()
                 predictions.extend(probabilities)
