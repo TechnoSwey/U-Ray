@@ -23,6 +23,7 @@ _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
+_GPU_ATTENTION_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -206,6 +207,81 @@ def _gpu_linear_kernels(array_module):
         kernels = (forward, backward)
         _GPU_LINEAR_KERNELS[array_module] = kernels
     return kernels
+
+
+def _gpu_attention_probability_kernel(array_module):
+    kernel = _GPU_ATTENTION_KERNELS.get(array_module)
+    if kernel is None:
+        kernel = array_module.ElementwiseKernel(
+            "T seed, raw T query, raw T key, "
+            "int64 query_batch_stride, int64 query_head_stride, "
+            "int64 query_sequence_stride, int64 query_feature_stride, "
+            "int64 key_batch_stride, int64 key_head_stride, "
+            "int64 key_sequence_stride, int64 key_feature_stride, "
+            "int64 heads, int64 sequence, int64 depth, T scale, int causal",
+            "T probability",
+            """
+            long long row = i / sequence;
+            long long query_position = row % sequence;
+            long long batch_head = row / sequence;
+            long long batch_index = batch_head / heads;
+            long long head_index = batch_head % heads;
+            long long query_base =
+                batch_index * query_batch_stride
+                + head_index * query_head_stride
+                + query_position * query_sequence_stride;
+            long long key_row_base =
+                batch_index * key_batch_stride
+                + head_index * key_head_stride;
+            long long target_key = i % sequence;
+            T maximum = -1e30;
+            T target_score = -1e30;
+            for (long long key_position = 0;
+                    key_position < sequence; ++key_position) {
+                T score = -1e30;
+                if (!causal || key_position <= query_position) {
+                    T dot = 0;
+                    long long key_base =
+                        key_row_base + key_position * key_sequence_stride;
+                    for (long long feature = 0; feature < depth; ++feature) {
+                        dot += query[
+                            query_base + feature * query_feature_stride
+                        ] * key[
+                            key_base + feature * key_feature_stride
+                        ];
+                    }
+                    score = dot * scale;
+                }
+                if (score > maximum) {
+                    maximum = score;
+                }
+                if (key_position == target_key) {
+                    target_score = score;
+                }
+            }
+            T total = 0;
+            for (long long key_position = 0;
+                    key_position < sequence; ++key_position) {
+                if (!causal || key_position <= query_position) {
+                    T dot = 0;
+                    long long key_base =
+                        key_row_base + key_position * key_sequence_stride;
+                    for (long long feature = 0; feature < depth; ++feature) {
+                        dot += query[
+                            query_base + feature * query_feature_stride
+                        ] * key[
+                            key_base + feature * key_feature_stride
+                        ];
+                    }
+                    total += exp(dot * scale - maximum);
+                }
+            }
+            probability = exp(target_score - maximum) / total;
+            """,
+            "uray_attention_probability_forward",
+        )
+        _GPU_ATTENTION_KERNELS[array_module] = kernel
+    return kernel
 
 
 def _shape(value):
@@ -8741,13 +8817,7 @@ class GradTensor(Tensor):
 
                 q = rotate_array(q)
                 k = rotate_array(k)
-            scores = (q @ k.transpose(0, 1, 3, 2)) * scale
             future_mask = None
-            if causal:
-                future_mask = np.triu(
-                    np.ones((sequence, sequence), dtype=bool), k=1
-                )
-                scores = np.where(future_mask[None, None, :, :], -1e30, scores)
             attention_softmax_kernels = (
                 _gpu_softmax_kernels(np)
                 if gpu_backend
@@ -8755,7 +8825,49 @@ class GradTensor(Tensor):
                 and hasattr(np, "ElementwiseKernel")
                 else None
             )
-            if attention_softmax_kernels is not None:
+            attention_probability_kernel = (
+                _gpu_attention_probability_kernel(np)
+                if gpu_backend
+                and sequence <= 32
+                and hasattr(np, "ElementwiseKernel")
+                else None
+            )
+            if attention_probability_kernel is not None:
+                probability_seed = np.empty(
+                    (batch_count, heads, sequence, sequence),
+                    dtype=q.dtype,
+                )
+                probabilities = attention_probability_kernel(
+                    probability_seed,
+                    q,
+                    k,
+                    np.int64(q.strides[0] // q.dtype.itemsize),
+                    np.int64(q.strides[1] // q.dtype.itemsize),
+                    np.int64(q.strides[2] // q.dtype.itemsize),
+                    np.int64(q.strides[3] // q.dtype.itemsize),
+                    np.int64(k.strides[0] // k.dtype.itemsize),
+                    np.int64(k.strides[1] // k.dtype.itemsize),
+                    np.int64(k.strides[2] // k.dtype.itemsize),
+                    np.int64(k.strides[3] // k.dtype.itemsize),
+                    np.int64(heads),
+                    np.int64(sequence),
+                    np.int64(depth),
+                    q.dtype.type(scale),
+                    np.int32(causal),
+                )
+            else:
+                scores = (q @ k.transpose(0, 1, 3, 2)) * scale
+                if causal:
+                    future_mask = np.triu(
+                        np.ones((sequence, sequence), dtype=bool), k=1
+                    )
+                    scores = np.where(
+                        future_mask[None, None, :, :], -1e30, scores
+                    )
+            if (
+                attention_probability_kernel is None
+                and attention_softmax_kernels is not None
+            ):
                 if not scores.flags.c_contiguous:
                     scores = np.ascontiguousarray(scores)
                 probabilities = attention_softmax_kernels[0](
@@ -8763,7 +8875,10 @@ class GradTensor(Tensor):
                     scores,
                     np.int64(sequence),
                 )
-            else:
+            elif (
+                attention_probability_kernel is None
+                and attention_softmax_kernels is None
+            ):
                 scores -= scores.max(axis=-1, keepdims=True)
                 probabilities = np.exp(scores)
                 probabilities /= probabilities.sum(axis=-1, keepdims=True)
