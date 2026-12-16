@@ -6342,6 +6342,52 @@ class ModuleRegistry:
                 loss_name,
             )
 
+        def _masked_token_cross_entropy(logits, target_rows, lengths):
+            shape = logits.shape()
+            if (
+                not isinstance(target_rows, list)
+                or not isinstance(lengths, list)
+                or len(shape) != 3
+                or shape[0] != len(target_rows)
+                or len(lengths) != shape[0]
+            ):
+                raise R(
+                    "nn.train_layers: token_cce ожидает logits [batch, time, vocab]"
+                )
+            batch_size, sequence_length, vocabulary_size = shape
+            flat_indices = []
+            token_targets = []
+            for batch_index, length in enumerate(lengths):
+                row = target_rows[batch_index]
+                if not isinstance(row, list) or len(row) < length:
+                    raise R(
+                        "nn.train_layers: token targets короче sequence_lengths"
+                    )
+                for time_index in range(length):
+                    token_id = row[time_index]
+                    if (
+                        not isinstance(token_id, int)
+                        or isinstance(token_id, bool)
+                        or token_id < 0
+                        or token_id >= vocabulary_size
+                    ):
+                        raise R(
+                            "nn.train_layers: token target выходит за "
+                            "пределы vocabulary"
+                        )
+                    flat_indices.append(
+                        batch_index * sequence_length + time_index
+                    )
+                    token_targets.append(token_id)
+            valid_count = len(token_targets)
+            if not valid_count:
+                raise R("nn.train_layers: token_cce не получил валидных targets")
+            flattened_logits = logits.reshape([
+                batch_size * sequence_length, vocabulary_size,
+            ])
+            valid_logits = flattened_logits.index_select(flat_indices, axis=0)
+            return valid_logits.cross_entropy_indices(token_targets), valid_count
+
         def _padding_mask_rows(mask, batch_size, sequence_length, name):
             if mask is None:
                 return None
@@ -6495,8 +6541,10 @@ class ModuleRegistry:
             ensure_number("train_layers", learning_rate)
             if learning_rate <= 0:
                 raise R("nn.train_layers: lr должен быть > 0")
-            if loss_name not in ("cce", "bce", "mse"):
-                raise R("nn.train_layers: loss должен быть cce, bce или mse")
+            if loss_name not in ("cce", "bce", "mse", "token_cce"):
+                raise R(
+                    "nn.train_layers: loss должен быть cce, bce, mse или token_cce"
+                )
             if optimizer not in ("adam", "sgd"):
                 raise R("nn.train_layers: optimizer должен быть adam или sgd")
             if not isinstance(show_progress, bool):
@@ -6568,6 +6616,16 @@ class ModuleRegistry:
                         "nn.train_layers: sequence_lengths должен содержать "
                         "одно положительное целое на каждый пример"
                     )
+            if loss_name == "token_cce" and (
+                sequence_lengths is None
+                or attention_contexts is not None
+                or key_padding_masks is not None
+                or query_padding_masks is not None
+            ):
+                raise R(
+                    "nn.train_layers: token_cce требует sequence_lengths "
+                    "и пока не совмещается с cross-attention masks"
+                )
             accumulation_steps = 1
             max_grad_norm = None
             optimizer_state = None
@@ -6675,7 +6733,10 @@ class ModuleRegistry:
                     x_value = _prepare_graph_input(
                         x_batch, input_shape, isinstance(X, MNISTView)
                     )
-                    y_value = _autograd_batch_tensor(Y, y_batch)
+                    y_value = (
+                        None if loss_name == "token_cce"
+                        else _autograd_batch_tensor(Y, y_batch)
+                    )
                     if attention_contexts is not None:
                         context_value = _prepare_graph_input(
                             context_batch, None,
@@ -6704,10 +6765,17 @@ class ModuleRegistry:
                         logits = forward_layers(
                             [model, x_value, True, batch_lengths]
                         )
-                        loss_value = _masked_sequence_loss(
-                            logits, y_value, batch_lengths, loss_name
-                        )
-                        batch_units = sum(batch_lengths)
+                        if loss_name == "token_cce":
+                            loss_value, batch_units = (
+                                _masked_token_cross_entropy(
+                                    logits, y_batch, batch_lengths
+                                )
+                            )
+                        else:
+                            loss_value = _masked_sequence_loss(
+                                logits, y_value, batch_lengths, loss_name
+                            )
+                            batch_units = sum(batch_lengths)
                     if batch_units <= 0:
                         raise R(
                             "nn.train_layers: batch должен содержать хотя бы "
@@ -8210,6 +8278,77 @@ class ModuleRegistry:
             tokenizer["special_tokens"] = data.get("special_tokens", [])
             _validate_bpe(tokenizer, "nn.bpe_load")
             return tokenizer
+
+        def causal_lm_batch(args):
+            if len(args) < 2 or len(args) > 3:
+                raise R(
+                    "nn.causal_lm_batch ожидает token_sequences, vocab_size "
+                    "и pad_token_id?"
+                )
+            token_sequences, vocab_size = args[:2]
+            pad_token_id = args[2] if len(args) == 3 else 0
+            if (
+                not isinstance(vocab_size, int)
+                or isinstance(vocab_size, bool)
+                or vocab_size <= 0
+            ):
+                raise R("nn.causal_lm_batch: vocab_size должен быть > 0")
+            if (
+                not isinstance(pad_token_id, int)
+                or isinstance(pad_token_id, bool)
+                or not 0 <= pad_token_id < vocab_size
+            ):
+                raise R(
+                    "nn.causal_lm_batch: pad_token_id вне vocabulary"
+                )
+            if isinstance(token_sequences, Tensor):
+                token_sequences = token_sequences.to_list()
+            if (
+                not isinstance(token_sequences, list)
+                or not token_sequences
+            ):
+                raise R(
+                    "nn.causal_lm_batch: ожидается непустой список token sequences"
+                )
+            if token_sequences and all(
+                isinstance(token, int) and not isinstance(token, bool)
+                for token in token_sequences
+            ):
+                token_sequences = [token_sequences]
+            if any(
+                not isinstance(sequence, list)
+                or len(sequence) < 2
+                or any(
+                    not isinstance(token, int)
+                    or isinstance(token, bool)
+                    or not 0 <= token < vocab_size
+                    for token in sequence
+                )
+                for sequence in token_sequences
+            ):
+                raise R(
+                    "nn.causal_lm_batch: каждая sequence должна содержать "
+                    "минимум два token ID из vocabulary"
+                )
+            lengths = [len(sequence) - 1 for sequence in token_sequences]
+            maximum_length = max(lengths)
+            inputs = []
+            targets = []
+            for sequence, length in zip(token_sequences, lengths):
+                inputs.append(
+                    list(sequence[:-1])
+                    + [pad_token_id] * (maximum_length - length)
+                )
+                targets.append(
+                    list(sequence[1:])
+                    + [pad_token_id] * (maximum_length - length)
+                )
+            result = DictValue()
+            result["input_ids"] = inputs
+            result["target_ids"] = targets
+            result["sequence_lengths"] = lengths
+            result["pad_token_id"] = pad_token_id
+            return result
 
         def save_layers(args):
             if len(args) != 2:
@@ -10849,6 +10988,7 @@ class ModuleRegistry:
             "bpe_decode": Builtin("bpe_decode", bpe_decode),
             "bpe_save": Builtin("bpe_save", bpe_save),
             "bpe_load": Builtin("bpe_load", bpe_load),
+            "causal_lm_batch": Builtin("causal_lm_batch", causal_lm_batch),
             "relu": Builtin("relu", relu),
             "leaky_relu": Builtin("leaky_relu", leaky_relu),
             "sigmoid": Builtin("sigmoid", sigmoid),

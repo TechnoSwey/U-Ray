@@ -5862,6 +5862,64 @@ class AutogradTests(unittest.TestCase):
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["bpe_decode"].fn([tokenizer, [255]])
 
+    def test_causal_lm_batch_shifts_tokens_and_token_cce_masks_padding(self):
+        batch = self.nn.members["causal_lm_batch"].fn([
+            [[1, 2, 3, 4], [2, 5, 3]],
+            7,
+            0,
+        ])
+        self.assertEqual(batch["input_ids"], [[1, 2, 3], [2, 5, 0]])
+        self.assertEqual(batch["target_ids"], [[2, 3, 4], [5, 3, 0]])
+        self.assertEqual(batch["sequence_lengths"], [3, 2])
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                self.nn.members["rand_seed"].fn([732])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([7, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([3, 4]),
+                    self.nn.members["transformer_block"].fn(
+                        [4, 2, 8, 0.0, True, True]
+                    ),
+                    self.nn.members["linear_layer"].fn([4, 7]),
+                ]])
+                state = self.nn.members["adam_state_init"].fn([model])
+                options = DictValue()
+                options["adam_state"] = state
+                options["accumulation_steps"] = 2
+                options["max_grad_norm"] = 1.0
+                targets = copy.deepcopy(batch["target_ids"])
+                targets[1][-1] = 999
+                history = self.nn.members["train_layers"].fn([
+                    model,
+                    batch["input_ids"],
+                    targets,
+                    1,
+                    0.005,
+                    1,
+                    "token_cce",
+                    "adam",
+                    False,
+                    [3],
+                    options,
+                    batch["sequence_lengths"],
+                ])
+                self.assertEqual(state["step"], 1)
+                self.assertEqual(len(history), 1)
+                self.assertTrue(math.isfinite(history[0]))
+                with self.assertRaises(RuntimeErrorUray):
+                    self.nn.members["train_layers"].fn([
+                        model,
+                        batch["input_ids"],
+                        batch["target_ids"],
+                        1,
+                        0.005,
+                        1,
+                        "token_cce",
+                        "adam",
+                        False,
+                    ])
+
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]
         contexts = [

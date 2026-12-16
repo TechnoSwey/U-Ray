@@ -683,7 +683,7 @@ llm_primitives_status=$?
 rm -rf "$llm_primitives_tmpdir"
 if [[ $llm_primitives_status -eq 0 ]] && \
     [[ "$llm_primitives_output" == *"BPE IDs:"* ]] && \
-    [[ "$llm_primitives_output" == *"Decoded: language models learn"* ]] && \
+    [[ "$llm_primitives_output" == *"Decoded: <bos> language models learn <eos>"* ]] && \
     [[ "$llm_primitives_output" == *"Adam step after restore: 1"* ]]; then
     echo "PASS cli_llm_training_primitives"
     PASS=$((PASS + 1))

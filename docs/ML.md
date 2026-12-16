@@ -810,6 +810,11 @@ nn.adam_checkpoint_save(model, adam_state, "training-checkpoint.json")
 special tokens, например `["<bos>", "<eos>"]`, остаются атомарными, получают
 собственные ID после merge-словаря и round-trip-ятся через save/load. Unicode
 normalization и streaming tokenization пока не входят в этот API.
+`nn.causal_lm_batch(token_sequences, vocab_size, pad_token_id?)` готовит
+shifted input/target token IDs и длины последовательностей. Их можно передать в
+`nn.train_layers(..., "token_cce", ..., sequence_lengths)`: loss считает только
+валидные next-token позиции, без one-hot матриц; этот режим предназначен для
+decoder-only causal LM и пока не совмещается с cross-attention masks.
 Минимальный пример всех четырёх возможностей:
 `examples/llm_training_primitives.ur`.
 

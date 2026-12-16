@@ -8248,6 +8248,10 @@ class GradTensor(Tensor):
             ))
 
         def backward(gradient):
+            if not isinstance(gradient, (list, tuple)) and hasattr(
+                gradient, "to_nested"
+            ):
+                gradient = gradient.to_nested()
             grad_batches = [gradient] if squeeze_batch else gradient
             grad_input_batches = []
             grad_weights = [_zeros_like(value.data) for value in weights]
@@ -8609,7 +8613,9 @@ class GradTensor(Tensor):
         parents = (self, context, *weights, *biases)
 
         def backward(gradient):
-            if isinstance(gradient, NativeTensorBuffer):
+            if not isinstance(gradient, (list, tuple)) and hasattr(
+                gradient, "to_nested"
+            ):
                 gradient = gradient.to_nested()
             grad_batches = [gradient] if squeeze_batch else gradient
             grad_query_batches = []
