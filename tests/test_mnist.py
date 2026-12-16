@@ -102,6 +102,36 @@ class _NumpyCudaTestAdapter:
                 )
 
             return run
+        if name == "uray_cross_entropy_forward":
+            def run(value, logits, targets, classes, epsilon):
+                rows = logits.reshape(-1, classes)
+                shifted = rows - self._numpy.max(
+                    rows, axis=1, keepdims=True
+                )
+                exponentials = self._numpy.exp(shifted)
+                probabilities = exponentials / self._numpy.sum(
+                    exponentials, axis=1, keepdims=True
+                )
+                contributions = self._numpy.zeros_like(probabilities)
+                for row, target in enumerate(targets):
+                    target_probability = probabilities[row, target]
+                    contributions[row, target] = -self._numpy.log(
+                        max(target_probability, epsilon)
+                    )
+                return probabilities.reshape(value.shape), contributions.reshape(
+                    value.shape
+                )
+
+            return run
+        if name == "uray_cross_entropy_backward":
+            def run(probability, targets, gradient, rows, classes):
+                gradients = probability.copy().reshape(-1, classes)
+                for row, target in enumerate(targets):
+                    gradients[row, target] -= 1.0
+                gradients *= gradient / rows
+                return gradients.reshape(probability.shape)
+
+            return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):

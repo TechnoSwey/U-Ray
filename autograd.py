@@ -20,6 +20,7 @@ from tensor import (
 
 _GPU_ADAM_KERNELS = {}
 _GPU_LAYER_NORM_KERNELS = {}
+_GPU_CROSS_ENTROPY_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -85,6 +86,56 @@ def _gpu_layer_norm_kernels(array_module):
         )
         kernels = (forward, backward)
         _GPU_LAYER_NORM_KERNELS[array_module] = kernels
+    return kernels
+
+
+def _gpu_cross_entropy_kernels(array_module):
+    kernels = _GPU_CROSS_ENTROPY_KERNELS.get(array_module)
+    if kernels is None:
+        forward = array_module.ElementwiseKernel(
+            "T value, raw T logits, raw int64 targets, int64 classes, "
+            "T epsilon",
+            "T probability, T loss_contribution",
+            """
+            long long row = i / classes;
+            long long feature = i % classes;
+            T maximum = logits[row * classes];
+            for (long long column = 1; column < classes; ++column) {
+                T candidate = logits[row * classes + column];
+                if (candidate > maximum) {
+                    maximum = candidate;
+                }
+            }
+            T total = 0;
+            for (long long column = 0; column < classes; ++column) {
+                total += exp(logits[row * classes + column] - maximum);
+            }
+            probability = exp(value - maximum) / total;
+            loss_contribution = 0;
+            if (feature == targets[row]) {
+                T target_probability =
+                    exp(value - maximum) / total;
+                loss_contribution =
+                    -log(target_probability > epsilon
+                        ? target_probability : epsilon);
+            }
+            """,
+            "uray_cross_entropy_forward",
+        )
+        backward = array_module.ElementwiseKernel(
+            "T probability, raw int64 targets, T gradient, "
+            "int64 rows, int64 classes",
+            "T grad_logits",
+            """
+            long long row = i / classes;
+            long long feature = i % classes;
+            T target = feature == targets[row] ? 1 : 0;
+            grad_logits = (probability - target) * gradient / rows;
+            """,
+            "uray_cross_entropy_backward",
+        )
+        kernels = (forward, backward)
+        _GPU_CROSS_ENTROPY_KERNELS[array_module] = kernels
     return kernels
 
 
@@ -2970,17 +3021,37 @@ class GradTensor(Tensor):
             logits_rows = numpy.asarray(self._data, dtype=float)
             if single:
                 logits_rows = logits_rows.reshape((1, classes))
-            probabilities = _softmax_rows(logits_rows)
-            row_indices = numpy.arange(rows)
             target_indices = numpy.asarray(class_indices, dtype=int)
-            selected_probabilities = probabilities[
-                row_indices, target_indices
-            ]
-            loss = _array_to_data(
-                -numpy.mean(numpy.log(
-                    numpy.maximum(selected_probabilities, 1e-12)
-                ))
+            gpu_kernels = (
+                _gpu_cross_entropy_kernels(numpy)
+                if classes <= 256 and hasattr(numpy, "ElementwiseKernel")
+                else None
             )
+            if gpu_kernels is not None:
+                if not logits_rows.flags.c_contiguous:
+                    logits_rows = numpy.ascontiguousarray(logits_rows)
+                forward_kernel, backward_kernel = gpu_kernels
+                probabilities, loss_contributions = forward_kernel(
+                    logits_rows,
+                    logits_rows,
+                    target_indices,
+                    numpy.int64(classes),
+                    logits_rows.dtype.type(1e-12),
+                )
+                loss = _array_to_data(
+                    numpy.sum(loss_contributions) / rows
+                )
+            else:
+                probabilities = _softmax_rows(logits_rows)
+                row_indices = numpy.arange(rows)
+                selected_probabilities = probabilities[
+                    row_indices, target_indices
+                ]
+                loss = _array_to_data(
+                    -numpy.mean(numpy.log(
+                        numpy.maximum(selected_probabilities, 1e-12)
+                    ))
+                )
         elif native is not None:
             loss, probabilities = native.softmax_cross_entropy_indices_forward(
                 self._data, class_indices, as_buffer=True
@@ -2997,6 +3068,19 @@ class GradTensor(Tensor):
 
         def backward(gradient):
             if gpu:
+                if gpu_kernels is not None:
+                    gradients = backward_kernel(
+                        probabilities,
+                        target_indices,
+                        numpy.asarray(gradient, dtype=float),
+                        numpy.int64(rows),
+                        numpy.int64(classes),
+                    )
+                    return (
+                        _array_to_data(
+                            gradients[0] if single else gradients
+                        ),
+                    )
                 gradients = probabilities.copy()
                 gradients[row_indices, target_indices] -= 1.0
                 gradients *= numpy.asarray(gradient, dtype=float) / rows
