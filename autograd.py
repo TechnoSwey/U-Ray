@@ -77,12 +77,17 @@ def _map(value, fn):
         value = value.to_nested()
     np = get_numpy()
     if get_backend() == "gpu" and np is not None and hasattr(value, "shape"):
+        array = np.asarray(value)
         try:
-            return _array_to_data(
-                np.vectorize(fn, otypes=[float])(np.asarray(value))
+            mapped = np.asarray(fn(array), dtype=float)
+            if tuple(mapped.shape) != tuple(array.shape):
+                raise TypeError("GPU map изменил форму массива")
+        except (TypeError, ValueError, OverflowError, NotImplementedError):
+            mapped = np.asarray(
+                _map(array.tolist(), fn),
+                dtype=float,
             )
-        except (TypeError, ValueError, OverflowError):
-            value = value.tolist()
+        return _array_to_data(mapped)
     if isinstance(value, list):
         if not value or not isinstance(value[0], list):
             return [fn(item) for item in value]
@@ -108,28 +113,29 @@ def _zip_map(left, right, fn):
                 f"Несовместимые размерности тензоров: "
                 f"{left_shape} и {right_shape}"
             )
+        left_array = np.asarray(left, dtype=float)
+        right_array = np.asarray(right, dtype=float)
         try:
-            return _array_to_data(fn(
-                np.asarray(left, dtype=float),
-                np.asarray(right, dtype=float),
-            ))
-        except (TypeError, ValueError, OverflowError) as error:
+            mapped = np.asarray(
+                fn(left_array, right_array),
+                dtype=float,
+            )
+            if tuple(mapped.shape) != left_shape:
+                raise TypeError("GPU zip_map изменил форму массива")
+        except (TypeError, ValueError, OverflowError, NotImplementedError):
+            left_host = left_array.tolist()
+            right_host = right_array.tolist()
             try:
-                vectorized = np.vectorize(fn, otypes=[float])
-                return _array_to_data(vectorized(
-                    np.asarray(left, dtype=float),
-                    np.asarray(right, dtype=float),
-                ))
-            except (TypeError, ValueError, OverflowError) as vector_error:
-                left_host = left.tolist() if hasattr(left, "shape") else left
-                right_host = right.tolist() if hasattr(right, "shape") else right
-                try:
-                    return _zip_map(left_host, right_host, fn)
-                except (TypeError, ValueError, OverflowError) as host_error:
-                    raise RuntimeErrorUray(
-                        f"Несовместимые размерности тензоров: "
-                        f"{left_shape} и {right_shape}"
-                    ) from host_error
+                mapped = np.asarray(
+                    _zip_map(left_host, right_host, fn),
+                    dtype=float,
+                )
+            except (TypeError, ValueError, OverflowError) as host_error:
+                raise RuntimeErrorUray(
+                    f"Несовместимые размерности тензоров: "
+                    f"{left_shape} и {right_shape}"
+                ) from host_error
+        return _array_to_data(mapped)
     if isinstance(left, list) and isinstance(right, list):
         if len(left) != len(right):
             raise RuntimeErrorUray("Несовместимые размерности тензоров")

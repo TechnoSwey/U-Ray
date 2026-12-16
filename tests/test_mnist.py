@@ -39,6 +39,12 @@ class _NumpyCudaTestAdapter:
             runtime=SimpleNamespace(getDeviceCount=lambda: 1)
         )
 
+    @staticmethod
+    def vectorize(*args, **kwargs):
+        raise NotImplementedError(
+            "CuPy does not implement numpy.vectorize"
+        )
+
     def __getattr__(self, name):
         return getattr(self._numpy, name)
 
