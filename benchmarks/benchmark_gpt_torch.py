@@ -377,6 +377,36 @@ def _median_mad(values):
     return median, mad
 
 
+def _precision_metadata(args):
+    if args.backend == "gpu":
+        return {
+            "dtype_uray": f"CuPy {args.torch_dtype}",
+            "uray_dtype_label": args.torch_dtype,
+            "precision_matched": True,
+            "matmul_precision_matched": True,
+        }
+    if args.uray_float32_matmul:
+        dtype_uray = "float32 GEMM with double scalar/autograd"
+        uray_dtype_label = "float32"
+    elif args.backend == "numpy":
+        dtype_uray = "NumPy float64"
+        uray_dtype_label = "float64"
+    else:
+        dtype_uray = "Python float / native double"
+        uray_dtype_label = "float64"
+    return {
+        "dtype_uray": dtype_uray,
+        "uray_dtype_label": uray_dtype_label,
+        "precision_matched": (
+            not args.uray_float32_matmul
+            and args.torch_dtype == "float64"
+        ),
+        "matmul_precision_matched": (
+            args.torch_dtype == uray_dtype_label
+        ),
+    }
+
+
 def _synchronize(torch, device):
     if device.type == "cuda":
         array_module = get_numpy()
@@ -867,6 +897,7 @@ def main(argv=None):
         args.batch_size * args.sequence_length / torch_median
         if torch_median is not None else None
     )
+    precision = _precision_metadata(args)
     report = {
         "workload": "gpt_style_decoder_block_train_step",
         "device": str(device),
@@ -888,27 +919,11 @@ def main(argv=None):
             "warmups": args.warmups,
             "learning_rate": args.learning_rate,
             "dtype_torch": args.torch_dtype,
-            "dtype_uray": (
-                "float32 GEMM with double scalar/autograd"
-                if args.uray_float32_matmul
-                else (
-                    "CuPy float64"
-                    if args.backend == "gpu"
-                    else (
-                        "NumPy float64"
-                        if args.backend == "numpy"
-                        else "Python float / native double"
-                    )
-                )
-            ),
-            "precision_matched": (
-                not args.uray_float32_matmul
-                and args.torch_dtype == "float64"
-            ),
-            "matmul_precision_matched": (
-                args.torch_dtype
-                == ("float32" if args.uray_float32_matmul else "float64")
-            ),
+            "dtype_uray": precision["dtype_uray"],
+            "precision_matched": precision["precision_matched"],
+            "matmul_precision_matched": precision[
+                "matmul_precision_matched"
+            ],
             "optimizer": "Adam",
             "torch_foreach": args.torch_foreach,
             "optimizer_state": (
@@ -1022,7 +1037,7 @@ def main(argv=None):
         f"FFN={args.hidden_dim}, vocab={args.vocab_size}; "
         f"backend={get_backend()}, torch={torch_version}, "
         f"torch_threads={torch.get_num_threads()}, "
-        f"uray_gemm={'float32' if args.uray_float32_matmul else 'float64'}, "
+        f"uray_gemm={precision['uray_dtype_label']}, "
         f"torch_dtype={args.torch_dtype}"
     )
     print(
@@ -1034,7 +1049,7 @@ def main(argv=None):
         comparison = (
             "U-Ray float32 GEMM + double scalar/autograd vs PyTorch float32"
             if args.uray_float32_matmul
-            else "U-Ray double vs PyTorch float32"
+            else f"U-Ray double vs PyTorch {args.torch_dtype}"
         )
         print(
             "  WARNING: mixed-precision comparison "
