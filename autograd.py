@@ -402,8 +402,8 @@ def _rowwise(data, fn):
 class GradTensor(Tensor):
     """Tensor with a reverse-mode computation graph.
 
-    Gradients are accumulated within one backward pass. Call zero_grad before
-    the next optimizer step, as with the common ML framework convention.
+    Gradients from independent backward passes accumulate on leaf tensors.
+    Call zero_grad before the next optimizer step.
     """
 
     def __setattr__(self, name, value):
@@ -8809,7 +8809,14 @@ class GradTensor(Tensor):
                     else _add_data(gradients[key], parent_gradient)
                 )
         for node in topology:
-            node.grad = gradients.get(id(node))
+            next_gradient = gradients.get(id(node))
+            if (
+                next_gradient is not None
+                and not node._parents
+                and node.grad is not None
+            ):
+                next_gradient = _add_data(node.grad, next_gradient)
+            node.grad = next_gradient
             if node._parents:
                 node._graph_consumed = True
                 node._parents = ()
@@ -8840,7 +8847,9 @@ class GradTensor(Tensor):
             return self
         native = get_native()
         if native is not None:
-            state["step"] = state.get("step", 0) + 1
+            state["step"] = (
+                state["step"] if "step" in state else 0
+            ) + 1
             if "first" not in state:
                 shape = self.shape()
                 state["first"] = NativeTensorBuffer.zeros(shape)
@@ -8861,7 +8870,9 @@ class GradTensor(Tensor):
                 state["step"],
             )
             return self
-        state["step"] = state.get("step", 0) + 1
+        state["step"] = (
+            state["step"] if "step" in state else 0
+        ) + 1
         if "first" not in state:
             state["first"] = _zeros_like(self.data)
             state["second"] = _zeros_like(self.data)

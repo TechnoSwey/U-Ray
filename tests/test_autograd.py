@@ -12,6 +12,7 @@ from errors import RuntimeErrorUray
 from modules import ModuleRegistry
 from mnist import MNISTView, _MNISTStorage
 from tensor import NativeTensorBuffer, get_native, get_numpy, set_backend
+from values import DictValue
 
 
 def _flatten_nested(value):
@@ -57,6 +58,32 @@ class AutogradTests(unittest.TestCase):
         self.assertAlmostEqual(loss.item(), 6.5)
         self.assertEqual(x.grad, [[0.625, 0.75], [1.625, 1.75]])
         self.assertEqual(bias.grad, [1.0, 1.5])
+
+    def test_global_gradient_norm_clipping_is_stable_on_backends(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                parameter = GradTensor([3.0, 4.0], requires_grad=True)
+                parameter.pow(2).sum_all().backward()
+                original_norm = self.nn.members["clip_grad_norm"].fn([
+                    [parameter], 2.0,
+                ])
+                self.assertAlmostEqual(original_norm, 10.0)
+                self.assertAlmostEqual(parameter.grad[0], 1.2)
+                self.assertAlmostEqual(parameter.grad[1], 1.6)
+                clipped_norm = self.nn.members["clip_grad_norm"].fn([
+                    [parameter], 0.0,
+                ])
+                self.assertAlmostEqual(clipped_norm, 2.0)
+                self.assertEqual(parameter.grad, [0.0, 0.0])
+
+    def test_leaf_gradients_accumulate_until_zero_grad(self):
+        parameter = GradTensor([2.0, 3.0], requires_grad=True)
+        parameter.pow(2).sum_all().backward()
+        parameter.scalar_mul(2.0).sum_all().backward()
+        self.assertEqual(parameter.grad, [6.0, 8.0])
+        parameter.zero_grad()
+        self.assertIsNone(parameter.grad)
 
     def test_tensor_arithmetic_operators_track_gradients(self):
         x = GradTensor([2.0, -1.0], requires_grad=True)
@@ -4507,6 +4534,143 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(len(metrics), 2)
         self.assertEqual(model["layers"][0]["running_mean"], running_mean)
 
+    def test_accumulated_training_matches_large_batch_and_adam_checkpoint_resumes(self):
+        set_backend("python")
+        samples = [
+            [0.2, 0.8], [0.9, -0.3], [-0.7, 0.4], [0.1, -0.5],
+        ]
+        targets = [
+            [0.0, 1.0], [1.0, 0.0], [0.2, -0.1], [-0.3, 0.7],
+        ]
+
+        def make_model():
+            self.nn.members["rand_seed"].fn([912])
+            return self.nn.members["sequential"].fn([[
+                self.nn.members["linear_layer"].fn([2, 2]),
+            ]])
+
+        full_batch_model = make_model()
+        accumulated_model = make_model()
+        full_state = self.nn.members["adam_state_init"].fn([
+            full_batch_model,
+        ])
+        accumulated_state = self.nn.members["adam_state_init"].fn([
+            accumulated_model,
+        ])
+        full_options = DictValue()
+        full_options["adam_state"] = full_state
+        accumulated_options = DictValue()
+        accumulated_options["adam_state"] = accumulated_state
+        accumulated_options["accumulation_steps"] = 2
+        accumulated_options["max_grad_norm"] = 1e6
+        self.nn.members["train_layers"].fn([
+            full_batch_model, samples, targets, 1, 0.01, 4, "mse", "adam",
+            False, None, full_options,
+        ])
+        self.nn.members["train_layers"].fn([
+            accumulated_model, samples, targets, 1, 0.01, 2, "mse", "adam",
+            False, None, accumulated_options,
+        ])
+        self.assertEqual(full_state["step"], 1)
+        self.assertEqual(accumulated_state["step"], 1)
+        for model_a, model_b in (
+            (full_batch_model, accumulated_model),
+        ):
+            for row_a, row_b in zip(
+                model_a["layers"][0]["W"].to_list(),
+                model_b["layers"][0]["W"].to_list(),
+            ):
+                for value_a, value_b in zip(row_a, row_b):
+                    self.assertAlmostEqual(value_a, value_b, places=7)
+
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint_path = str(Path(directory) / "adam.json")
+            self.nn.members["adam_checkpoint_save"].fn([
+                accumulated_model, accumulated_state, checkpoint_path,
+            ])
+            restored = self.nn.members["adam_checkpoint_load"].fn([
+                checkpoint_path,
+            ])
+        restored_model = restored["model"]
+        restored_state = restored["optimizer_state"]
+        self.assertEqual(restored_state["step"], 1)
+        self.assertEqual(
+            self.nn.members["forward_layers"].fn([
+                restored_model, samples[0],
+            ]).to_list(),
+            self.nn.members["forward_layers"].fn([
+                accumulated_model, samples[0],
+            ]).to_list(),
+        )
+        resumed_options_a = DictValue()
+        resumed_options_a["adam_state"] = accumulated_state
+        resumed_options_b = DictValue()
+        resumed_options_b["adam_state"] = restored_state
+        self.nn.members["train_layers"].fn([
+            accumulated_model, samples, targets, 1, 0.01, 4, "mse", "adam",
+            False, None, resumed_options_a,
+        ])
+        self.nn.members["train_layers"].fn([
+            restored_model, samples, targets, 1, 0.01, 4, "mse", "adam",
+            False, None, resumed_options_b,
+        ])
+        self.assertEqual(accumulated_state["step"], 2)
+        self.assertEqual(restored_state["step"], 2)
+        for row_a, row_b in zip(
+            accumulated_model["layers"][0]["W"].to_list(),
+            restored_model["layers"][0]["W"].to_list(),
+        ):
+            for value_a, value_b in zip(row_a, row_b):
+                self.assertAlmostEqual(value_a, value_b, places=7)
+
+    def test_adam_checkpoint_resume_preserves_native_moments(self):
+        set_backend("native")
+        self.nn.members["rand_seed"].fn([71])
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["linear_layer"].fn([2, 2]),
+        ]])
+        optimizer_state = self.nn.members["adam_state_init"].fn([model])
+        options = DictValue()
+        options["adam_state"] = optimizer_state
+        samples = [[0.1, 0.9], [0.7, -0.4]]
+        targets = [[1.0, 0.0], [0.0, 1.0]]
+        self.nn.members["train_layers"].fn([
+            model, samples, targets, 1, 0.02, 2, "mse", "adam", False,
+            None, options,
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "native-adam.json")
+            self.nn.members["adam_checkpoint_save"].fn([
+                model, optimizer_state, path,
+            ])
+            restored = self.nn.members["adam_checkpoint_load"].fn([path])
+        original_options = DictValue()
+        original_options["adam_state"] = optimizer_state
+        restored_options = DictValue()
+        restored_options["adam_state"] = restored["optimizer_state"]
+        self.nn.members["train_layers"].fn([
+            model, samples, targets, 1, 0.02, 2, "mse", "adam", False,
+            None, original_options,
+        ])
+        self.nn.members["train_layers"].fn([
+            restored["model"], samples, targets, 1, 0.02, 2, "mse", "adam",
+            False, None, restored_options,
+        ])
+        self.assertEqual(restored["optimizer_state"]["step"], 2)
+        for row_a, row_b in zip(
+            model["layers"][0]["W"].to_list(),
+            restored["model"]["layers"][0]["W"].to_list(),
+        ):
+            for value_a, value_b in zip(row_a, row_b):
+                self.assertAlmostEqual(value_a, value_b, places=7)
+        self.assertTrue(
+            all(
+                math.isfinite(value)
+                for row in restored["model"]["layers"][0]["W"].to_list()
+                for value in row
+            )
+        )
+
     def test_layer_norm_gradient_matches_finite_difference(self):
         values = [[0.2, -0.3, 0.7], [1.1, 0.4, -0.2]]
         probe = [[0.3, -0.5, 0.8], [-0.1, 0.6, 0.2]]
@@ -5660,6 +5824,38 @@ class AutogradTests(unittest.TestCase):
                     self.nn.members["generate_beam_tokens"].fn([
                         model, [1], 2, 2, 6,
                     ])
+
+    def test_byte_bpe_round_trips_unicode_and_serializes_merges(self):
+        tokenizer = self.nn.members["bpe_train"].fn([
+            ["ababab", "abab", "héllo world", "héllo again"],
+            280,
+            1,
+        ])
+        self.assertGreaterEqual(tokenizer["vocab_size"], 256)
+        text = "héllo world — привет"
+        encoded = self.nn.members["bpe_encode"].fn([tokenizer, text])
+        self.assertTrue(all(0 <= token < tokenizer["vocab_size"] for token in encoded))
+        self.assertEqual(
+            self.nn.members["bpe_decode"].fn([tokenizer, encoded]),
+            text,
+        )
+        self.assertEqual(
+            self.nn.members["bpe_decode"].fn([
+                tokenizer,
+                self.nn.members["bpe_encode"].fn([tokenizer, ""]),
+            ]),
+            "",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "tokenizer.json")
+            self.nn.members["bpe_save"].fn([tokenizer, path])
+            restored = self.nn.members["bpe_load"].fn([path])
+        self.assertEqual(restored["merges"], tokenizer["merges"])
+        self.assertEqual(
+            self.nn.members["bpe_encode"].fn([restored, text]), encoded
+        )
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["bpe_decode"].fn([tokenizer, [255]])
 
     def test_encoder_decoder_incremental_cache_matches_masked_full_forward(self):
         token_batches = [[1, 3, 4], [2, 0, 5]]

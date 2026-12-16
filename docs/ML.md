@@ -773,8 +773,43 @@ autodiff остаются в обычном runtime U-Ray. На Python backend �
 передай форму одного примера, например `[784]`. Validation, early stopping,
 scheduler и восстановление лучших
 весов применяются также к CNN/Transformer слоям; их checkpoint сохраняется
-через формат `nn.save_layers` вместе со статистиками BatchNorm. Состояние Adam
-не входит в checkpoint.
+через формат `nn.save_layers` вместе со статистиками BatchNorm. Для resume с
+Adam используй `nn.adam_state_init(model)`, опцию `"adam_state"` в
+`nn.train_layers`, а затем `nn.adam_checkpoint_save(model, state, path)` и
+`nn.adam_checkpoint_load(path)`. Загрузчик возвращает словарь `model` и
+`optimizer_state`; он проверяет формы параметров и моментов.
+
+`nn.train_layers` принимает в `options` `"accumulation_steps"` и
+`"max_grad_norm"`. Например, накопление четырёх microbatch перед одним шагом
+Adam с global L2 clipping:
+
+```uray
+adam_state = nn.adam_state_init(model)
+options = {
+    "accumulation_steps": 4,
+    "max_grad_norm": 1.0,
+    "adam_state": adam_state
+}
+history = nn.train_layers(
+    model, X, Y, 10, 0.001, 8, "cce", "adam", false, [2], options
+)
+nn.adam_checkpoint_save(model, adam_state, "training-checkpoint.json")
+```
+
+Последнее неполное окно accumulation корректно усредняется по числу валидных
+обучающих единиц, включая токены, оставшиеся после padding mask. Отдельно
+доступен `nn.clip_grad_norm(parameters, max_norm)`: он масштабирует весь набор
+градиентов по общей L2-норме и возвращает норму до clipping.
+
+Для текстового pipeline есть dependency-free byte-level BPE:
+`nn.bpe_train(corpus, vocab_size, min_frequency?)`,
+`nn.bpe_encode(tokenizer, text)`, `nn.bpe_decode(tokenizer, ids)`,
+`nn.bpe_save(tokenizer, path)` и `nn.bpe_load(path)`. Базовые ID 0–255
+соответствуют UTF-8 bytes; merge IDs добавляются детерминированно по частоте
+(при равенстве выбирается лексикографически меньшая пара). Специальные токены,
+Unicode normalization и streaming tokenization пока не входят в этот API.
+Минимальный пример всех четырёх возможностей:
+`examples/llm_training_primitives.ur`.
 
 Сохранение модели включает параметры BatchNorm, running statistics, Dropout и
 вложенные residual-ветви; при загрузке восстановленные слои готовы к оценке

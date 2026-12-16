@@ -6,6 +6,7 @@ import math as _pymath
 import random as _pyrandom
 import tempfile
 import copy
+from collections import Counter
 
 import values
 from errors import RuntimeErrorUray as R
@@ -2220,6 +2221,132 @@ class ModuleRegistry:
                 for child in value:
                     _collect_parameters(child, result, seen)
             return result
+
+        def _adam_parameter_shapes(params):
+            return [parameter.shape() for parameter in params]
+
+        def _new_adam_optimizer_state(params):
+            state = DictValue()
+            state["kind"] = "adam"
+            state["step"] = 0
+            state["parameter_shapes"] = _adam_parameter_shapes(params)
+            state["states"] = []
+            for _ in params:
+                parameter_state = DictValue()
+                parameter_state["step"] = 0
+                state["states"].append(parameter_state)
+            return state
+
+        def _validate_adam_optimizer_state(state, params, caller):
+            if (
+                not isinstance(state, DictValue)
+                or "kind" not in state
+                or state["kind"] != "adam"
+                or "states" not in state
+                or not isinstance(state["states"], list)
+                or len(state["states"]) != len(params)
+                or "parameter_shapes" not in state
+                or state["parameter_shapes"] != _adam_parameter_shapes(params)
+            ):
+                raise R(
+                    f"{caller}: optimizer state не соответствует параметрам модели"
+                )
+            if (
+                "step" not in state
+                or not isinstance(state["step"], int)
+                or isinstance(state["step"], bool)
+                or state["step"] < 0
+            ):
+                raise R(f"{caller}: некорректный global Adam step")
+            for parameter, parameter_state in zip(params, state["states"]):
+                if (
+                    not isinstance(parameter_state, DictValue)
+                    or "step" not in parameter_state
+                    or not isinstance(parameter_state["step"], int)
+                    or isinstance(parameter_state["step"], bool)
+                    or parameter_state["step"] < 0
+                ):
+                    raise R(f"{caller}: некорректное состояние параметра Adam")
+                if ("first" in parameter_state) != ("second" in parameter_state):
+                    raise R(
+                        f"{caller}: first/second moments Adam должны "
+                        "присутствовать вместе"
+                    )
+                for moment_name in ("first", "second"):
+                    moment = (
+                        parameter_state[moment_name]
+                        if moment_name in parameter_state else None
+                    )
+                    if moment is not None and Tensor._shape_list(moment) != parameter.shape():
+                        raise R(
+                            f"{caller}: форма {moment_name} Adam не совпадает "
+                            "с формой параметра"
+                        )
+
+        def adam_optimizer_init(args):
+            if len(args) != 1:
+                raise R("nn.adam_state_init ожидает модель или параметры")
+            params = _collect_parameters(args[0])
+            if not params:
+                raise R("nn.adam_state_init: обучаемые параметры не найдены")
+            return _new_adam_optimizer_state(params)
+
+        def grad_clip_norm(args):
+            if len(args) != 2:
+                raise R("nn.clip_grad_norm ожидает параметры и max_norm")
+            parameters, max_norm = args
+            if (
+                not isinstance(max_norm, (int, float))
+                or isinstance(max_norm, bool)
+                or not _pymath.isfinite(max_norm)
+                or max_norm < 0
+            ):
+                raise R("nn.clip_grad_norm: max_norm должен быть конечным >= 0")
+            params = _collect_parameters(parameters)
+            if not params:
+                raise R("nn.clip_grad_norm: обучаемые параметры не найдены")
+            total_norm = 0.0
+            gradients = []
+
+            def add_values(value):
+                nonlocal total_norm
+                if isinstance(value, NativeTensorBuffer):
+                    value = value.to_nested()
+                if isinstance(value, list):
+                    for child in value:
+                        add_values(child)
+                    return
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not _pymath.isfinite(value)
+                ):
+                    raise R("nn.clip_grad_norm: градиенты должны быть конечными")
+                total_norm = _pymath.hypot(total_norm, float(value))
+
+            for parameter in params:
+                gradient = parameter.grad
+                gradients.append(gradient)
+                if gradient is not None:
+                    add_values(gradient)
+            if total_norm > max_norm and total_norm > 0.0:
+                scale = float(max_norm) / total_norm
+
+                def scale_tree(value):
+                    if isinstance(value, list):
+                        return [scale_tree(child) for child in value]
+                    return float(value) * scale
+
+                for parameter, gradient in zip(params, gradients):
+                    if gradient is None:
+                        continue
+                    scaled = scale_tree(gradient)
+                    if isinstance(parameter._grad, NativeTensorBuffer):
+                        scaled = NativeTensorBuffer.from_nested(
+                            scaled, parameter.shape()
+                        )
+                    parameter.grad = scaled
+            return total_norm
 
         def grad_parameters(args):
             if len(args) != 1:
@@ -6441,11 +6568,44 @@ class ModuleRegistry:
                         "nn.train_layers: sequence_lengths должен содержать "
                         "одно положительное целое на каждый пример"
                     )
+            accumulation_steps = 1
+            max_grad_norm = None
+            optimizer_state = None
+            monitor_options = DictValue()
+            if training_options is not None:
+                if not isinstance(training_options, DictValue):
+                    raise R("nn.train_layers: options должны быть словарём")
+                for option_name, option_value in training_options.items():
+                    if option_name == "accumulation_steps":
+                        accumulation_steps = option_value
+                    elif option_name == "max_grad_norm":
+                        max_grad_norm = option_value
+                    elif option_name == "adam_state":
+                        optimizer_state = option_value
+                    else:
+                        monitor_options[option_name] = option_value
+            if (
+                not isinstance(accumulation_steps, int)
+                or isinstance(accumulation_steps, bool)
+                or accumulation_steps <= 0
+            ):
+                raise R(
+                    "nn.train_layers: accumulation_steps должен быть "
+                    "положительным целым"
+                )
+            if max_grad_norm is not None and (
+                not isinstance(max_grad_norm, (int, float))
+                or isinstance(max_grad_norm, bool)
+                or not _pymath.isfinite(max_grad_norm)
+                or max_grad_norm < 0
+            ):
+                raise R(
+                    "nn.train_layers: max_grad_norm должен быть конечным >= 0"
+                )
             if (
                 (attention_contexts is not None or key_padding_masks is not None
                  or query_padding_masks is not None)
-                and isinstance(training_options, DictValue)
-                and len(training_options)
+                and len(monitor_options)
             ):
                 raise R(
                     "nn.train_layers: validation options пока не поддерживаются "
@@ -6454,22 +6614,30 @@ class ModuleRegistry:
             params = _collect_parameters(model)
             if not params:
                 raise R("nn.train_layers: в модели нет обучаемых параметров")
-            monitor = None
-            if training_options is not None:
-                if not isinstance(training_options, DictValue):
-                    raise R("nn.train_layers: options должны быть словарём")
-                if len(training_options):
-                    monitor = _TrainingMonitor(
-                        training_options,
-                        model,
-                        X,
-                        Y,
-                        loss_name,
-                        learning_rate,
-                        epochs,
-                        input_shape=input_shape,
+            if optimizer_state is not None and optimizer != "adam":
+                raise R(
+                    "nn.train_layers: adam_state можно использовать только "
+                    "с optimizer='adam'"
+                )
+            if optimizer == "adam":
+                if optimizer_state is None:
+                    optimizer_state = _new_adam_optimizer_state(params)
+                else:
+                    _validate_adam_optimizer_state(
+                        optimizer_state, params, "nn.train_layers"
                     )
-            adam_states = {id(param): {} for param in params}
+            monitor = None
+            if len(monitor_options):
+                monitor = _TrainingMonitor(
+                    monitor_options,
+                    model,
+                    X,
+                    Y,
+                    loss_name,
+                    learning_rate,
+                    epochs,
+                    input_shape=input_shape,
+                )
             history = []
             order = list(range(sample_count))
             batches_per_epoch = _pymath.ceil(sample_count / batch_size)
@@ -6478,6 +6646,8 @@ class ModuleRegistry:
                 _pyrandom.shuffle(order)
                 epoch_loss = 0.0
                 epoch_units_seen = 0
+                pending_batches = 0
+                pending_units = 0
                 for batch_index, start in enumerate(
                     range(0, sample_count, batch_size)
                 ):
@@ -6538,17 +6708,56 @@ class ModuleRegistry:
                             logits, y_value, batch_lengths, loss_name
                         )
                         batch_units = sum(batch_lengths)
-                    loss_value.backward()
-                    if optimizer == "adam":
-                        for param in params:
-                            param.apply_adam(
-                                float(learning_rate), adam_states[id(param)]
-                            )
+                    if batch_units <= 0:
+                        raise R(
+                            "nn.train_layers: batch должен содержать хотя бы "
+                            "одну обучающую единицу"
+                        )
+                    if accumulation_steps > 1:
+                        loss_value.scalar_mul(batch_units).backward()
                     else:
+                        loss_value.backward()
+                    pending_batches += 1
+                    pending_units += batch_units
+                    update_now = (
+                        pending_batches >= accumulation_steps
+                        or batch_index + 1 == batches_per_epoch
+                    )
+                    if update_now:
+                        if accumulation_steps > 1:
+                            scale = 1.0 / pending_units
+
+                            def scale_gradient(value):
+                                if isinstance(value, list):
+                                    return [scale_gradient(child) for child in value]
+                                return float(value) * scale
+
+                            for param in params:
+                                if param.grad is not None:
+                                    scaled_gradient = scale_gradient(param.grad)
+                                    if isinstance(param._grad, NativeTensorBuffer):
+                                        scaled_gradient = (
+                                            NativeTensorBuffer.from_nested(
+                                                scaled_gradient, param.shape()
+                                            )
+                                        )
+                                    param.grad = scaled_gradient
+                        if max_grad_norm is not None:
+                            grad_clip_norm([params, max_grad_norm])
+                        if optimizer == "adam":
+                            for param_index, param in enumerate(params):
+                                param.apply_adam(
+                                    float(learning_rate),
+                                    optimizer_state["states"][param_index],
+                                )
+                            optimizer_state["step"] += 1
+                        else:
+                            for param in params:
+                                param.apply_sgd(float(learning_rate))
                         for param in params:
-                            param.apply_sgd(float(learning_rate))
-                    for param in params:
-                        param.zero_grad()
+                            param.zero_grad()
+                        pending_batches = 0
+                        pending_units = 0
                     epoch_loss += loss_value.item() * batch_units
                     epoch_units_seen += batch_units
                     if show_progress:
@@ -7686,6 +7895,230 @@ class ModuleRegistry:
                 raise R(f"nn.load: некорректный JSON: {e}")
             return _plain_to_model(data)
 
+        def _validate_bpe(tokenizer, caller):
+            if (
+                not isinstance(tokenizer, DictValue)
+                or "kind" not in tokenizer
+                or tokenizer["kind"] != "byte_bpe"
+                or "version" not in tokenizer
+                or tokenizer["version"] != 1
+                or "merges" not in tokenizer
+                or not isinstance(tokenizer["merges"], list)
+                or "vocab_size" not in tokenizer
+                or tokenizer["vocab_size"] != 256 + len(tokenizer["merges"])
+                or (
+                    "min_frequency" in tokenizer
+                    and (
+                        not isinstance(tokenizer["min_frequency"], int)
+                        or isinstance(tokenizer["min_frequency"], bool)
+                        or tokenizer["min_frequency"] <= 0
+                    )
+                )
+            ):
+                raise R(f"{caller}: некорректный byte-BPE tokenizer")
+            for index, pair in enumerate(tokenizer["merges"]):
+                next_id = 256 + index
+                if (
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or any(
+                        not isinstance(token_id, int)
+                        or isinstance(token_id, bool)
+                        or token_id < 0
+                        or token_id >= next_id
+                        for token_id in pair
+                    )
+                ):
+                    raise R(f"{caller}: некорректное BPE merge #{index}")
+
+        def bpe_train(args):
+            if len(args) < 2 or len(args) > 3:
+                raise R(
+                    "nn.bpe_train ожидает corpus, vocab_size и min_frequency?"
+                )
+            corpus, vocab_size = args[:2]
+            min_frequency = args[2] if len(args) == 3 else 2
+            if isinstance(corpus, str):
+                corpus = [corpus]
+            if (
+                not isinstance(corpus, list)
+                or not corpus
+                or any(not isinstance(text, str) for text in corpus)
+            ):
+                raise R("nn.bpe_train: corpus должен быть строкой или списком строк")
+            if (
+                not isinstance(vocab_size, int)
+                or isinstance(vocab_size, bool)
+                or vocab_size < 256
+                or vocab_size > 1_000_000
+            ):
+                raise R("nn.bpe_train: vocab_size должен быть в диапазоне 256..1000000")
+            if (
+                not isinstance(min_frequency, int)
+                or isinstance(min_frequency, bool)
+                or min_frequency <= 0
+            ):
+                raise R("nn.bpe_train: min_frequency должен быть положительным целым")
+            sequences = [
+                list(text.encode("utf-8"))
+                for text in corpus
+            ]
+            merges = []
+            for _ in range(vocab_size - 256):
+                pair_counts = Counter()
+                for sequence in sequences:
+                    pair_counts.update(zip(sequence, sequence[1:]))
+                if not pair_counts:
+                    break
+                highest_count = max(pair_counts.values())
+                if highest_count < min_frequency:
+                    break
+                pair = min(
+                    pair for pair, count in pair_counts.items()
+                    if count == highest_count
+                )
+                merged_id = 256 + len(merges)
+                merges.append([pair[0], pair[1]])
+                updated_sequences = []
+                for sequence in sequences:
+                    updated = []
+                    index = 0
+                    while index < len(sequence):
+                        if (
+                            index + 1 < len(sequence)
+                            and sequence[index] == pair[0]
+                            and sequence[index + 1] == pair[1]
+                        ):
+                            updated.append(merged_id)
+                            index += 2
+                        else:
+                            updated.append(sequence[index])
+                            index += 1
+                    updated_sequences.append(updated)
+                sequences = updated_sequences
+            tokenizer = DictValue()
+            tokenizer["kind"] = "byte_bpe"
+            tokenizer["version"] = 1
+            tokenizer["vocab_size"] = 256 + len(merges)
+            tokenizer["min_frequency"] = min_frequency
+            tokenizer["merges"] = merges
+            return tokenizer
+
+        def bpe_encode(args):
+            if len(args) != 2 or not isinstance(args[1], str):
+                raise R("nn.bpe_encode ожидает tokenizer и text")
+            tokenizer, text = args
+            _validate_bpe(tokenizer, "nn.bpe_encode")
+            sequence = list(text.encode("utf-8"))
+            for merge_index, pair in enumerate(tokenizer["merges"]):
+                merged_id = 256 + merge_index
+                updated = []
+                index = 0
+                while index < len(sequence):
+                    if (
+                        index + 1 < len(sequence)
+                        and sequence[index] == pair[0]
+                        and sequence[index + 1] == pair[1]
+                    ):
+                        updated.append(merged_id)
+                        index += 2
+                    else:
+                        updated.append(sequence[index])
+                        index += 1
+                sequence = updated
+            return sequence
+
+        def bpe_decode(args):
+            if len(args) != 2:
+                raise R("nn.bpe_decode ожидает tokenizer и token_ids")
+            tokenizer, token_ids = args
+            _validate_bpe(tokenizer, "nn.bpe_decode")
+            if (
+                not isinstance(token_ids, list)
+                or any(
+                    not isinstance(token_id, int)
+                    or isinstance(token_id, bool)
+                    or token_id < 0
+                    or token_id >= tokenizer["vocab_size"]
+                    for token_id in token_ids
+                )
+            ):
+                raise R("nn.bpe_decode: token_ids содержат неизвестный token ID")
+            byte_tokens = [[value] for value in range(256)]
+            for pair in tokenizer["merges"]:
+                byte_tokens.append(
+                    byte_tokens[pair[0]] + byte_tokens[pair[1]]
+                )
+            decoded = bytearray()
+            for token_id in token_ids:
+                decoded.extend(byte_tokens[token_id])
+            try:
+                return decoded.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise R(
+                    "nn.bpe_decode: последовательность token IDs не образует UTF-8"
+                ) from error
+
+        def bpe_save(args):
+            if len(args) != 2 or not isinstance(args[1], str):
+                raise R("nn.bpe_save ожидает tokenizer и path")
+            tokenizer, path = args
+            _validate_bpe(tokenizer, "nn.bpe_save")
+            full_path = _resolve_path(path)
+            parent = os.path.dirname(full_path) or "."
+            temporary_path = None
+            try:
+                descriptor, temporary_path = tempfile.mkstemp(
+                    prefix=".uray-bpe-", suffix=".tmp", dir=parent
+                )
+                with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                    json.dump({
+                        "format": "uray_byte_bpe",
+                        "version": tokenizer["version"],
+                        "vocab_size": tokenizer["vocab_size"],
+                        "min_frequency": (
+                            tokenizer["min_frequency"]
+                            if "min_frequency" in tokenizer else 2
+                        ),
+                        "merges": tokenizer["merges"],
+                    }, output, ensure_ascii=False, separators=(",", ":"))
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary_path, full_path)
+            except (OSError, TypeError, ValueError) as error:
+                if temporary_path and os.path.exists(temporary_path):
+                    try:
+                        os.unlink(temporary_path)
+                    except OSError:
+                        pass
+                raise R(f"nn.bpe_save: не удалось записать tokenizer: {error}")
+            return full_path
+
+        def bpe_load(args):
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise R("nn.bpe_load ожидает path")
+            full_path = _resolve_path(args[0])
+            try:
+                with open(full_path, "r", encoding="utf-8") as source:
+                    data = json.load(source)
+            except (OSError, ValueError) as error:
+                raise R(f"nn.bpe_load: не удалось прочитать tokenizer: {error}")
+            if (
+                not isinstance(data, dict)
+                or data.get("format") != "uray_byte_bpe"
+                or data.get("version") != 1
+                or not isinstance(data.get("merges"), list)
+            ):
+                raise R("nn.bpe_load: неизвестный формат tokenizer")
+            tokenizer = DictValue()
+            tokenizer["kind"] = "byte_bpe"
+            tokenizer["version"] = 1
+            tokenizer["vocab_size"] = data.get("vocab_size")
+            tokenizer["min_frequency"] = data.get("min_frequency", 2)
+            tokenizer["merges"] = data["merges"]
+            _validate_bpe(tokenizer, "nn.bpe_load")
+            return tokenizer
+
         def save_layers(args):
             if len(args) != 2:
                 raise R("nn.save_layers ожидает sequential-модель и path")
@@ -8481,6 +8914,216 @@ class ModuleRegistry:
             model["kind"] = "sequential"
             model["layers"] = layers
             return model
+
+        def adam_checkpoint_save(args):
+            if len(args) != 3 or not isinstance(args[2], str):
+                raise R(
+                    "nn.adam_checkpoint_save ожидает model, adam_state и path"
+                )
+            model, optimizer_state, path = args
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+            ):
+                raise R(
+                    "nn.adam_checkpoint_save ожидает nn.sequential model"
+                )
+            params = _collect_parameters(model)
+            _validate_adam_optimizer_state(
+                optimizer_state, params, "nn.adam_checkpoint_save"
+            )
+            full_path = _resolve_path(path)
+            parent = os.path.dirname(full_path) or "."
+            model_temp = None
+            checkpoint_temp = None
+
+            def plain_moment(value):
+                if isinstance(value, (Tensor, NativeTensorBuffer)):
+                    value = value.to_list() if isinstance(value, Tensor) else value.to_nested()
+                if isinstance(value, list):
+                    return [plain_moment(child) for child in value]
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not _pymath.isfinite(value)
+                ):
+                    raise R("nn.adam_checkpoint_save: moment должен содержать finite numbers")
+                return float(value)
+
+            try:
+                descriptor, model_temp = tempfile.mkstemp(
+                    prefix=".uray-model-", suffix=".json", dir=parent
+                )
+                os.close(descriptor)
+                save_layers([model, model_temp])
+                with open(model_temp, "r", encoding="utf-8") as source:
+                    model_data = json.load(source)
+                state_data = []
+                for parameter_state in optimizer_state["states"]:
+                    state_data.append({
+                        "step": parameter_state["step"],
+                        "first": (
+                            plain_moment(parameter_state["first"])
+                            if "first" in parameter_state else None
+                        ),
+                        "second": (
+                            plain_moment(parameter_state["second"])
+                            if "second" in parameter_state else None
+                        ),
+                    })
+                payload = {
+                    "format": "uray_adam_checkpoint",
+                    "version": 1,
+                    "model": model_data,
+                    "optimizer": {
+                        "kind": "adam",
+                        "step": optimizer_state["step"],
+                        "parameter_shapes": optimizer_state["parameter_shapes"],
+                        "states": state_data,
+                    },
+                }
+                descriptor, checkpoint_temp = tempfile.mkstemp(
+                    prefix=".uray-adam-", suffix=".tmp", dir=parent
+                )
+                with os.fdopen(
+                    descriptor, "w", encoding="utf-8"
+                ) as output:
+                    json.dump(
+                        payload, output, ensure_ascii=False, allow_nan=False,
+                        separators=(",", ":"),
+                    )
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(checkpoint_temp, full_path)
+                checkpoint_temp = None
+            except (OSError, TypeError, ValueError, R) as error:
+                if isinstance(error, R):
+                    raise
+                raise R(
+                    f"nn.adam_checkpoint_save: не удалось записать checkpoint: {error}"
+                ) from error
+            finally:
+                for temporary_path in (model_temp, checkpoint_temp):
+                    if temporary_path and os.path.exists(temporary_path):
+                        try:
+                            os.unlink(temporary_path)
+                        except OSError:
+                            pass
+            return full_path
+
+        def adam_checkpoint_load(args):
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise R("nn.adam_checkpoint_load ожидает path")
+            full_path = _resolve_path(args[0])
+            try:
+                with open(full_path, "r", encoding="utf-8") as source:
+                    payload = json.load(source)
+            except (OSError, ValueError) as error:
+                raise R(
+                    f"nn.adam_checkpoint_load: не удалось прочитать checkpoint: {error}"
+                ) from error
+            if (
+                not isinstance(payload, dict)
+                or payload.get("format") != "uray_adam_checkpoint"
+                or payload.get("version") != 1
+                or not isinstance(payload.get("model"), dict)
+                or not isinstance(payload.get("optimizer"), dict)
+            ):
+                raise R("nn.adam_checkpoint_load: неизвестный формат checkpoint")
+            optimizer_data = payload["optimizer"]
+            if (
+                optimizer_data.get("kind") != "adam"
+                or not isinstance(optimizer_data.get("states"), list)
+                or not isinstance(optimizer_data.get("parameter_shapes"), list)
+            ):
+                raise R("nn.adam_checkpoint_load: поврежден Adam state")
+            parent = os.path.dirname(full_path) or "."
+            model_temp = None
+            try:
+                descriptor, model_temp = tempfile.mkstemp(
+                    prefix=".uray-model-", suffix=".json", dir=parent
+                )
+                with os.fdopen(
+                    descriptor, "w", encoding="utf-8"
+                ) as output:
+                    json.dump(
+                        payload["model"], output, ensure_ascii=False,
+                        allow_nan=False,
+                    )
+                model = load_layers([model_temp])
+            except (OSError, TypeError, ValueError, R) as error:
+                if isinstance(error, R):
+                    raise
+                raise R(
+                    f"nn.adam_checkpoint_load: некорректная model часть: {error}"
+                ) from error
+            finally:
+                if model_temp and os.path.exists(model_temp):
+                    try:
+                        os.unlink(model_temp)
+                    except OSError:
+                        pass
+            params = _collect_parameters(model)
+            state = _new_adam_optimizer_state(params)
+            if (
+                optimizer_data.get("parameter_shapes")
+                != _adam_parameter_shapes(params)
+                or len(optimizer_data["states"]) != len(params)
+            ):
+                raise R(
+                    "nn.adam_checkpoint_load: Adam state не совпадает "
+                    "с параметрами model"
+                )
+            global_step = optimizer_data.get("step")
+            if (
+                not isinstance(global_step, int)
+                or isinstance(global_step, bool)
+                or global_step < 0
+            ):
+                raise R("nn.adam_checkpoint_load: некорректный global step")
+            state["step"] = global_step
+            for state_index, (parameter, saved_state) in enumerate(zip(
+                params, optimizer_data["states"]
+            )):
+                if (
+                    not isinstance(saved_state, dict)
+                    or not isinstance(saved_state.get("step"), int)
+                    or isinstance(saved_state.get("step"), bool)
+                    or saved_state["step"] < 0
+                ):
+                    raise R("nn.adam_checkpoint_load: некорректный parameter step")
+                target_state = DictValue()
+                target_state["step"] = saved_state["step"]
+                for moment_name in ("first", "second"):
+                    moment = saved_state.get(moment_name)
+                    if moment is None:
+                        continue
+                    try:
+                        moment_shape = Tensor._shape_list(moment)
+                    except (TypeError, ValueError, R) as error:
+                        raise R(
+                            f"nn.adam_checkpoint_load: некорректный {moment_name} moment"
+                        ) from error
+                    if moment_shape != parameter.shape():
+                        raise R(
+                            f"nn.adam_checkpoint_load: форма {moment_name} "
+                            "moment не совпадает с параметром"
+                        )
+                    target_state[moment_name] = moment
+                if ("first" in target_state) != ("second" in target_state):
+                    raise R(
+                        "nn.adam_checkpoint_load: first/second moments "
+                        "должны присутствовать вместе"
+                    )
+                state["states"][state_index] = target_state
+            _validate_adam_optimizer_state(
+                state, params, "nn.adam_checkpoint_load"
+            )
+            result = DictValue()
+            result["model"] = model
+            result["optimizer_state"] = state
+            return result
 
         def export_pytorch(args):
             if len(args) != 2:
@@ -9953,6 +10596,8 @@ class ModuleRegistry:
             "item": Builtin("item", grad_item),
             "parameters": Builtin("parameters", grad_parameters),
             "zero_grad": Builtin("zero_grad", grad_zero),
+            "clip_grad_norm": Builtin("clip_grad_norm", grad_clip_norm),
+            "adam_state_init": Builtin("adam_state_init", adam_optimizer_init),
             "sgd_update": Builtin("sgd_update", grad_sgd),
             "conv2d": Builtin("conv2d", grad_conv2d),
             "conv_transpose2d": Builtin(
@@ -10101,6 +10746,17 @@ class ModuleRegistry:
             ),
             "save_layers": Builtin("save_layers", save_layers),
             "load_layers": Builtin("load_layers", load_layers),
+            "adam_checkpoint_save": Builtin(
+                "adam_checkpoint_save", adam_checkpoint_save
+            ),
+            "adam_checkpoint_load": Builtin(
+                "adam_checkpoint_load", adam_checkpoint_load
+            ),
+            "bpe_train": Builtin("bpe_train", bpe_train),
+            "bpe_encode": Builtin("bpe_encode", bpe_encode),
+            "bpe_decode": Builtin("bpe_decode", bpe_decode),
+            "bpe_save": Builtin("bpe_save", bpe_save),
+            "bpe_load": Builtin("bpe_load", bpe_load),
             "relu": Builtin("relu", relu),
             "leaky_relu": Builtin("leaky_relu", leaky_relu),
             "sigmoid": Builtin("sigmoid", sigmoid),

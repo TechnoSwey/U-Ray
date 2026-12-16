@@ -673,6 +673,26 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+llm_primitives_tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/uray-llm-primitives.XXXXXX")"
+llm_primitives_output="$(
+    cd "$llm_primitives_tmpdir" &&
+        "$URAY_DIR/uray" \
+            "$URAY_DIR/examples/llm_training_primitives.ur" 2>&1
+)"
+llm_primitives_status=$?
+rm -rf "$llm_primitives_tmpdir"
+if [[ $llm_primitives_status -eq 0 ]] && \
+    [[ "$llm_primitives_output" == *"BPE IDs:"* ]] && \
+    [[ "$llm_primitives_output" == *"Decoded: language models learn"* ]] && \
+    [[ "$llm_primitives_output" == *"Adam step after restore: 1"* ]]; then
+    echo "PASS cli_llm_training_primitives"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_llm_training_primitives"
+    echo "$llm_primitives_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

@@ -60,6 +60,7 @@
 | [`transformer_generate_greedy.ur`](transformer_generate_greedy.ur) | Генерирует greedy tokens для batch prompt разной длины с остановкой по EOS | `./uray examples/transformer_generate_greedy.ur` |
 | [`transformer_generate_sampling.ur`](transformer_generate_sampling.ur) | Применяет temperature, top-k и top-p sampling с фиксированным seed | `./uray examples/transformer_generate_sampling.ur` |
 | [`transformer_generate_beam.ur`](transformer_generate_beam.ur) | Beam search с EOS, length penalty и копированием KV-cache ветвей | `./uray examples/transformer_generate_beam.ur` |
+| [`llm_training_primitives.ur`](llm_training_primitives.ur) | Byte-level BPE, gradient accumulation/clipping и возобновляемый Adam checkpoint | `./uray examples/llm_training_primitives.ur` |
 | [`encoder_decoder_variable_decode.ur`](encoder_decoder_variable_decode.ur) | Пауза/продолжение строк batch без сдвига self-cache или позиции | `./uray examples/encoder_decoder_variable_decode.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |
