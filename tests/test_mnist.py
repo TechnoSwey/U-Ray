@@ -306,6 +306,7 @@ class MNISTTests(unittest.TestCase):
         cases = (
             ("embedding_transformer.ur", "Training epochs: 2"),
             ("transformer_sequence.ur", "Evaluation loss:"),
+            ("cross_attention_training.ur", "Training loss:"),
             ("recurrent_sequence.ur", "Masked sequence loss:"),
             ("diffusion_train.ur", "Diffusion noise loss decreased: true"),
             ("llm_training_primitives.ur", "Adam step after restore: 1"),
@@ -337,6 +338,137 @@ class MNISTTests(unittest.TestCase):
                 set_backend("python")
         finally:
             os.chdir(previous_directory)
+            set_backend("python")
+
+    def test_gpu_cross_attention_forward_backward_stays_on_array_backend(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        query_values = [
+            [0.1, -0.2, 0.3, 0.4],
+            [0.5, 0.1, -0.4, 0.2],
+        ]
+        context_values = [
+            [0.2, 0.3, -0.1],
+            [-0.4, 0.5, 0.6],
+            [0.7, -0.2, 0.1],
+        ]
+        weights_values = [
+            [[(row + 2 * col - index) / 17.0 for col in range(4)]
+             for row in range(size)]
+            for index, size in enumerate((4, 3, 3, 4))
+        ]
+        biases_values = [
+            [(index - col) / 23.0 for col in range(4)]
+            for index in range(4)
+        ]
+        probe = [[0.2, -0.4, 0.7, 0.1], [0.9, 0.5, -0.3, 0.8]]
+        key_mask = [False, False, True]
+        query_mask = [False, False]
+
+        def run_backend(backend, adapter=None):
+            if adapter is None:
+                set_backend(backend)
+            else:
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend(backend), "gpu")
+            query = GradTensor(query_values, requires_grad=True)
+            context = GradTensor(context_values, requires_grad=True)
+            weights = [
+                GradTensor(values, requires_grad=True)
+                for values in weights_values
+            ]
+            biases = [
+                GradTensor(values, requires_grad=True)
+                for values in biases_values
+            ]
+            output = query.multihead_cross_attention(
+                context,
+                weights,
+                biases,
+                heads=2,
+                key_padding_mask=key_mask,
+                query_padding_mask=query_mask,
+                causal=True,
+                rotary=True,
+            )
+            output.mul(probe).sum_all().backward()
+            return (
+                output._data,
+                query.grad,
+                context.grad,
+                [weight.grad for weight in weights],
+                [bias.grad for bias in biases],
+            )
+
+        try:
+            reference = run_backend("python")
+            adapter = _NumpyCudaTestAdapter(numpy)
+            actual = run_backend("gpu", adapter)
+            for value in actual:
+                arrays = value if isinstance(value, list) else [value]
+                for array in arrays:
+                    if isinstance(array, list):
+                        continue
+                    self.assertIsInstance(array, numpy.ndarray)
+            for reference_value, actual_value in zip(reference, actual):
+                if isinstance(reference_value, list):
+                    for expected, observed in zip(
+                        reference_value, actual_value
+                    ):
+                        numpy.testing.assert_allclose(
+                            observed, expected, rtol=1e-11, atol=1e-11
+                        )
+                else:
+                    numpy.testing.assert_allclose(
+                        actual_value, reference_value,
+                        rtol=1e-11, atol=1e-11,
+                    )
+        finally:
+            set_backend("python")
+
+    def test_gpu_transformer_dropout_is_elementwise_and_seeded(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        try:
+            with patch(
+                "tensor.importlib.import_module",
+                return_value=adapter,
+            ):
+                self.assertEqual(set_backend("gpu"), "gpu")
+                self.nn.members["rand_seed"].fn([912])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["dropout_layer"].fn([0.5]),
+                ]])
+                inputs = GradTensor([[1.0] * 64 for _ in range(32)])
+                first = self.nn.members["forward_layers"].fn([
+                    model, inputs, True,
+                ])
+                first_values = first._data.copy()
+                self.assertEqual(first_values.shape, (32, 64))
+                self.assertEqual(set(numpy.unique(first_values).tolist()), {0.0, 2.0})
+
+                self.nn.members["rand_seed"].fn([912])
+                repeated = self.nn.members["forward_layers"].fn([
+                    model, inputs, True,
+                ])
+                numpy.testing.assert_array_equal(
+                    repeated._data, first_values
+                )
+        finally:
             set_backend("python")
 
     def test_gpu_cross_entropy_losses_and_gradients_stay_on_array_backend(self):

@@ -12,7 +12,13 @@ import values
 from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
 from data_loader import DataLoader, TransformedView
-from tensor import NativeTensorBuffer, Tensor, get_numpy, get_native
+from tensor import (
+    NativeTensorBuffer,
+    Tensor,
+    get_backend,
+    get_numpy,
+    get_native,
+)
 from autograd import (
     GradTensor,
     as_grad_tensor,
@@ -5390,6 +5396,12 @@ class ModuleRegistry:
             if not training or rate <= 0.0:
                 return output
             scale = 1.0 / (1.0 - rate)
+            if get_backend() == "gpu":
+                array_module = get_numpy()
+                mask = (
+                    array_module.random.random(output.shape()) >= rate
+                ).astype(float) * scale
+                return output.mul(as_grad_tensor(mask))
 
             def make_mask(value):
                 if isinstance(value, list):
@@ -7153,6 +7165,8 @@ class ModuleRegistry:
                                 probabilities[batch_index][time_index] = [
                                     0.0
                                 ] * logits_shape[2]
+                if hasattr(probabilities, "tolist"):
+                    probabilities = probabilities.tolist()
                 predictions.extend(probabilities)
             return predictions
 
@@ -7564,6 +7578,8 @@ class ModuleRegistry:
             if not isinstance(seed, int) or isinstance(seed, bool):
                 raise R("nn.rand_seed: seed должен быть целым")
             _pyrandom.seed(seed)
+            if get_backend() == "gpu":
+                get_numpy().random.seed(seed)
             return 0
 
         def accuracy(args):

@@ -1052,9 +1052,21 @@ Transformer, recurrent sequence, diffusion training и BPE→causal-LM training.
 Базовые tensor/autograd результаты, градиенты, Adam moments и поддерживаемые
 свёртки сохраняются в выбранном backend между операциями, вместо немедленного
 преобразования каждого результата во вложенные Python-списки. Явные обращения
-к `to_list()` (и чтение `data` в GPU-режиме), сериализация checkpoint и
+к `to_list()` или `item()`, сериализация checkpoint и
 операции с Python-only логикой могут переносить данные на CPU; некоторые
 вычисления также пока используют CPU.
+Self-attention и cross-attention Transformer имеют векторизованные GPU
+forward/backward: Q/K/V и output projections, attention scores/softmax,
+causal/key/query padding masks и RoPE. Cross-attention используется decoder
+блоками и `nn.train_cross_attention_layers`; этот путь не обходит вычисления
+через Python-цикл по токенам. Публичные `nn.predict_*` возвращают обычные
+вложенные списки языка, поэтому перед выдачей результата явно копируют
+предсказания на CPU.
+Это покрытие относится к full-sequence forward/backward и обучению.
+Авторегрессионные `nn.self_attention_step`/`nn.transformer_*_step` с KV-cache
+пока используют отдельную CPU-ориентированную реализацию; кроме того,
+`nn.transformer_decoder_step` пока не принимает `transformer_decoder_block`.
+GPU-ускорение генерации с KV-cache остаётся отдельной незавершённой задачей.
 Скалярные результаты reduction/loss остаются 0-D массивами выбранного backend;
 вызов `item()` или явное преобразование к Python-числу считывает их и
 синхронизирует устройство.

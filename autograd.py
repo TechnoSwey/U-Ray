@@ -8839,6 +8839,180 @@ class GradTensor(Tensor):
         scale = 1.0 / math.sqrt(depth)
         weight_data = [weight.data for weight in weights]
         bias_data = [bias.data for bias in biases]
+        parents = (self, context, *weights, *biases)
+        np = get_numpy()
+        if get_backend() == "gpu" and np is not None:
+            query_array = np.asarray(self._data, dtype=float)
+            context_array = np.asarray(context._data, dtype=float)
+            if squeeze_batch:
+                query_array = query_array[None, :, :]
+                context_array = context_array[None, :, :]
+            weight_arrays = [
+                np.asarray(weight._data, dtype=float) for weight in weights
+            ]
+            bias_arrays = [
+                np.asarray(bias._data, dtype=float) for bias in biases
+            ]
+            key_mask_array = np.asarray(key_masks, dtype=bool)
+            query_mask_array = np.asarray(query_masks, dtype=bool)
+
+            def rotate_heads(values, inverse=False):
+                if not rotary:
+                    return values
+                length = values.shape[2]
+                positions = np.arange(length, dtype=float)[:, None]
+                frequencies = 1.0 / (
+                    10000.0 ** (
+                        np.arange(depth // 2, dtype=float) * 2.0 / depth
+                    )
+                )
+                angles = positions * frequencies[None, :]
+                cosine = np.cos(angles)[None, None, :, :]
+                sine = np.sin(angles)[None, None, :, :]
+                even = values[..., 0::2]
+                odd = values[..., 1::2]
+                rotated = np.empty_like(values)
+                if inverse:
+                    rotated[..., 0::2] = even * cosine + odd * sine
+                    rotated[..., 1::2] = -even * sine + odd * cosine
+                else:
+                    rotated[..., 0::2] = even * cosine - odd * sine
+                    rotated[..., 1::2] = even * sine + odd * cosine
+                return rotated
+
+            projected_query = query_array @ weight_arrays[0] + bias_arrays[0]
+            projected_key = context_array @ weight_arrays[1] + bias_arrays[1]
+            projected_value = context_array @ weight_arrays[2] + bias_arrays[2]
+            query_heads = projected_query.reshape(
+                batch_count, query_length, heads, depth
+            ).transpose(0, 2, 1, 3)
+            key_heads = projected_key.reshape(
+                batch_count, context_length, heads, depth
+            ).transpose(0, 2, 1, 3)
+            value_heads = projected_value.reshape(
+                batch_count, context_length, heads, depth
+            ).transpose(0, 2, 1, 3)
+            query_heads = rotate_heads(query_heads)
+            key_heads = rotate_heads(key_heads)
+
+            allowed = ~key_mask_array[:, None, None, :]
+            if causal:
+                causal_blocked = (
+                    np.arange(context_length)[None, :]
+                    > np.arange(query_length)[:, None]
+                )
+                allowed = allowed & ~causal_blocked[None, None, :, :]
+            valid_rows = np.any(allowed, axis=-1)
+            valid_rows = valid_rows | query_mask_array[:, None, :]
+            if not bool(np.all(valid_rows)):
+                raise RuntimeErrorUray(
+                    "multihead attention: для query нет доступных key"
+                )
+
+            scores = (
+                query_heads @ key_heads.transpose(0, 1, 3, 2)
+            ) * scale
+            scores = np.where(allowed, scores, -1e30)
+            scores = scores - np.max(scores, axis=-1, keepdims=True)
+            probabilities = np.exp(scores)
+            probabilities = probabilities / np.sum(
+                probabilities, axis=-1, keepdims=True
+            )
+            contexts = probabilities @ value_heads
+            merged = contexts.transpose(0, 2, 1, 3).reshape(
+                batch_count, query_length, query_features
+            )
+            output = merged @ weight_arrays[3] + bias_arrays[3]
+            output = np.where(query_mask_array[:, :, None], 0.0, output)
+            output_data = output[0] if squeeze_batch else output
+
+            def backward(gradient):
+                grad_output = np.asarray(
+                    gradient if not squeeze_batch else gradient[None, :, :],
+                    dtype=float,
+                )
+                grad_output = np.where(
+                    query_mask_array[:, :, None], 0.0, grad_output
+                )
+                grad_weights = [None] * 4
+                grad_biases = [None] * 4
+                grad_weights[3] = np.einsum(
+                    "bse,bsd->ed", merged, grad_output
+                )
+                grad_biases[3] = grad_output.sum(axis=(0, 1))
+                grad_merged = grad_output @ weight_arrays[3].T
+                grad_context_heads = grad_merged.reshape(
+                    batch_count, query_length, heads, depth
+                ).transpose(0, 2, 1, 3)
+                grad_value_heads = (
+                    probabilities.transpose(0, 1, 3, 2)
+                    @ grad_context_heads
+                )
+                grad_probabilities = (
+                    grad_context_heads
+                    @ value_heads.transpose(0, 1, 3, 2)
+                )
+                grad_scores = probabilities * (
+                    grad_probabilities
+                    - np.sum(
+                        grad_probabilities * probabilities,
+                        axis=-1,
+                        keepdims=True,
+                    )
+                )
+                grad_scores = np.where(allowed, grad_scores, 0.0)
+                grad_query_heads = (
+                    grad_scores @ key_heads
+                ) * scale
+                grad_key_heads = (
+                    grad_scores.transpose(0, 1, 3, 2) @ query_heads
+                ) * scale
+                grad_query_heads = rotate_heads(
+                    grad_query_heads, inverse=True
+                )
+                grad_key_heads = rotate_heads(grad_key_heads, inverse=True)
+                grad_projected_query = grad_query_heads.transpose(
+                    0, 2, 1, 3
+                ).reshape(batch_count, query_length, query_features)
+                grad_projected_key = grad_key_heads.transpose(
+                    0, 2, 1, 3
+                ).reshape(batch_count, context_length, query_features)
+                grad_projected_value = grad_value_heads.transpose(
+                    0, 2, 1, 3
+                ).reshape(batch_count, context_length, query_features)
+
+                grad_weights[0] = np.einsum(
+                    "bse,bsd->ed", query_array, grad_projected_query
+                )
+                grad_weights[1] = np.einsum(
+                    "bse,bsd->ed", context_array, grad_projected_key
+                )
+                grad_weights[2] = np.einsum(
+                    "bse,bsd->ed", context_array, grad_projected_value
+                )
+                grad_biases[0] = grad_projected_query.sum(axis=(0, 1))
+                grad_biases[1] = grad_projected_key.sum(axis=(0, 1))
+                grad_biases[2] = grad_projected_value.sum(axis=(0, 1))
+                grad_query = (
+                    grad_projected_query @ weight_arrays[0].T
+                )
+                grad_context = (
+                    grad_projected_key @ weight_arrays[1].T
+                    + grad_projected_value @ weight_arrays[2].T
+                )
+                if squeeze_batch:
+                    grad_query = grad_query[0]
+                    grad_context = grad_context[0]
+                return (
+                    _array_to_data(grad_query),
+                    _array_to_data(grad_context),
+                    *(_array_to_data(value) for value in grad_weights),
+                    *(_array_to_data(value) for value in grad_biases),
+                )
+
+            return self._result(
+                _array_to_data(output_data), parents, backward
+            )
 
         def project(rows, weight, bias):
             return _broadcast_binary(
@@ -8961,8 +9135,6 @@ class GradTensor(Tensor):
                 key_masks[batch_index],
                 query_masks[batch_index],
             ))
-
-        parents = (self, context, *weights, *biases)
 
         def backward(gradient):
             if not isinstance(gradient, (list, tuple)) and hasattr(
