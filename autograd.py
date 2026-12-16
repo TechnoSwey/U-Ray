@@ -18,6 +18,34 @@ from tensor import (
     get_numpy,
 )
 
+_GPU_ADAM_KERNELS = {}
+
+
+def _gpu_adam_kernel(array_module):
+    kernel = _GPU_ADAM_KERNELS.get(array_module)
+    if kernel is None:
+        kernel = array_module.ElementwiseKernel(
+            "T value, T gradient, T first_previous, T second_previous, "
+            "T learning_rate, T beta1, T beta2, T first_correction, "
+            "T second_correction, T epsilon",
+            "T updated_value, T first, T second",
+            """
+            T first_value =
+                beta1 * first_previous + (1 - beta1) * gradient;
+            T second_value =
+                beta2 * second_previous
+                + (1 - beta2) * gradient * gradient;
+            first = first_value;
+            second = second_value;
+            updated_value = value - learning_rate
+                * (first_value / first_correction)
+                / (sqrt(second_value / second_correction) + epsilon);
+            """,
+            "uray_adam_update",
+        )
+        _GPU_ADAM_KERNELS[array_module] = kernel
+    return kernel
+
 
 def _shape(value):
     return Tensor._shape_list(value)
@@ -9464,6 +9492,24 @@ class GradTensor(Tensor):
                 raise RuntimeErrorUray(
                     "Adam: форма момента не совпадает с параметром"
                 )
+            if hasattr(np, "ElementwiseKernel"):
+                step = state["step"]
+                dtype = value.dtype.type
+                self._data, state["first"], state["second"] = (
+                    _gpu_adam_kernel(np)(
+                        value,
+                        gradient,
+                        first_previous,
+                        second_previous,
+                        dtype(learning_rate),
+                        dtype(beta1),
+                        dtype(beta2),
+                        dtype(1.0 - beta1 ** step),
+                        dtype(1.0 - beta2 ** step),
+                        dtype(epsilon),
+                    )
+                )
+                return self
             first = beta1 * first_previous + (1.0 - beta1) * gradient
             second = beta2 * second_previous + (1.0 - beta2) * gradient * gradient
             step = state["step"]

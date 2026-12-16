@@ -45,6 +45,33 @@ class _NumpyCudaTestAdapter:
             "CuPy does not implement numpy.vectorize"
         )
 
+    def ElementwiseKernel(self, inputs, outputs, operation, name):
+        def run(
+            value,
+            gradient,
+            first_previous,
+            second_previous,
+            learning_rate,
+            beta1,
+            beta2,
+            first_correction,
+            second_correction,
+            epsilon,
+        ):
+            first = (
+                beta1 * first_previous + (1.0 - beta1) * gradient
+            )
+            second = (
+                beta2 * second_previous
+                + (1.0 - beta2) * gradient * gradient
+            )
+            updated = value - learning_rate * (first / first_correction) / (
+                self._numpy.sqrt(second / second_correction) + epsilon
+            )
+            return updated, first, second
+
+        return run
+
     def __getattr__(self, name):
         return getattr(self._numpy, name)
 
@@ -911,10 +938,34 @@ class MNISTTests(unittest.TestCase):
                 self.assertIsInstance(weights.grad, numpy.ndarray)
 
                 state = {}
+                initial_value = weights._data.copy()
+                initial_gradient = weights.grad.copy()
                 weights.apply_adam(0.01, state)
                 self.assertIsInstance(weights._data, numpy.ndarray)
                 self.assertIsInstance(state["first"], numpy.ndarray)
                 self.assertIsInstance(state["second"], numpy.ndarray)
+                expected_first = 0.1 * initial_gradient
+                expected_second = (
+                    0.001 * initial_gradient * initial_gradient
+                )
+                expected_value = initial_value - 0.01 * expected_first / (
+                    0.1 * (numpy.sqrt(expected_second / 0.001) + 1e-8)
+                )
+                numpy.testing.assert_allclose(
+                    state["first"], expected_first, rtol=1e-12, atol=1e-12
+                )
+                numpy.testing.assert_allclose(
+                    state["second"],
+                    expected_second,
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+                numpy.testing.assert_allclose(
+                    weights._data,
+                    expected_value,
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
 
                 resumed = GradTensor([[2.0], [3.0]], requires_grad=True)
                 resumed.grad = numpy.ones((2, 1), dtype=float)
