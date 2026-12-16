@@ -21,6 +21,7 @@ from tensor import (
 _GPU_ADAM_KERNELS = {}
 _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
+_GPU_SOFTMAX_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -136,6 +137,49 @@ def _gpu_cross_entropy_kernels(array_module):
         )
         kernels = (forward, backward)
         _GPU_CROSS_ENTROPY_KERNELS[array_module] = kernels
+    return kernels
+
+
+def _gpu_softmax_kernels(array_module):
+    kernels = _GPU_SOFTMAX_KERNELS.get(array_module)
+    if kernels is None:
+        forward = array_module.ElementwiseKernel(
+            "T value, raw T logits, int64 features",
+            "T probability",
+            """
+            long long row = i / features;
+            T maximum = logits[row * features];
+            for (long long column = 1; column < features; ++column) {
+                T candidate = logits[row * features + column];
+                if (candidate > maximum) {
+                    maximum = candidate;
+                }
+            }
+            T total = 0;
+            for (long long column = 0; column < features; ++column) {
+                total += exp(logits[row * features + column] - maximum);
+            }
+            probability = exp(value - maximum) / total;
+            """,
+            "uray_softmax_forward",
+        )
+        backward = array_module.ElementwiseKernel(
+            "T gradient, raw T gradient_row, raw T probabilities, "
+            "int64 features",
+            "T grad_input",
+            """
+            long long row = i / features;
+            T dot = 0;
+            for (long long column = 0; column < features; ++column) {
+                long long index = row * features + column;
+                dot += gradient_row[index] * probabilities[index];
+            }
+            grad_input = probabilities[i] * (gradient - dot);
+            """,
+            "uray_softmax_backward",
+        )
+        kernels = (forward, backward)
+        _GPU_SOFTMAX_KERNELS[array_module] = kernels
     return kernels
 
 
@@ -2848,13 +2892,33 @@ class GradTensor(Tensor):
 
     def softmax(self):
         np = get_numpy()
+        gpu_kernels = None
+        array = None
         if np is not None:
             array = np.asarray(self.data, dtype=float)
-            shifted = array - np.max(array, axis=-1, keepdims=True)
-            exp_values = np.exp(shifted)
-            output = _array_to_data(
-                exp_values / np.sum(exp_values, axis=-1, keepdims=True)
-            )
+            if (
+                get_backend() == "gpu"
+                and array.ndim > 0
+                and 0 < array.shape[-1] <= 256
+                and hasattr(np, "ElementwiseKernel")
+            ):
+                gpu_kernels = _gpu_softmax_kernels(np)
+                if not array.flags.c_contiguous:
+                    array = np.ascontiguousarray(array)
+                forward_kernel, backward_kernel = gpu_kernels
+                output = _array_to_data(
+                    forward_kernel(
+                        array,
+                        array,
+                        np.int64(array.shape[-1]),
+                    )
+                )
+            else:
+                shifted = array - np.max(array, axis=-1, keepdims=True)
+                exp_values = np.exp(shifted)
+                output = _array_to_data(
+                    exp_values / np.sum(exp_values, axis=-1, keepdims=True)
+                )
         else:
             output = _softmax_rows(self.data)
 
@@ -2862,6 +2926,19 @@ class GradTensor(Tensor):
             if np is not None:
                 grad_array = np.asarray(grad, dtype=float)
                 output_array = np.asarray(output, dtype=float)
+                if gpu_kernels is not None:
+                    if not grad_array.flags.c_contiguous:
+                        grad_array = np.ascontiguousarray(grad_array)
+                    return (
+                        _array_to_data(
+                            backward_kernel(
+                                grad_array,
+                                grad_array,
+                                output_array,
+                                np.int64(array.shape[-1]),
+                            )
+                        ),
+                    )
                 dot = np.sum(grad_array * output_array, axis=-1, keepdims=True)
                 return (
                     _array_to_data(output_array * (grad_array - dot)),

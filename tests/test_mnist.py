@@ -132,6 +132,33 @@ class _NumpyCudaTestAdapter:
                 return gradients.reshape(probability.shape)
 
             return run
+        if name == "uray_softmax_forward":
+            def run(value, logits, features):
+                rows = logits.reshape(-1, features)
+                shifted = rows - self._numpy.max(
+                    rows, axis=1, keepdims=True
+                )
+                exponentials = self._numpy.exp(shifted)
+                probabilities = exponentials / self._numpy.sum(
+                    exponentials, axis=1, keepdims=True
+                )
+                return probabilities.reshape(value.shape)
+
+            return run
+        if name == "uray_softmax_backward":
+            def run(gradient, gradient_row, probabilities, features):
+                grad_rows = gradient_row.reshape(-1, features)
+                probability_rows = probabilities.reshape(-1, features)
+                dot = self._numpy.sum(
+                    grad_rows * probability_rows,
+                    axis=1,
+                    keepdims=True,
+                )
+                return (
+                    probability_rows * (grad_rows - dot)
+                ).reshape(gradient.shape)
+
+            return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):
@@ -926,6 +953,54 @@ class MNISTTests(unittest.TestCase):
                 )
                 self.assertIsInstance(
                     cross_cache["values"][1], numpy.ndarray
+                )
+        finally:
+            set_backend("python")
+
+    def test_gpu_softmax_fused_forward_and_backward_match_python(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        values = [
+            [[1000.0, 999.0, -1000.0], [0.2, -0.4, 1.1]],
+            [[-2.0, 0.5, 1.0], [4.0, 3.0, 2.0]],
+        ]
+        probe = [
+            [[0.2, -0.5, 0.7], [0.8, -0.1, 0.4]],
+            [[-0.3, 0.6, 0.9], [0.5, 0.2, -0.7]],
+        ]
+        adapter = _NumpyCudaTestAdapter(numpy)
+
+        def run(backend):
+            if backend == "gpu":
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend("gpu"), "gpu")
+            else:
+                set_backend(backend)
+            source = GradTensor(values, requires_grad=True)
+            output = source.softmax().mul(probe)
+            output.sum_all().backward()
+            return (
+                numpy.asarray(output._data),
+                numpy.asarray(source.grad),
+            )
+
+        try:
+            expected = run("python")
+            actual = run("gpu")
+            for actual_value, expected_value in zip(actual, expected):
+                numpy.testing.assert_allclose(
+                    actual_value,
+                    expected_value,
+                    rtol=1e-12,
+                    atol=1e-12,
                 )
         finally:
             set_backend("python")
