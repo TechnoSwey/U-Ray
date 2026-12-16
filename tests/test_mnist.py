@@ -309,6 +309,7 @@ class MNISTTests(unittest.TestCase):
             ("cross_attention_training.ur", "Training loss:"),
             ("transformer_generate_greedy.ur", "Greedy generated token IDs:"),
             ("transformer_generate_sampling.ur", "Sampled token IDs:"),
+            ("transformer_generate_beam.ur", "Beam token IDs:"),
             ("encoder_decoder_variable_decode.ur", "Encoder-decoder output shape:"),
             ("recurrent_sequence.ur", "Masked sequence loss:"),
             ("diffusion_train.ur", "Diffusion noise loss decreased: true"),

@@ -3563,41 +3563,92 @@ class ModuleRegistry:
                     for index in range(batch_size)
                 ]
                 scale = 1.0 / _pymath.sqrt(depth)
-                output_rows = []
-                for batch_index in range(batch_size):
-                    if not active_rows[batch_index]:
-                        output_rows.append(
-                            array_module.zeros((1, features), dtype=float)
+                if len(set(new_lengths)) == 1:
+                    if new_lengths[0] == 0:
+                        output_array = array_module.zeros(
+                            (batch_size, features), dtype=float
                         )
-                        continue
-                    query_heads = projected["q"][batch_index].reshape(
-                        heads, 1, depth
+                    else:
+                        key_array = array_module.stack(
+                            key_sequences, axis=0
+                        )
+                        value_array = array_module.stack(
+                            value_sequences, axis=0
+                        )
+                        query_heads = projected["q"].reshape(
+                            batch_size, heads, 1, depth
+                        )
+                        key_heads = key_array.reshape(
+                            batch_size, -1, heads, depth
+                        ).transpose(0, 2, 1, 3)
+                        value_heads = value_array.reshape(
+                            batch_size, -1, heads, depth
+                        ).transpose(0, 2, 1, 3)
+                        scores = (
+                            query_heads
+                            @ key_heads.transpose(0, 1, 3, 2)
+                        ) * scale
+                        scores = scores - array_module.max(
+                            scores, axis=-1, keepdims=True
+                        )
+                        probabilities = array_module.exp(scores)
+                        probabilities = probabilities / array_module.sum(
+                            probabilities, axis=-1, keepdims=True
+                        )
+                        context_rows = probabilities @ value_heads
+                        merged = context_rows.transpose(
+                            0, 2, 1, 3
+                        ).reshape(batch_size, 1, features)
+                        output_array = (
+                            merged @ weight_arrays["o"]
+                            + bias_arrays["o"]
+                        )[:, 0, :]
+                    active_array = array_module.asarray(
+                        active_rows, dtype=bool
+                    )[:, None]
+                    output_array = array_module.where(
+                        active_array, output_array, 0.0
                     )
-                    key_heads = key_sequences[batch_index].reshape(
-                        -1, heads, depth
-                    ).transpose(1, 0, 2)
-                    value_heads = value_sequences[batch_index].reshape(
-                        -1, heads, depth
-                    ).transpose(1, 0, 2)
-                    scores = (
-                        query_heads @ key_heads.transpose(0, 2, 1)
-                    ) * scale
-                    scores = scores - array_module.max(
-                        scores, axis=-1, keepdims=True
+                else:
+                    output_rows = []
+                    for batch_index in range(batch_size):
+                        if not active_rows[batch_index]:
+                            output_rows.append(
+                                array_module.zeros(
+                                    (1, features), dtype=float
+                                )
+                            )
+                            continue
+                        query_heads = projected["q"][batch_index].reshape(
+                            heads, 1, depth
+                        )
+                        key_heads = key_sequences[batch_index].reshape(
+                            -1, heads, depth
+                        ).transpose(1, 0, 2)
+                        value_heads = value_sequences[batch_index].reshape(
+                            -1, heads, depth
+                        ).transpose(1, 0, 2)
+                        scores = (
+                            query_heads @ key_heads.transpose(0, 2, 1)
+                        ) * scale
+                        scores = scores - array_module.max(
+                            scores, axis=-1, keepdims=True
+                        )
+                        probabilities = array_module.exp(scores)
+                        probabilities = probabilities / array_module.sum(
+                            probabilities, axis=-1, keepdims=True
+                        )
+                        context_rows = probabilities @ value_heads
+                        merged = context_rows.transpose(1, 0, 2).reshape(
+                            1, features
+                        )
+                        output_rows.append(
+                            merged @ weight_arrays["o"]
+                            + bias_arrays["o"]
+                        )
+                    output_array = array_module.concatenate(
+                        output_rows, axis=0
                     )
-                    probabilities = array_module.exp(scores)
-                    probabilities = probabilities / array_module.sum(
-                        probabilities, axis=-1, keepdims=True
-                    )
-                    context_rows = probabilities @ value_heads
-                    merged = context_rows.transpose(1, 0, 2).reshape(
-                        1, features
-                    )
-                    output_rows.append(
-                        merged @ weight_arrays["o"] + bias_arrays["o"]
-                    )
-
-                output_array = array_module.concatenate(output_rows, axis=0)
                 if input_rank == 1:
                     output_data = output_array[0]
                 elif input_rank == 2:
@@ -4632,6 +4683,15 @@ class ModuleRegistry:
                         position_values = table.select(
                             positions[0], axis=0
                         )
+                    elif get_backend() == "gpu" and get_numpy() is not None:
+                        position_indices = get_numpy().asarray(
+                            positions, dtype=int
+                        )
+                        position_values = as_grad_tensor(
+                            get_numpy().take(
+                                table._data, position_indices, axis=0
+                            )
+                        )
                     else:
                         position_values = as_grad_tensor([
                             table.select(position, axis=0).data
@@ -4837,6 +4897,15 @@ class ModuleRegistry:
                     if len(output.shape()) == 1:
                         position_values = table.select(
                             positions[0], axis=0
+                        )
+                    elif get_backend() == "gpu" and get_numpy() is not None:
+                        position_indices = get_numpy().asarray(
+                            positions, dtype=int
+                        )
+                        position_values = as_grad_tensor(
+                            get_numpy().take(
+                                table._data, position_indices, axis=0
+                            )
                         )
                     else:
                         position_values = as_grad_tensor([
@@ -5368,6 +5437,16 @@ class ModuleRegistry:
                 return value
 
             def logits_row(output):
+                if get_backend() == "gpu" and get_numpy() is not None:
+                    row = get_numpy().asarray(output._data, dtype=float)
+                    if row.ndim == 2 and row.shape[0] == 1:
+                        row = row[0]
+                    if row.ndim != 1 or row.shape[0] <= 0:
+                        raise R(
+                            "nn.generate_beam_tokens: decoder должен вернуть "
+                            "logits-вектор"
+                        )
+                    return row
                 row = output.to_list()
                 if (
                     isinstance(row, list)
@@ -5406,7 +5485,19 @@ class ModuleRegistry:
                 )
                 cache = result["cache"]
                 logits = logits_row(result["output"])
-            if eos_token is not None and eos_token >= len(logits):
+            gpu_beam = get_backend() == "gpu" and get_numpy() is not None
+            array_module = get_numpy() if gpu_beam else None
+            vocabulary_size = (
+                int(logits.shape[0]) if gpu_beam else len(logits)
+            )
+            if gpu_beam and not bool(array_module.all(
+                array_module.isfinite(logits)
+            )):
+                raise R(
+                    "nn.generate_beam_tokens: decoder должен вернуть "
+                    "конечные logits"
+                )
+            if eos_token is not None and eos_token >= vocabulary_size:
                 raise R(
                     "nn.generate_beam_tokens: eos_token превышает размер "
                     "словаря выходной модели"
@@ -5430,25 +5521,70 @@ class ModuleRegistry:
                         candidates.append(beam)
                         continue
                     row = beam["logits"]
-                    maximum = max(row)
-                    exp_sum = sum(
-                        _pymath.exp(value - maximum) for value in row
-                    )
-                    if not exp_sum or not _pymath.isfinite(exp_sum):
-                        raise R(
-                            "nn.generate_beam_tokens: softmax logits "
-                            "неустойчивы"
+                    if gpu_beam:
+                        finite = array_module.all(
+                            array_module.isfinite(row)
                         )
-                    log_normalizer = maximum + _pymath.log(exp_sum)
-                    token_scores = [
-                        value - log_normalizer for value in row
-                    ]
-                    token_ids = sorted(
-                        range(len(row)),
-                        key=lambda token_id: token_scores[token_id],
-                        reverse=True,
-                    )[:beam_width]
-                    for token_id in token_ids:
+                        maximum = array_module.max(row)
+                        exp_sum = array_module.sum(
+                            array_module.exp(row - maximum)
+                        )
+                        token_scores = (
+                            row - maximum - array_module.log(exp_sum)
+                        )
+                        count = min(beam_width, vocabulary_size)
+                        token_ids = array_module.argpartition(
+                            token_scores, -count
+                        )[-count:]
+                        selected_scores = array_module.take(
+                            token_scores, token_ids
+                        )
+                        packet = array_module.stack((
+                            token_ids.astype(array_module.int64),
+                            selected_scores,
+                            array_module.broadcast_to(
+                                finite, (count,)
+                            ).astype(array_module.int64),
+                        ), axis=1).tolist()
+                        if any(not candidate[2] for candidate in packet):
+                            raise R(
+                                "nn.generate_beam_tokens: softmax logits "
+                                "неустойчивы"
+                            )
+                        token_candidates = sorted(
+                            (
+                                (candidate[0], candidate[1])
+                                for candidate in packet
+                            ),
+                            key=lambda candidate: (
+                                candidate[1], -candidate[0]
+                            ),
+                            reverse=True,
+                        )
+                    else:
+                        maximum = max(row)
+                        exp_sum = sum(
+                            _pymath.exp(value - maximum) for value in row
+                        )
+                        if not exp_sum or not _pymath.isfinite(exp_sum):
+                            raise R(
+                                "nn.generate_beam_tokens: softmax logits "
+                                "неустойчивы"
+                            )
+                        log_normalizer = maximum + _pymath.log(exp_sum)
+                        token_scores = [
+                            value - log_normalizer for value in row
+                        ]
+                        token_ids = sorted(
+                            range(len(row)),
+                            key=lambda token_id: token_scores[token_id],
+                            reverse=True,
+                        )[:beam_width]
+                        token_candidates = [
+                            (token_id, token_scores[token_id])
+                            for token_id in token_ids
+                        ]
+                    for token_id, token_score in token_candidates:
                         token_sequence = beam["tokens"] + [token_id]
                         finished = (
                             eos_token is not None and token_id == eos_token
@@ -5459,7 +5595,7 @@ class ModuleRegistry:
                         ])
                         candidates.append({
                             "tokens": token_sequence,
-                            "score": beam["score"] + token_scores[token_id],
+                            "score": beam["score"] + token_score,
                             "cache": step["cache"],
                             "logits": logits_row(step["output"]),
                             "finished": finished,

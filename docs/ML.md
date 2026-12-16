@@ -1067,9 +1067,11 @@ causal/key/query padding masks и RoPE. Cross-attention используется
 `nn.transformer_block_step`, а также encoder-decoder
 `nn.encoder_decoder_step` с `transformer_decoder_block` используют
 backend-массивы для self-/cross-attention и KV-cache. Greedy, temperature,
-top-k и top-p выбор следующего токена в `nn.generate_tokens` вычисляется на
-выбранном backend; выбранные token IDs копируются в язык на каждом шаге, а
-циклом декодирования и разной длиной cache в batch пока управляет Python.
+top-k и top-p выбор следующего токена в `nn.generate_tokens`, а также
+вычисление top beam-кандидатов в `nn.generate_beam_tokens` выполняются на
+выбранном backend. Выбранные token IDs/beam scores копируются в язык на
+каждом шаге; Python управляет циклом декодирования, ветвлением beam search и
+разной длиной cache в batch.
 `nn.transformer_decoder_step` остаётся API для decoder-only моделей; для
 encoder-decoder блоков используйте `nn.encoder_decoder_step`.
 Скалярные результаты reduction/loss остаются 0-D массивами выбранного backend;
