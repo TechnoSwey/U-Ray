@@ -19,6 +19,7 @@ from tensor import (
 )
 
 _GPU_ADAM_KERNELS = {}
+_GPU_LAYER_NORM_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -45,6 +46,46 @@ def _gpu_adam_kernel(array_module):
         )
         _GPU_ADAM_KERNELS[array_module] = kernel
     return kernel
+
+
+def _gpu_layer_norm_kernels(array_module):
+    kernels = _GPU_LAYER_NORM_KERNELS.get(array_module)
+    if kernels is None:
+        forward = array_module.ElementwiseKernel(
+            "T value, raw T mean, raw T variance, raw T weight, "
+            "raw T bias, int64 features, T epsilon",
+            "T output, T normalized_output, T inverse_std_output",
+            """
+            int64 row = i / features;
+            int64 feature = i % features;
+            T inverse_std = 1.0 / sqrt(variance[row] + epsilon);
+            T normalized = (value - mean[row]) * inverse_std;
+            output = normalized * weight[feature] + bias[feature];
+            normalized_output = normalized;
+            inverse_std_output = inverse_std;
+            """,
+            "uray_layer_norm_forward",
+        )
+        backward = array_module.ElementwiseKernel(
+            "T gradient, raw T normalized, raw T inverse_std, "
+            "raw T weight, raw T grad_sum, raw T normalized_grad_sum, "
+            "int64 features",
+            "T grad_input",
+            """
+            int64 row = i / features;
+            int64 feature = i % features;
+            grad_input = weight[feature] * inverse_std[i] / features
+                * (
+                    features * gradient
+                    - grad_sum[row]
+                    - normalized[i] * normalized_grad_sum[row]
+                );
+            """,
+            "uray_layer_norm_backward",
+        )
+        kernels = (forward, backward)
+        _GPU_LAYER_NORM_KERNELS[array_module] = kernels
+    return kernels
 
 
 def _shape(value):
@@ -6007,12 +6048,30 @@ class GradTensor(Tensor):
             array = np.asarray(self.data, dtype=float)
             mean = array.mean(axis=-1, keepdims=True)
             variance = array.var(axis=-1, keepdims=True)
-            inverse_std = 1.0 / np.sqrt(variance + float(epsilon))
-            normalized = (array - mean) * inverse_std
-            output = (
-                normalized * np.asarray(weight.data, dtype=float)
-                + np.asarray(bias.data, dtype=float)
+            gpu_kernel = (
+                _gpu_layer_norm_kernels(np)
+                if get_backend() == "gpu"
+                and hasattr(np, "ElementwiseKernel")
+                else None
             )
+            if gpu_kernel is not None:
+                forward_kernel, backward_kernel = gpu_kernel
+                output, normalized, inverse_std = forward_kernel(
+                    array,
+                    mean,
+                    variance,
+                    np.asarray(weight.data, dtype=float),
+                    np.asarray(bias.data, dtype=float),
+                    np.int64(features),
+                    array.dtype.type(epsilon),
+                )
+            else:
+                inverse_std = 1.0 / np.sqrt(variance + float(epsilon))
+                normalized = (array - mean) * inverse_std
+                output = (
+                    normalized * np.asarray(weight.data, dtype=float)
+                    + np.asarray(bias.data, dtype=float)
+                )
 
             def backward(gradient):
                 grad = np.asarray(gradient, dtype=float)
@@ -6024,14 +6083,26 @@ class GradTensor(Tensor):
                 normalized_grad_sum = (grad * normalized).sum(
                     axis=-1, keepdims=True
                 )
-                grad_input = (
-                    np.asarray(weight.data, dtype=float) * inverse_std / features
-                    * (
-                        features * grad
-                        - grad_sum
-                        - normalized * normalized_grad_sum
+                if gpu_kernel is not None:
+                    grad_input = backward_kernel(
+                        grad,
+                        normalized,
+                        inverse_std,
+                        np.asarray(weight.data, dtype=float),
+                        grad_sum,
+                        normalized_grad_sum,
+                        np.int64(features),
                     )
-                )
+                else:
+                    grad_input = (
+                        np.asarray(weight.data, dtype=float)
+                        * inverse_std / features
+                        * (
+                            features * grad
+                            - grad_sum
+                            - normalized * normalized_grad_sum
+                        )
+                    )
                 return (
                     _array_to_data(grad_input),
                     _array_to_data(grad_weight),

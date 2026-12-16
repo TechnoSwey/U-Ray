@@ -46,31 +46,63 @@ class _NumpyCudaTestAdapter:
         )
 
     def ElementwiseKernel(self, inputs, outputs, operation, name):
-        def run(
-            value,
-            gradient,
-            first_previous,
-            second_previous,
-            learning_rate,
-            beta1,
-            beta2,
-            first_correction,
-            second_correction,
-            epsilon,
-        ):
-            first = (
-                beta1 * first_previous + (1.0 - beta1) * gradient
-            )
-            second = (
-                beta2 * second_previous
-                + (1.0 - beta2) * gradient * gradient
-            )
-            updated = value - learning_rate * (first / first_correction) / (
-                self._numpy.sqrt(second / second_correction) + epsilon
-            )
-            return updated, first, second
+        if name == "uray_adam_update":
+            def run(
+                value,
+                gradient,
+                first_previous,
+                second_previous,
+                learning_rate,
+                beta1,
+                beta2,
+                first_correction,
+                second_correction,
+                epsilon,
+            ):
+                first = (
+                    beta1 * first_previous + (1.0 - beta1) * gradient
+                )
+                second = (
+                    beta2 * second_previous
+                    + (1.0 - beta2) * gradient * gradient
+                )
+                updated = value - learning_rate * (
+                    first / first_correction
+                ) / (self._numpy.sqrt(
+                    second / second_correction
+                ) + epsilon)
+                return updated, first, second
 
-        return run
+            return run
+        if name == "uray_layer_norm_forward":
+            def run(value, mean, variance, weight, bias, features, epsilon):
+                inverse_std = 1.0 / self._numpy.sqrt(variance + epsilon)
+                normalized = (value - mean) * inverse_std
+                output = normalized * weight + bias
+                inverse_std = self._numpy.broadcast_to(
+                    inverse_std, value.shape
+                )
+                return output, normalized, inverse_std
+
+            return run
+        if name == "uray_layer_norm_backward":
+            def run(
+                gradient,
+                normalized,
+                inverse_std,
+                weight,
+                grad_sum,
+                normalized_grad_sum,
+                features,
+            ):
+                return weight * inverse_std / features * (
+                    features * gradient
+                    - grad_sum
+                    - normalized * normalized_grad_sum
+                )
+
+            return run
+        raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):
         return getattr(self._numpy, name)
@@ -417,6 +449,57 @@ class MNISTTests(unittest.TestCase):
             self.assertIn("Training epochs: 2", output.getvalue())
         finally:
             os.chdir(previous_directory)
+            set_backend("python")
+
+    def test_gpu_layer_norm_kernel_matches_python_forward_and_backward(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        values = [[0.2, -0.5, 0.7], [1.1, 0.3, -0.4]]
+        weights = [0.8, 1.2, -0.6]
+        biases = [0.1, -0.2, 0.3]
+        probe = [[0.4, -0.7, 0.2], [-0.3, 0.9, 0.5]]
+        adapter = _NumpyCudaTestAdapter(numpy)
+
+        def run(backend):
+            if backend == "gpu":
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend("gpu"), "gpu")
+            else:
+                set_backend(backend)
+            source = GradTensor(values, requires_grad=True)
+            scale = GradTensor(weights, requires_grad=True)
+            offset = GradTensor(biases, requires_grad=True)
+            output = source.layer_norm(scale, offset).mul(probe)
+            output.sum_all().backward()
+            return tuple(
+                numpy.asarray(value)
+                for value in (
+                    output._data,
+                    source.grad,
+                    scale.grad,
+                    offset.grad,
+                )
+            )
+
+        try:
+            expected = run("python")
+            actual = run("gpu")
+            for actual_value, expected_value in zip(actual, expected):
+                numpy.testing.assert_allclose(
+                    actual_value,
+                    expected_value,
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+        finally:
             set_backend("python")
 
     def test_gpu_cross_attention_forward_backward_stays_on_array_backend(self):
