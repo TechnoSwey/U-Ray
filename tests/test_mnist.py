@@ -169,45 +169,6 @@ class _NumpyCudaTestAdapter:
                 return gradient * (output > 0.0)
 
             return run
-        if name == "uray_attention_probability_forward":
-            def run(
-                seed,
-                query,
-                key,
-                query_batch_stride,
-                query_head_stride,
-                query_sequence_stride,
-                query_feature_stride,
-                key_batch_stride,
-                key_head_stride,
-                key_sequence_stride,
-                key_feature_stride,
-                heads,
-                sequence,
-                depth,
-                scale,
-                causal,
-            ):
-                scores = (
-                    query @ key.transpose(0, 1, 3, 2)
-                ) * scale
-                if causal:
-                    future_mask = self._numpy.triu(
-                        self._numpy.ones((sequence, sequence), dtype=bool),
-                        k=1,
-                    )
-                    scores = self._numpy.where(
-                        future_mask[None, None, :, :], -1e30, scores
-                    )
-                shifted = scores - self._numpy.max(
-                    scores, axis=-1, keepdims=True
-                )
-                exponentials = self._numpy.exp(shifted)
-                return exponentials / self._numpy.sum(
-                    exponentials, axis=-1, keepdims=True
-                )
-
-            return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
     def __getattr__(self, name):
