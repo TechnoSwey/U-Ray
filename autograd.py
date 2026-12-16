@@ -185,7 +185,10 @@ def _scale_data(value, scalar):
 def _sum_data(value):
     np = get_numpy()
     if np is not None:
-        return float(np.sum(np.asarray(value, dtype=float)))
+        total = np.sum(np.asarray(value, dtype=float))
+        if get_backend() == "gpu":
+            return _array_to_data(total)
+        return float(total)
     if isinstance(value, NativeTensorBuffer):
         return math.fsum(value.values)
     if isinstance(value, list):
@@ -204,6 +207,8 @@ def _count(value):
 
 def _array_to_data(value):
     if getattr(value, "ndim", 0) == 0:
+        if get_backend() == "gpu":
+            return get_numpy().asarray(value, dtype=float)
         scalar = value.item() if hasattr(value, "item") else value
         return float(scalar)
     if get_backend() == "gpu":
@@ -217,7 +222,7 @@ def _unbroadcast(value, target_shape):
         return _sum_to_shape(value, target_shape)
     result = np.asarray(value, dtype=float)
     if not target_shape:
-        return float(result.sum())
+        return _sum_data(result)
     while result.ndim > len(target_shape):
         result = result.sum(axis=0)
     for axis, target_dim in enumerate(target_shape):
@@ -876,8 +881,12 @@ class GradTensor(Tensor):
             )
             return grad_mean, grad_log_variance
 
+        result_data = (
+            _array_to_data(result)
+            if get_backend() == "gpu" else float(result)
+        )
         return self._result_owned(
-            float(result), (self, log_variance), backward
+            result_data, (self, log_variance), backward
         )
 
     def diffusion_q_sample(self, noise, alpha_bars, timesteps):
@@ -2758,7 +2767,9 @@ class GradTensor(Tensor):
         if size == 0:
             raise RuntimeErrorUray("MSE от пустого тензора")
         diffs = _zip_map(self.data, target.data, lambda a, b: a - b)
-        loss = _sum_data(_map(diffs, lambda x: x * x)) / size
+        loss = _array_to_data(
+            _sum_data(_map(diffs, lambda x: x * x)) / size
+        )
 
         def backward(grad):
             scale = 2.0 * grad / size
@@ -2962,7 +2973,7 @@ class GradTensor(Tensor):
             target.data,
             lambda x, y: max(x, 0.0) - x * y + math.log1p(math.exp(-abs(x))),
         )
-        loss = _sum_data(loss) / size
+        loss = _array_to_data(_sum_data(loss) / size)
 
         def backward(grad):
             def sigmoid(x):

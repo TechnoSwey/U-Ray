@@ -437,6 +437,54 @@ class MNISTTests(unittest.TestCase):
                 self.assertIsInstance(right.grad, numpy.ndarray)
                 self.assertEqual(left.grad.tolist(), [1.0, 1.0])
                 self.assertEqual(right.grad.tolist(), [1.0, 1.0])
+
+                reduction_source = GradTensor(
+                    [1.0, 3.0], requires_grad=True
+                )
+                reduction = reduction_source.sum_all()
+                self.assertIsInstance(reduction._data, numpy.ndarray)
+                self.assertEqual(reduction._data.shape, ())
+                self.assertEqual(reduction.item(), 4.0)
+                reduction.backward()
+                self.assertEqual(
+                    reduction_source.grad.tolist(), [1.0, 1.0]
+                )
+
+                mse_source = GradTensor([1.0, 3.0], requires_grad=True)
+                mse = mse_source.mse_loss([0.0, 1.0])
+                self.assertIsInstance(mse._data, numpy.ndarray)
+                self.assertEqual(mse._data.shape, ())
+                self.assertEqual(mse.item(), 2.5)
+                mse.backward()
+                self.assertEqual(
+                    mse_source.grad.tolist(), [1.0, 2.0]
+                )
+
+                mean_source = GradTensor([2.0, 4.0], requires_grad=True)
+                mean = mean_source.mean()
+                self.assertIsInstance(mean._data, numpy.ndarray)
+                self.assertEqual(mean._data.shape, ())
+                self.assertEqual(mean.item(), 3.0)
+                mean.backward()
+                self.assertEqual(
+                    mean_source.grad.tolist(), [0.5, 0.5]
+                )
+
+                bce_source = GradTensor([0.0, 0.0], requires_grad=True)
+                bce = bce_source.binary_cross_entropy([0.0, 1.0])
+                self.assertIsInstance(bce._data, numpy.ndarray)
+                self.assertEqual(bce._data.shape, ())
+                self.assertAlmostEqual(bce.item(), math.log(2.0))
+                bce.backward()
+                self.assertEqual(
+                    bce_source.grad.tolist(), [0.25, -0.25]
+                )
+
+                scalar_source = GradTensor(2.0, requires_grad=True)
+                scalar_source.add([1.0, 2.0]).sum_all().backward()
+                self.assertIsInstance(scalar_source.grad, numpy.ndarray)
+                self.assertEqual(scalar_source.grad.shape, ())
+                self.assertEqual(float(scalar_source.grad), 2.0)
             finally:
                 set_backend("python")
 
