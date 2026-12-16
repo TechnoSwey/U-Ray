@@ -77,6 +77,22 @@ class OptionalGpuSmokeTests(unittest.TestCase):
                 "Evaluation loss:",
             ),
             (
+                root / "examples" / "transformer_generate_greedy.ur",
+                "Greedy generated token IDs:",
+            ),
+            (
+                root / "examples" / "transformer_generate_sampling.ur",
+                "Sampled token IDs:",
+            ),
+            (
+                root / "examples" / "transformer_generate_beam.ur",
+                "Beam token IDs:",
+            ),
+            (
+                root / "examples" / "encoder_decoder_variable_decode.ur",
+                "Encoder-decoder output shape:",
+            ),
+            (
                 root / "examples" / "recurrent_sequence.ur",
                 "Masked sequence loss:",
             ),
