@@ -309,6 +309,7 @@ class MNISTTests(unittest.TestCase):
             ("cross_attention_training.ur", "Training loss:"),
             ("transformer_generate_greedy.ur", "Greedy generated token IDs:"),
             ("transformer_generate_sampling.ur", "Sampled token IDs:"),
+            ("encoder_decoder_variable_decode.ur", "Encoder-decoder output shape:"),
             ("recurrent_sequence.ur", "Masked sequence loss:"),
             ("diffusion_train.ur", "Diffusion noise loss decreased: true"),
             ("llm_training_primitives.ur", "Adam step after restore: 1"),
@@ -611,6 +612,83 @@ class MNISTTests(unittest.TestCase):
                         and all(0 <= token < 12 for token in sequence)
                         for sequence in first["tokens"]
                     )
+                )
+        finally:
+            set_backend("python")
+
+    def test_gpu_encoder_decoder_step_matches_full_cross_attention(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        try:
+            with patch(
+                "tensor.importlib.import_module",
+                return_value=adapter,
+            ):
+                self.assertEqual(set_backend("gpu"), "gpu")
+                self.nn.members["rand_seed"].fn([811])
+                model = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([10, 4]),
+                    self.nn.members["positional_encoding_layer"].fn([8, 4]),
+                    self.nn.members["transformer_decoder_block"].fn([
+                        4, 3, 2, 8, 0.0, True, True,
+                    ]),
+                    self.nn.members["linear_layer"].fn([4, 5]),
+                ]])
+                tokens = [[1, 2, 3], [4, 5, 0]]
+                contexts = [
+                    [
+                        [0.2, -0.1, 0.3],
+                        [0.5, 0.6, -0.2],
+                        [0.0, 0.0, 0.0],
+                    ],
+                    [
+                        [0.4, 0.2, -0.3],
+                        [-0.1, 0.5, 0.6],
+                        [0.0, 0.0, 0.0],
+                    ],
+                ]
+                context_mask = [
+                    [False, False, True],
+                    [False, False, True],
+                ]
+                query_mask = [
+                    [False, False, False],
+                    [False, False, True],
+                ]
+                full = self.nn.members["forward_layers"].fn([
+                    model, tokens, False, contexts, context_mask, query_mask,
+                ])
+                cache = None
+                for position in range(3):
+                    active = [True, position < 2]
+                    current_tokens = [
+                        tokens[index][position]
+                        if active[index] else 0
+                        for index in range(2)
+                    ]
+                    step = self.nn.members["encoder_decoder_step"].fn([
+                        model, current_tokens, contexts, context_mask,
+                        cache, active,
+                    ])
+                    cache = step["cache"]
+                    for batch_index, is_active in enumerate(active):
+                        if is_active:
+                            numpy.testing.assert_allclose(
+                                step["output"]._data[batch_index],
+                                full._data[batch_index, position],
+                                rtol=1e-10,
+                                atol=1e-10,
+                            )
+                cross_cache = cache["block_caches"][0]["cross_cache"]
+                self.assertIsInstance(
+                    cross_cache["keys"][0], numpy.ndarray
+                )
+                self.assertIsInstance(
+                    cross_cache["values"][1], numpy.ndarray
                 )
         finally:
             set_backend("python")

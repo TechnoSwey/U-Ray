@@ -1064,12 +1064,14 @@ causal/key/query padding masks и RoPE. Cross-attention используется
 предсказания на CPU.
 Это покрытие относится к full-sequence forward/backward и обучению.
 Авторегрессионные `nn.self_attention_step` и decoder-only
-`nn.transformer_block_step` также используют backend-массивы для attention и
-KV-cache. Greedy, temperature, top-k и top-p выбор следующего токена в
-`nn.generate_tokens` вычисляется на выбранном backend; выбранные token IDs
-копируются в язык на каждом шаге, а циклом декодирования и разной длиной
-cache в batch пока управляет Python. `nn.transformer_decoder_step` пока не
-принимает encoder-decoder `transformer_decoder_block`.
+`nn.transformer_block_step`, а также encoder-decoder
+`nn.encoder_decoder_step` с `transformer_decoder_block` используют
+backend-массивы для self-/cross-attention и KV-cache. Greedy, temperature,
+top-k и top-p выбор следующего токена в `nn.generate_tokens` вычисляется на
+выбранном backend; выбранные token IDs копируются в язык на каждом шаге, а
+циклом декодирования и разной длиной cache в batch пока управляет Python.
+`nn.transformer_decoder_step` остаётся API для decoder-only моделей; для
+encoder-decoder блоков используйте `nn.encoder_decoder_step`.
 Скалярные результаты reduction/loss остаются 0-D массивами выбранного backend;
 вызов `item()` или явное преобразование к Python-числу считывает их и
 синхронизирует устройство.

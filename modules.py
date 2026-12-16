@@ -3970,13 +3970,18 @@ class ModuleRegistry:
                         f"cross_attention_step: некорректные проекции {name}"
                     )
 
-            native = get_native()
+            array_backend = (
+                get_numpy() if get_backend() == "gpu" else None
+            )
+            native = None if array_backend is not None else get_native()
             if cache is None:
                 key_sequences = [[] for _ in range(batch_size)]
                 value_sequences = [[] for _ in range(batch_size)]
                 native_keys = None
                 native_values = None
-                if native is not None:
+                if array_backend is not None:
+                    pass
+                elif native is not None:
                     native_keys = native.linear_project_rows(
                         context_batches, layer["Wk"].data, layer["bk"].data
                     )
@@ -4062,6 +4067,106 @@ class ModuleRegistry:
                 ]
             depth = query_dim // heads
             scale = 1.0 / _pymath.sqrt(depth)
+            if array_backend is not None:
+                array_module = array_backend
+                if any(all(mask_row) for mask_row in mask_rows):
+                    raise R(
+                        "cross_attention_step: для query нет доступных key"
+                    )
+                query_array = array_module.asarray(
+                    query._data, dtype=float
+                )
+                context_array = array_module.asarray(
+                    context._data, dtype=float
+                )
+                if output_rank == 2:
+                    query_array = query_array[None, :, :]
+                    context_array = context_array[None, :, :]
+                weight_arrays = {
+                    name: array_module.asarray(
+                        layer[f"W{name}"]._data, dtype=float
+                    )
+                    for name in ("q", "k", "v", "o")
+                }
+                bias_arrays = {
+                    name: array_module.asarray(
+                        layer[f"b{name}"]._data, dtype=float
+                    )
+                    for name in ("q", "k", "v", "o")
+                }
+                if cache is None:
+                    key_array = (
+                        context_array @ weight_arrays["k"]
+                        + bias_arrays["k"]
+                    )
+                    value_array = (
+                        context_array @ weight_arrays["v"]
+                        + bias_arrays["v"]
+                    )
+                else:
+                    key_array = array_module.stack([
+                        array_module.asarray(sequence, dtype=float)
+                        for sequence in cache["keys"]
+                    ])
+                    value_array = array_module.stack([
+                        array_module.asarray(sequence, dtype=float)
+                        for sequence in cache["values"]
+                    ])
+                query_array = (
+                    query_array @ weight_arrays["q"] + bias_arrays["q"]
+                )
+                query_heads = query_array.reshape(
+                    batch_size, 1, heads, depth
+                ).transpose(0, 2, 1, 3)
+                key_heads = key_array.reshape(
+                    batch_size, context_length, heads, depth
+                ).transpose(0, 2, 1, 3)
+                value_heads = value_array.reshape(
+                    batch_size, context_length, heads, depth
+                ).transpose(0, 2, 1, 3)
+                scores = (
+                    query_heads @ key_heads.transpose(0, 1, 3, 2)
+                ) * scale
+                mask_array = array_module.asarray(
+                    mask_rows, dtype=bool
+                )[:, None, None, :]
+                scores = array_module.where(
+                    mask_array, -array_module.inf, scores
+                )
+                scores = scores - array_module.max(
+                    scores, axis=-1, keepdims=True
+                )
+                probabilities = array_module.exp(scores)
+                probabilities = probabilities / array_module.sum(
+                    probabilities, axis=-1, keepdims=True
+                )
+                context_heads = probabilities @ value_heads
+                merged = context_heads.transpose(
+                    0, 2, 1, 3
+                ).reshape(batch_size, 1, query_dim)
+                output_array = (
+                    merged @ weight_arrays["o"] + bias_arrays["o"]
+                )
+                new_cache = DictValue()
+                new_cache["kind"] = "uray-cross-kv-cache-v1"
+                new_cache["layer_id"] = id(layer)
+                new_cache["context_ref"] = context_source
+                new_cache["heads"] = heads
+                new_cache["query_dim"] = query_dim
+                new_cache["context_dim"] = context_dim
+                new_cache["batch_size"] = batch_size
+                new_cache["length"] = context_length
+                new_cache["keys"] = [
+                    key_array[index] for index in range(batch_size)
+                ]
+                new_cache["values"] = [
+                    value_array[index] for index in range(batch_size)
+                ]
+                output_data = (
+                    output_array[0] if output_rank == 2 else output_array
+                )
+                return Tensor(output_data), new_cache
+
             q_weight = layer["Wq"].data
             q_bias = layer["bq"].data
             output_weight = layer["Wo"].data
