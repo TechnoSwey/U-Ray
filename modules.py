@@ -5553,7 +5553,7 @@ class ModuleRegistry:
                             )
                         token_candidates = sorted(
                             (
-                                (candidate[0], candidate[1])
+                                (int(candidate[0]), float(candidate[1]))
                                 for candidate in packet
                             ),
                             key=lambda candidate: (

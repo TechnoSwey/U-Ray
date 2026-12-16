@@ -617,6 +617,42 @@ class MNISTTests(unittest.TestCase):
         finally:
             set_backend("python")
 
+    def test_gpu_beam_search_matches_python_token_ranking(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        self.addCleanup(set_backend, "python")
+        script_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples" / "transformer_generate_beam.ur"
+        )
+        cpu_output = io.StringIO()
+        with contextlib.redirect_stdout(cpu_output):
+            self.assertEqual(main([str(script_path)]), 0)
+
+        gpu_output = io.StringIO()
+        adapter = _NumpyCudaTestAdapter(numpy)
+        with patch(
+            "tensor.importlib.import_module",
+            return_value=adapter,
+        ):
+            with contextlib.redirect_stdout(gpu_output):
+                self.assertEqual(
+                    main([str(script_path), "--backend=gpu"]), 0
+                )
+        cpu_tokens = next(
+            line for line in cpu_output.getvalue().splitlines()
+            if line.startswith("Beam token IDs:")
+        )
+        gpu_tokens = next(
+            line for line in gpu_output.getvalue().splitlines()
+            if line.startswith("Beam token IDs:")
+        )
+        self.assertEqual(gpu_tokens, cpu_tokens)
+        self.assertIn("Beam candidates: 4", gpu_output.getvalue())
+
     def test_gpu_encoder_decoder_step_matches_full_cross_attention(self):
         try:
             import numpy
