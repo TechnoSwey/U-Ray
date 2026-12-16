@@ -124,17 +124,16 @@ benchmark нужно запускать на CUDA-хосте.
 
 ## GPT-style сравнение с PyTorch
 
-`benchmark_gpt_torch.py` сравнивает один CPU train step для pre-LayerNorm
-decoder block с causal self-attention, FFN и LM head. Шаг включает forward,
+`benchmark_gpt_torch.py` сравнивает один train step pre-LayerNorm decoder block
+с causal self-attention, FFN и LM head на CPU или CUDA. Шаг включает forward,
 cross-entropy, backward и Adam. Перед замером harness сверяет logits и градиенты
 входа и всех параметров с PyTorch; при несовпадении прогон останавливается.
-U-Ray запускает native backend по умолчанию и использует Python float/native
-double. PyTorch тоже работает в float64 по умолчанию, чтобы сравнение скорости
-было при одинаковой точности; число потоков PyTorch по умолчанию равно одному.
-Embedding batch и метки заранее преобразуются в backend-native buffers до
-таймера; стоимость подготовки каждого backend выводится отдельно.
-Проверка результатов использует views на native buffers без раскрытия больших
-тензоров во вложенные Python-списки.
+U-Ray запускает native backend по умолчанию; для GPU укажи `--backend gpu`.
+PyTorch использует тот же device и float64 по умолчанию, чтобы сравнение было
+сопоставимо по точности. CUDA stream U-Ray и PyTorch синхронизируется до и
+после каждого замеряемого шага, чтобы учесть асинхронное выполнение GPU.
+Embedding batch и метки заранее преобразуются до таймера; стоимость подготовки
+каждого backend выводится отдельно.
 Опции `--torch-dtype float32 --uray-float32-matmul` проверяют встроенный
 float32 GEMM U-Ray против PyTorch float32; scalar/autograd операции U-Ray при
 этом остаются double, поэтому отчёт помечает режим как mixed precision.
@@ -150,6 +149,17 @@ python3 benchmarks/benchmark_gpt_torch.py \
   --backend native --iterations 7 --warmups 2 \
   --json-out .benchmarks/gpt-cpu.json
 ```
+
+Для T4/другого CUDA-устройства, где доступны PyTorch CUDA и optional CuPy:
+
+```bash
+python3 benchmarks/benchmark_gpt_torch.py \
+  --backend gpu --iterations 7 --warmups 2 \
+  --json-out .benchmarks/gpt-cuda.json
+```
+
+GPU-режим требует одновременно доступный CUDA backend U-Ray и CUDA device
+PyTorch; benchmark завершится ошибкой, а не переключится незаметно на CPU.
 
 По умолчанию используется форма batch=4, sequence=64, embed=64, 4 heads,
 FFN=256, vocab=256. Главный показатель — медиана отношений U-Ray/PyTorch

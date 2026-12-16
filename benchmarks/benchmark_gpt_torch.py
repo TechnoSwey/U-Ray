@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare one U-Ray GPT-style decoder training step with PyTorch CPU."""
+"""Compare one U-Ray GPT-style decoder training step with PyTorch."""
 
 import argparse
 import array
@@ -18,7 +18,13 @@ sys.path.insert(0, str(ROOT))
 
 from autograd import GradTensor
 from modules import ModuleRegistry
-from tensor import NativeTensorBuffer, get_backend, get_native, set_backend
+from tensor import (
+    NativeTensorBuffer,
+    get_backend,
+    get_native,
+    get_numpy,
+    set_backend,
+)
 
 
 def _make_inputs(batch, sequence, features, vocab, seed):
@@ -38,18 +44,21 @@ def _make_inputs(batch, sequence, features, vocab, seed):
     return inputs, labels
 
 
-def _torch_tensor(torch, data, dtype):
+def _torch_tensor(torch, data, dtype, device="cpu"):
     if isinstance(data, NativeTensorBuffer):
         tensor = torch.frombuffer(data.values, dtype=torch.float64).reshape(
             data.shape
         )
-        return tensor if dtype == torch.float64 else tensor.to(dtype=dtype)
-    return torch.tensor(data, dtype=dtype, device="cpu")
+        return tensor.to(device=device, dtype=dtype)
+    if hasattr(data, "get") and callable(data.get):
+        data = data.get()
+    return torch.tensor(data, dtype=dtype, device=device)
 
 
 def _copy_uray_parameters_to_torch(
     torch, uray_model, torch_block, torch_head, dtype
 ):
+    device = torch_block.norm1.weight.device
     block = uray_model["layers"][0]
     output_layer = uray_model["layers"][1]
     attention = block["attention"]
@@ -60,20 +69,22 @@ def _copy_uray_parameters_to_torch(
             (block["norm2"], torch_block.norm2),
         ):
             target.weight.copy_(
-                _torch_tensor(torch, source["gamma"]._data, dtype)
+                _torch_tensor(torch, source["gamma"]._data, dtype, device)
             )
             target.bias.copy_(
-                _torch_tensor(torch, source["beta"]._data, dtype)
+                _torch_tensor(torch, source["beta"]._data, dtype, device)
             )
 
         qkv_weights = [
             _torch_tensor(
-                torch, attention[f"W{projection}"]._data, dtype
+                torch, attention[f"W{projection}"]._data, dtype, device
             ).transpose(0, 1)
             for projection in ("q", "k", "v")
         ]
         qkv_biases = [
-            _torch_tensor(torch, attention[f"b{projection}"]._data, dtype)
+            _torch_tensor(
+                torch, attention[f"b{projection}"]._data, dtype, device
+            )
             for projection in ("q", "k", "v")
         ]
         torch_block.self_attn.in_proj_weight.copy_(
@@ -83,30 +94,36 @@ def _copy_uray_parameters_to_torch(
             torch.cat(qkv_biases, dim=0)
         )
         torch_block.self_attn.out_proj.weight.copy_(
-            _torch_tensor(torch, attention["Wo"]._data, dtype).transpose(0, 1)
+            _torch_tensor(
+                torch, attention["Wo"]._data, dtype, device
+            ).transpose(0, 1)
         )
         torch_block.self_attn.out_proj.bias.copy_(
-            _torch_tensor(torch, attention["bo"]._data, dtype)
+            _torch_tensor(torch, attention["bo"]._data, dtype, device)
         )
 
         first, _, second = block["ff_layers"]
         torch_block.linear1.weight.copy_(
-            _torch_tensor(torch, first["W"]._data, dtype)
+            _torch_tensor(torch, first["W"]._data, dtype, device)
         )
         torch_block.linear1.bias.copy_(
-            _torch_tensor(torch, first["b"]._data, dtype)
+            _torch_tensor(torch, first["b"]._data, dtype, device)
         )
         torch_block.linear2.weight.copy_(
-            _torch_tensor(torch, second["W"]._data, dtype)
+            _torch_tensor(torch, second["W"]._data, dtype, device)
         )
         torch_block.linear2.bias.copy_(
-            _torch_tensor(torch, second["b"]._data, dtype)
+            _torch_tensor(torch, second["b"]._data, dtype, device)
         )
         torch_head.weight.copy_(
-            _torch_tensor(torch, output_layer["W"]._data, dtype)
+            _torch_tensor(
+                torch, output_layer["W"]._data, dtype, device
+            )
         )
         torch_head.bias.copy_(
-            _torch_tensor(torch, output_layer["b"]._data, dtype)
+            _torch_tensor(
+                torch, output_layer["b"]._data, dtype, device
+            )
         )
 
 
@@ -120,19 +137,22 @@ def _uray_forward_loss(nn, model, inputs, labels, batch, sequence, vocab):
 
 
 def _torch_forward_loss(
-    torch, functional, block, head, inputs, labels, causal_mask, dtype
+    torch, functional, block, head, inputs, labels, causal_mask, dtype,
+    device="cpu",
 ):
     source = (
         inputs.detach().requires_grad_(True)
         if torch.is_tensor(inputs)
-        else _torch_tensor(torch, inputs, dtype).requires_grad_(True)
+        else _torch_tensor(
+            torch, inputs, dtype, device
+        ).requires_grad_(True)
     )
     hidden = block(source, src_mask=causal_mask, is_causal=True)
     logits = head(hidden)
     target_indices = (
         labels
         if torch.is_tensor(labels)
-        else torch.tensor(labels, dtype=torch.long, device="cpu").reshape(-1)
+        else torch.tensor(labels, dtype=torch.long, device=device).reshape(-1)
     )
     loss = functional.cross_entropy(
         logits.reshape(-1, logits.shape[-1]),
@@ -142,7 +162,7 @@ def _torch_forward_loss(
 
 
 def _assert_close(torch, name, actual, expected, atol, rtol, dtype):
-    actual_tensor = _torch_tensor(torch, actual, dtype)
+    actual_tensor = _torch_tensor(torch, actual, dtype, "cpu")
     expected_tensor = expected.detach().to(dtype=dtype, device="cpu")
     if actual_tensor.shape != expected_tensor.shape:
         raise RuntimeError(
@@ -180,7 +200,7 @@ def _assert_close(torch, name, actual, expected, atol, rtol, dtype):
 def _check_correctness(
     torch, functional, nn, uray_model, uray_parameters, torch_block,
     torch_head, uray_inputs, uray_labels, torch_inputs, torch_labels,
-    batch, sequence, vocab, atol, rtol, dtype,
+    batch, sequence, vocab, atol, rtol, dtype, device="cpu",
 ):
     for parameter in uray_parameters:
         parameter.zero_grad()
@@ -205,10 +225,13 @@ def _check_correctness(
         torch_inputs,
         torch_labels,
         torch.triu(
-            torch.ones((sequence, sequence), dtype=torch.bool, device="cpu"),
+            torch.ones(
+                (sequence, sequence), dtype=torch.bool, device=device
+            ),
             diagonal=1,
         ),
         dtype,
+        device,
     )
     torch_loss.backward()
 
@@ -305,6 +328,8 @@ def _reset_uray(parameters, initial_parameters):
             and isinstance(initial, NativeTensorBuffer)
         ):
             parameter._data.values[:] = initial.values
+        elif hasattr(initial, "shape") and hasattr(initial, "copy"):
+            parameter._data = initial.copy()
         else:
             parameter._data = copy.deepcopy(initial)
         parameter.zero_grad()
@@ -333,11 +358,12 @@ def _uray_train_step(
 
 
 def _torch_train_step(
-    torch, functional, block, head, optimizer, inputs, labels, mask, dtype
+    torch, functional, block, head, optimizer, inputs, labels, mask, dtype,
+    device="cpu",
 ):
     optimizer.zero_grad(set_to_none=True)
     _, _, loss = _torch_forward_loss(
-        torch, functional, block, head, inputs, labels, mask, dtype
+        torch, functional, block, head, inputs, labels, mask, dtype, device
     )
     loss.backward()
     optimizer.step()
@@ -350,9 +376,21 @@ def _median_mad(values):
     return median, mad
 
 
+def _synchronize(torch, device):
+    if device.type == "cuda":
+        array_module = get_numpy()
+        if array_module is not None and hasattr(array_module, "cuda"):
+            array_module.cuda.get_current_stream().synchronize()
+        torch.cuda.synchronize(device)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("native", "numpy", "python"), default="native")
+    parser.add_argument(
+        "--backend",
+        choices=("native", "numpy", "python", "gpu"),
+        default="native",
+    )
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sequence-length", type=int, default=64)
     parser.add_argument("--embed-dim", type=int, default=64)
@@ -479,6 +517,11 @@ def main(argv=None):
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     set_backend(args.backend)
+    if args.backend == "gpu" and get_backend() != "gpu":
+        parser.error("CuPy/CUDA не активировались для U-Ray GPU backend")
+    device = torch.device("cuda" if args.backend == "gpu" else "cpu")
+    if device.type == "cuda" and not torch.cuda.is_available():
+        parser.error("PyTorch CUDA device is unavailable")
     if args.uray_float32_matmul:
         get_native().use_float32_matmul = True
 
@@ -503,11 +546,14 @@ def main(argv=None):
         layer_norm_eps=1e-5,
         batch_first=True,
         norm_first=True,
-        device="cpu",
+        device=device,
         dtype=torch_dtype,
     )
     torch_head = torch.nn.Linear(
-        args.embed_dim, args.vocab_size, device="cpu", dtype=torch_dtype
+        args.embed_dim,
+        args.vocab_size,
+        device=device,
+        dtype=torch_dtype,
     )
     torch_block.train()
     torch_head.train()
@@ -518,7 +564,7 @@ def main(argv=None):
         torch.ones(
             (args.sequence_length, args.sequence_length),
             dtype=torch.bool,
-            device="cpu",
+            device=device,
         ),
         diagonal=1,
     )
@@ -530,17 +576,24 @@ def main(argv=None):
         args.vocab_size,
         args.seed,
     )
+    _synchronize(torch, device)
     started = time.perf_counter()
-    uray_inputs = NativeTensorBuffer.from_nested(
-        inputs, [args.batch_size, args.sequence_length, args.embed_dim]
-    )
+    if args.backend == "gpu":
+        uray_inputs = get_numpy().asarray(inputs, dtype=float)
+    else:
+        uray_inputs = NativeTensorBuffer.from_nested(
+            inputs, [args.batch_size, args.sequence_length, args.embed_dim]
+        )
     uray_labels = [label for sample in labels for label in sample]
+    _synchronize(torch, device)
     uray_input_prep_seconds = time.perf_counter() - started
+    _synchronize(torch, device)
     started = time.perf_counter()
-    torch_inputs = _torch_tensor(torch, inputs, torch_dtype)
+    torch_inputs = _torch_tensor(torch, inputs, torch_dtype, device)
     torch_labels = torch.tensor(
-        uray_labels, dtype=torch.long, device="cpu"
+        uray_labels, dtype=torch.long, device=device
     )
+    _synchronize(torch, device)
     torch_input_prep_seconds = time.perf_counter() - started
     correctness = _check_correctness(
         torch,
@@ -560,6 +613,7 @@ def main(argv=None):
         args.atol,
         args.rtol,
         torch_dtype,
+        device,
     )
     for parameter in uray_parameters:
         parameter.zero_grad()
@@ -583,7 +637,14 @@ def main(argv=None):
                 array.array("d", parameter._data.values), parameter._data.shape
             )
             if isinstance(parameter._data, NativeTensorBuffer)
-            else copy.deepcopy(parameter._data)
+            else (
+                parameter._data.copy()
+                if (
+                    hasattr(parameter._data, "shape")
+                    and hasattr(parameter._data, "copy")
+                )
+                else copy.deepcopy(parameter._data)
+            )
             for parameter in uray_parameters
         ]
         initial_torch = {
@@ -639,6 +700,7 @@ def main(argv=None):
             make_torch_optimizer() if backend == "pytorch" else None
         )
         for index in range(total_runs):
+            _synchronize(torch, device)
             started = time.perf_counter()
             if backend == "uray":
                 loss_value = _uray_train_step(
@@ -656,7 +718,9 @@ def main(argv=None):
                     torch_labels,
                     torch_mask,
                     torch_dtype,
+                    device,
                 )
+            _synchronize(torch, device)
             elapsed = time.perf_counter() - started
             if index >= args.warmups:
                 samples[backend].append(elapsed)
@@ -676,6 +740,7 @@ def main(argv=None):
                     id(parameter): {} for parameter in uray_parameters
                 }
             for index in range(total_runs):
+                _synchronize(torch, device)
                 started = time.perf_counter()
                 if backend == "uray":
                     loss_value = _uray_train_step(
@@ -693,7 +758,9 @@ def main(argv=None):
                         torch_labels,
                         torch_mask,
                         torch_dtype,
+                        device,
                     )
+                _synchronize(torch, device)
                 elapsed = time.perf_counter() - started
                 if index >= args.warmups:
                     samples[backend].append(elapsed)
@@ -727,6 +794,7 @@ def main(argv=None):
                 else ("pytorch", "uray")
             )
             for backend in order:
+                _synchronize(torch, device)
                 started = time.perf_counter()
                 if backend == "uray":
                     loss_value = _uray_train_step(
@@ -744,7 +812,9 @@ def main(argv=None):
                         torch_labels,
                         torch_mask,
                         torch_dtype,
+                        device,
                     )
+                _synchronize(torch, device)
                 elapsed = time.perf_counter() - started
                 if index >= args.warmups:
                     samples[backend].append(elapsed)
@@ -792,7 +862,11 @@ def main(argv=None):
     )
     report = {
         "workload": "gpt_style_decoder_block_train_step",
-        "device": "cpu",
+        "device": str(device),
+        "device_name": (
+            torch.cuda.get_device_name(device)
+            if device.type == "cuda" else "CPU"
+        ),
         "torch_version": torch_version,
         "uray_backend": get_backend(),
         "torch_threads": torch.get_num_threads(),
@@ -810,7 +884,15 @@ def main(argv=None):
             "dtype_uray": (
                 "float32 GEMM with double scalar/autograd"
                 if args.uray_float32_matmul
-                else "Python float / native double"
+                else (
+                    "CuPy float64"
+                    if args.backend == "gpu"
+                    else (
+                        "NumPy float64"
+                        if args.backend == "numpy"
+                        else "Python float / native double"
+                    )
+                )
             ),
             "precision_matched": (
                 not args.uray_float32_matmul
@@ -884,10 +966,11 @@ def main(argv=None):
         "scope_note": (
             "One decoder block plus LM head on fixed input embeddings; "
             "input tensors are prepared before timing; tokenization, embedding "
-            "lookup, data loading, GPU, and .ur parsing are excluded; U-Ray's ML "
-            "module is called directly. The optional U-Ray float32 GEMM mode "
-            "should be compared with PyTorch float32; the default double mode "
-            "should be compared with PyTorch float64."
+            "lookup, data loading, and .ur parsing are excluded; U-Ray's ML "
+            "module is called directly. CUDA devices are synchronized around "
+            "each timed step. The optional U-Ray float32 GEMM mode should be "
+            "compared with PyTorch float32; the default double mode should be "
+            "compared with PyTorch float64."
         ),
     }
 
@@ -915,7 +998,7 @@ def main(argv=None):
             f"PyTorch={torch_median:.6f}s (MAD {torch_mad:.6f}s)"
         )
     print(
-        "GPT-style CPU training step: "
+        f"GPT-style {device.type.upper()} training step: "
         f"{', '.join(time_summaries)}, "
         f"{ratio_summary}"
     )

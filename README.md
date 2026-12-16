@@ -222,8 +222,8 @@ NumPy нужен только для контрольных замеров; за
 размера задачи, поэтому сравнивай запуски на одной машине. Описание сценариев,
 настроек и ограничений — в [`benchmarks/README.md`](benchmarks/README.md).
 GPT-style benchmark требует отдельно установленный PyTorch и сравнивает
-одиночный CPU train step decoder block; PyTorch не добавляется в обязательные
-зависимости U-Ray.
+одиночный train step decoder block на CPU или CUDA (`--backend gpu`);
+PyTorch и optional CuPy не становятся обязательными зависимостями U-Ray.
 Для performance-regression gate сохрани и сравни baseline на одной машине:
 `python3 benchmarks/regression.py --backend native --save .benchmarks/native.json`,
 затем повтори команду с `--compare .benchmarks/native.json`. Для CUDA используй
