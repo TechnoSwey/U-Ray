@@ -543,11 +543,23 @@ class MNISTTests(unittest.TestCase):
                 )
                 second = self.nn.members["self_attention_step"].fn([
                     layer,
-                    [batch[0][1], batch[1][1]],
+                    [batch[0][1], batch[1][0]],
                     staggered_cache,
                     [True, True],
                 ])
                 self.assertEqual(second["cache"]["lengths"], [2, 1])
+                numpy.testing.assert_allclose(
+                    second["output"]._data[0],
+                    full._data[0, 1, :],
+                    rtol=1e-11,
+                    atol=1e-11,
+                )
+                numpy.testing.assert_allclose(
+                    second["output"]._data[1],
+                    full._data[1, 0, :],
+                    rtol=1e-11,
+                    atol=1e-11,
+                )
 
                 block = self.nn.members["transformer_block"].fn([
                     4, 2, 8, 0.0, True,

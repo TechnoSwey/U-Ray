@@ -3563,92 +3563,75 @@ class ModuleRegistry:
                     for index in range(batch_size)
                 ]
                 scale = 1.0 / _pymath.sqrt(depth)
-                if len(set(new_lengths)) == 1:
-                    if new_lengths[0] == 0:
-                        output_array = array_module.zeros(
-                            (batch_size, features), dtype=float
-                        )
-                    else:
-                        key_array = array_module.stack(
-                            key_sequences, axis=0
-                        )
-                        value_array = array_module.stack(
-                            value_sequences, axis=0
-                        )
-                        query_heads = projected["q"].reshape(
-                            batch_size, heads, 1, depth
-                        )
-                        key_heads = key_array.reshape(
-                            batch_size, -1, heads, depth
-                        ).transpose(0, 2, 1, 3)
-                        value_heads = value_array.reshape(
-                            batch_size, -1, heads, depth
-                        ).transpose(0, 2, 1, 3)
-                        scores = (
-                            query_heads
-                            @ key_heads.transpose(0, 1, 3, 2)
-                        ) * scale
-                        scores = scores - array_module.max(
-                            scores, axis=-1, keepdims=True
-                        )
-                        probabilities = array_module.exp(scores)
-                        probabilities = probabilities / array_module.sum(
-                            probabilities, axis=-1, keepdims=True
-                        )
-                        context_rows = probabilities @ value_heads
-                        merged = context_rows.transpose(
-                            0, 2, 1, 3
-                        ).reshape(batch_size, 1, features)
-                        output_array = (
-                            merged @ weight_arrays["o"]
-                            + bias_arrays["o"]
-                        )[:, 0, :]
-                    active_array = array_module.asarray(
-                        active_rows, dtype=bool
-                    )[:, None]
-                    output_array = array_module.where(
-                        active_array, output_array, 0.0
+                max_length = max(new_lengths) if new_lengths else 0
+                if max_length == 0:
+                    output_array = array_module.zeros(
+                        (batch_size, features), dtype=float
                     )
                 else:
-                    output_rows = []
-                    for batch_index in range(batch_size):
-                        if not active_rows[batch_index]:
-                            output_rows.append(
-                                array_module.zeros(
-                                    (1, features), dtype=float
-                                )
-                            )
-                            continue
-                        query_heads = projected["q"][batch_index].reshape(
-                            heads, 1, depth
-                        )
-                        key_heads = key_sequences[batch_index].reshape(
-                            -1, heads, depth
-                        ).transpose(1, 0, 2)
-                        value_heads = value_sequences[batch_index].reshape(
-                            -1, heads, depth
-                        ).transpose(1, 0, 2)
-                        scores = (
-                            query_heads @ key_heads.transpose(0, 2, 1)
-                        ) * scale
-                        scores = scores - array_module.max(
-                            scores, axis=-1, keepdims=True
-                        )
-                        probabilities = array_module.exp(scores)
-                        probabilities = probabilities / array_module.sum(
-                            probabilities, axis=-1, keepdims=True
-                        )
-                        context_rows = probabilities @ value_heads
-                        merged = context_rows.transpose(1, 0, 2).reshape(
-                            1, features
-                        )
-                        output_rows.append(
-                            merged @ weight_arrays["o"]
-                            + bias_arrays["o"]
-                        )
-                    output_array = array_module.concatenate(
-                        output_rows, axis=0
+                    key_array = array_module.zeros(
+                        (batch_size, max_length, features), dtype=float
                     )
+                    value_array = array_module.zeros_like(key_array)
+                    for batch_index, sequence_length in enumerate(
+                        new_lengths
+                    ):
+                        if sequence_length:
+                            key_array[batch_index, :sequence_length] = (
+                                key_sequences[batch_index]
+                            )
+                            value_array[batch_index, :sequence_length] = (
+                                value_sequences[batch_index]
+                            )
+                    key_heads = key_array.reshape(
+                        batch_size, max_length, heads, depth
+                    ).transpose(0, 2, 1, 3)
+                    value_heads = value_array.reshape(
+                        batch_size, max_length, heads, depth
+                    ).transpose(0, 2, 1, 3)
+                    query_heads = projected["q"].reshape(
+                        batch_size, heads, 1, depth
+                    )
+                    scores = (
+                        query_heads
+                        @ key_heads.transpose(0, 1, 3, 2)
+                    ) * scale
+                    key_is_valid = (
+                        array_module.arange(max_length)[None, :]
+                        < array_module.asarray(new_lengths)[:, None]
+                    )
+                    key_mask = key_is_valid[:, None, None, :]
+                    scores = array_module.where(
+                        key_mask, scores, -array_module.inf
+                    )
+                    maximum = array_module.max(
+                        scores, axis=-1, keepdims=True
+                    )
+                    maximum = array_module.where(
+                        array_module.isfinite(maximum), maximum, 0.0
+                    )
+                    exponentials = array_module.where(
+                        key_mask, array_module.exp(scores - maximum), 0.0
+                    )
+                    probabilities = exponentials / array_module.maximum(
+                        array_module.sum(
+                            exponentials, axis=-1, keepdims=True
+                        ),
+                        1e-30,
+                    )
+                    context_rows = probabilities @ value_heads
+                    merged = context_rows.transpose(
+                        0, 2, 1, 3
+                    ).reshape(batch_size, 1, features)
+                    output_array = (
+                        merged @ weight_arrays["o"] + bias_arrays["o"]
+                    )[:, 0, :]
+                active_array = array_module.asarray(
+                    active_rows, dtype=bool
+                )[:, None]
+                output_array = array_module.where(
+                    active_array, output_array, 0.0
+                )
                 if input_rank == 1:
                     output_data = output_array[0]
                 elif input_rank == 2:
