@@ -145,6 +145,28 @@ class _NumpyCudaTestAdapter:
                 return probabilities.reshape(value.shape)
 
             return run
+        if name == "uray_attention_scaled_causal_softmax_forward":
+            def run(value, scores, sequence, scale, causal):
+                scaled = scores * scale
+                if causal:
+                    future_mask = self._numpy.triu(
+                        self._numpy.ones((sequence, sequence), dtype=bool),
+                        k=1,
+                    )
+                    scaled = self._numpy.where(
+                        future_mask[None, None, :, :],
+                        -1e30,
+                        scaled,
+                    )
+                shifted = scaled - self._numpy.max(
+                    scaled, axis=-1, keepdims=True
+                )
+                exponentials = self._numpy.exp(shifted)
+                return exponentials / self._numpy.sum(
+                    exponentials, axis=-1, keepdims=True
+                )
+
+            return run
         if name == "uray_softmax_backward":
             def run(gradient, gradient_row, probabilities, features):
                 grad_rows = gradient_row.reshape(-1, features)

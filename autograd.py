@@ -23,6 +23,7 @@ _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
+_GPU_ATTENTION_SOFTMAX_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -206,6 +207,46 @@ def _gpu_linear_kernels(array_module):
         kernels = (forward, backward)
         _GPU_LINEAR_KERNELS[array_module] = kernels
     return kernels
+
+
+def _gpu_attention_softmax_kernel(array_module):
+    kernel = _GPU_ATTENTION_SOFTMAX_KERNELS.get(array_module)
+    if kernel is None:
+        kernel = array_module.ElementwiseKernel(
+            "T value, raw T scores, int64 sequence, T scale, int64 causal",
+            "T probability",
+            """
+            long long row = i / sequence;
+            long long column = i % sequence;
+            long long query_position = row % sequence;
+            T value_score = -1e30;
+            if (!causal || column <= query_position) {
+                value_score = value * scale;
+            }
+            T maximum = -1e30;
+            for (long long key = 0; key < sequence; ++key) {
+                T score = -1e30;
+                if (!causal || key <= query_position) {
+                    score = scores[row * sequence + key] * scale;
+                }
+                if (score > maximum) {
+                    maximum = score;
+                }
+            }
+            T total = 0;
+            for (long long key = 0; key < sequence; ++key) {
+                if (!causal || key <= query_position) {
+                    total += exp(
+                        scores[row * sequence + key] * scale - maximum
+                    );
+                }
+            }
+            probability = exp(value_score - maximum) / total;
+            """,
+            "uray_attention_scaled_causal_softmax_forward",
+        )
+        _GPU_ATTENTION_SOFTMAX_KERNELS[array_module] = kernel
+    return kernel
 
 
 def _shape(value):
@@ -8749,26 +8790,45 @@ class GradTensor(Tensor):
                 and hasattr(np, "ElementwiseKernel")
                 else None
             )
-            scores = (q @ k.transpose(0, 1, 3, 2)) * scale
-            if causal:
-                future_mask = np.triu(
-                    np.ones((sequence, sequence), dtype=bool), k=1
-                )
-                scores = np.where(
-                    future_mask[None, None, :, :], -1e30, scores
-                )
-            if attention_softmax_kernels is not None:
+            attention_score_softmax_kernel = (
+                _gpu_attention_softmax_kernel(np)
+                if gpu_backend
+                and sequence <= 32
+                and hasattr(np, "ElementwiseKernel")
+                else None
+            )
+            if attention_score_softmax_kernel is not None:
+                scores = q @ k.transpose(0, 1, 3, 2)
                 if not scores.flags.c_contiguous:
                     scores = np.ascontiguousarray(scores)
-                probabilities = attention_softmax_kernels[0](
+                probabilities = attention_score_softmax_kernel(
                     scores,
                     scores,
                     np.int64(sequence),
+                    scores.dtype.type(scale),
+                    np.int64(causal),
                 )
             else:
-                scores -= scores.max(axis=-1, keepdims=True)
-                probabilities = np.exp(scores)
-                probabilities /= probabilities.sum(axis=-1, keepdims=True)
+                scores = (q @ k.transpose(0, 1, 3, 2)) * scale
+                if causal:
+                    future_mask = np.triu(
+                        np.ones((sequence, sequence), dtype=bool), k=1
+                    )
+                    scores = np.where(
+                        future_mask[None, None, :, :], -1e30, scores
+                    )
+                if attention_softmax_kernels is not None:
+                    if not scores.flags.c_contiguous:
+                        scores = np.ascontiguousarray(scores)
+                    probabilities = attention_softmax_kernels[0](
+                        scores,
+                        scores,
+                        np.int64(sequence),
+                    )
+                else:
+                    scores -= scores.max(axis=-1, keepdims=True)
+                    probabilities = np.exp(scores)
+                    probabilities /= probabilities.sum(axis=-1, keepdims=True)
             context = probabilities @ v
             merged = context.transpose(0, 2, 1, 3).reshape(
                 batch_count, sequence, features
