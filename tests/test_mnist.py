@@ -307,6 +307,8 @@ class MNISTTests(unittest.TestCase):
             ("embedding_transformer.ur", "Training epochs: 2"),
             ("transformer_sequence.ur", "Evaluation loss:"),
             ("cross_attention_training.ur", "Training loss:"),
+            ("transformer_generate_greedy.ur", "Greedy generated token IDs:"),
+            ("transformer_generate_sampling.ur", "Sampled token IDs:"),
             ("recurrent_sequence.ur", "Masked sequence loss:"),
             ("diffusion_train.ur", "Diffusion noise loss decreased: true"),
             ("llm_training_primitives.ur", "Adam step after restore: 1"),
@@ -570,6 +572,46 @@ class MNISTTests(unittest.TestCase):
                         rtol=1e-10,
                         atol=1e-10,
                     )
+        finally:
+            set_backend("python")
+
+    def test_gpu_token_sampling_stays_seeded_and_returns_language_lists(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        adapter = _NumpyCudaTestAdapter(numpy)
+        try:
+            with patch(
+                "tensor.importlib.import_module",
+                return_value=adapter,
+            ):
+                self.assertEqual(set_backend("gpu"), "gpu")
+                self.nn.members["rand_seed"].fn([904])
+                decoder = self.nn.members["sequential"].fn([[
+                    self.nn.members["embedding_layer"].fn([12, 8]),
+                    self.nn.members["positional_encoding_layer"].fn([12, 8]),
+                    self.nn.members["transformer_block"].fn([
+                        8, 2, 16, 0.0, True, True,
+                    ]),
+                    self.nn.members["linear_layer"].fn([8, 12]),
+                ]])
+                prompt = [[1, 3, 4], [2, 5]]
+                options = [decoder, prompt, 4, 0, 0.8, 6, 0.9]
+                self.nn.members["rand_seed"].fn([715])
+                first = self.nn.members["generate_tokens"].fn(options)
+                self.nn.members["rand_seed"].fn([715])
+                second = self.nn.members["generate_tokens"].fn(options)
+                self.assertEqual(first["tokens"], second["tokens"])
+                self.assertEqual(len(first["tokens"]), 2)
+                self.assertTrue(
+                    all(
+                        len(sequence) <= 4
+                        and all(0 <= token < 12 for token in sequence)
+                        for sequence in first["tokens"]
+                    )
+                )
         finally:
             set_backend("python")
 

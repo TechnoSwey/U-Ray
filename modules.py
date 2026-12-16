@@ -4875,7 +4875,11 @@ class ModuleRegistry:
 
             batch_size = len(prompts)
             cache = None
-            last_logits = [None] * batch_size
+            gpu_sampling = (
+                get_backend() == "gpu" and get_numpy() is not None
+            )
+            array_module = get_numpy() if gpu_sampling else None
+            last_logits = None if gpu_sampling else [None] * batch_size
             for position in range(max(len(sequence) for sequence in prompts)):
                 active = [
                     position < len(sequence) for sequence in prompts
@@ -4888,23 +4892,49 @@ class ModuleRegistry:
                     [model, tokens, cache, active]
                 )
                 cache = result["cache"]
-                rows = result["output"].to_list()
-                if (
-                    len(rows) != batch_size
-                    or any(not isinstance(row, list) or not row for row in rows)
-                    or (
-                        rows
-                        and any(len(row) != len(rows[0]) for row in rows)
+                if gpu_sampling:
+                    rows = array_module.asarray(
+                        result["output"]._data, dtype=float
                     )
-                ):
-                    raise R(
-                        "nn.generate_tokens: decoder должен вернуть logits "
-                        "с формой [batch, vocabulary]"
+                    if (
+                        rows.ndim != 2
+                        or rows.shape[0] != batch_size
+                        or rows.shape[1] <= 0
+                    ):
+                        raise R(
+                            "nn.generate_tokens: decoder должен вернуть logits "
+                            "с формой [batch, vocabulary]"
+                        )
+                    if last_logits is None:
+                        last_logits = array_module.zeros_like(rows)
+                    active_array = array_module.asarray(
+                        active, dtype=bool
+                    )[:, None]
+                    last_logits = array_module.where(
+                        active_array, rows, last_logits
                     )
-                for index, is_active in enumerate(active):
-                    if is_active:
-                        last_logits[index] = rows[index]
-            if eos_token is not None and eos_token >= len(last_logits[0]):
+                else:
+                    rows = result["output"].to_list()
+                    if (
+                        len(rows) != batch_size
+                        or any(not isinstance(row, list) or not row for row in rows)
+                        or (
+                            rows
+                            and any(len(row) != len(rows[0]) for row in rows)
+                        )
+                    ):
+                        raise R(
+                            "nn.generate_tokens: decoder должен вернуть logits "
+                            "с формой [batch, vocabulary]"
+                        )
+                    for index, is_active in enumerate(active):
+                        if is_active:
+                            last_logits[index] = rows[index]
+            vocabulary_size = (
+                int(last_logits.shape[1])
+                if gpu_sampling else len(last_logits[0])
+            )
+            if eos_token is not None and eos_token >= vocabulary_size:
                 raise R(
                     "nn.generate_tokens: eos_token превышает размер словаря "
                     "выходной модели"
@@ -4973,38 +5003,158 @@ class ModuleRegistry:
                         return token_id
                 return candidates[-1]
 
+            def select_gpu_tokens(logits):
+                finite_logits = array_module.all(
+                    array_module.isfinite(logits), axis=1
+                )
+                if temperature == 0:
+                    selected = array_module.argmax(logits, axis=1)
+                    packet = array_module.stack((
+                        selected.astype(array_module.int64),
+                        finite_logits.astype(array_module.int64),
+                    ), axis=1).tolist()
+                    if any(not row[1] for row in packet):
+                        raise R(
+                            "nn.generate_tokens: logits содержат "
+                            "некорректные значения"
+                        )
+                    return [row[0] for row in packet]
+                scores = (
+                    logits - array_module.max(logits, axis=1, keepdims=True)
+                ) / temperature
+                finite_scores = array_module.all(
+                    array_module.isfinite(scores), axis=1
+                )
+                scores = scores - array_module.max(
+                    scores, axis=1, keepdims=True
+                )
+                probabilities = array_module.exp(scores)
+                probabilities = probabilities / array_module.sum(
+                    probabilities, axis=1, keepdims=True
+                )
+                if top_k:
+                    count = min(top_k, vocabulary_size)
+                    top_indices = array_module.argpartition(
+                        scores, -count, axis=1
+                    )[:, -count:]
+                    top_mask = array_module.zeros_like(
+                        probabilities, dtype=bool
+                    )
+                    rows_index = array_module.arange(batch_size)[:, None]
+                    top_mask[rows_index, top_indices] = True
+                    probabilities = array_module.where(
+                        top_mask, probabilities, 0.0
+                    )
+                if top_p < 1:
+                    order = array_module.argsort(
+                        probabilities, axis=1
+                    )[:, ::-1]
+                    sorted_probabilities = array_module.take_along_axis(
+                        probabilities, order, axis=1
+                    )
+                    cumulative = array_module.cumsum(
+                        sorted_probabilities, axis=1
+                    )
+                    keep_sorted = (
+                        cumulative - sorted_probabilities
+                    ) < top_p
+                    keep_mask = array_module.zeros_like(
+                        probabilities, dtype=bool
+                    )
+                    rows_index = array_module.arange(batch_size)[:, None]
+                    keep_mask[rows_index, order] = keep_sorted
+                    probabilities = array_module.where(
+                        keep_mask, probabilities, 0.0
+                    )
+                totals = array_module.sum(
+                    probabilities, axis=1, keepdims=True
+                )
+                stable_totals = (
+                    array_module.isfinite(totals[:, 0])
+                    & (totals[:, 0] > 0.0)
+                )
+                probabilities = probabilities / array_module.where(
+                    totals > 0.0, totals, 1.0
+                )
+                draws = array_module.random.random((batch_size, 1))
+                cumulative = array_module.cumsum(probabilities, axis=1)
+                cumulative[:, -1] = 1.0
+                selected = array_module.argmax(
+                    draws <= cumulative, axis=1
+                )
+                packet = array_module.stack((
+                    selected.astype(array_module.int64),
+                    finite_logits.astype(array_module.int64),
+                    finite_scores.astype(array_module.int64),
+                    stable_totals.astype(array_module.int64),
+                ), axis=1).tolist()
+                for row in packet:
+                    if not row[1]:
+                        raise R(
+                            "nn.generate_tokens: logits содержат "
+                            "некорректные значения"
+                        )
+                    if not row[2]:
+                        raise R(
+                            "nn.generate_tokens: temperature слишком мала "
+                            "для logits"
+                        )
+                    if not row[3]:
+                        raise R(
+                            "nn.generate_tokens: sampling softmax неустойчив"
+                        )
+                return [row[0] for row in packet]
+
             generated = [[] for _ in prompts]
             finished = [False] * batch_size
             for _ in range(max_new_tokens):
                 active = [not value for value in finished]
                 if not any(active):
                     break
-                next_tokens = []
-                for index, is_active in enumerate(active):
-                    if not is_active:
-                        next_tokens.append(0)
-                        continue
-                    row = last_logits[index]
-                    if (
-                        not isinstance(row, list)
-                        or not row
-                        or any(
-                            not isinstance(value, (int, float))
-                            or isinstance(value, bool)
-                            or not _pymath.isfinite(value)
-                            for value in row
-                        )
-                    ):
-                        raise R(
-                            "nn.generate_tokens: logits содержат некорректные "
-                            "значения"
-                        )
-                    next_tokens.append(select_token(row))
+                if gpu_sampling:
+                    sampled = select_gpu_tokens(last_logits)
+                    next_tokens = [
+                        sampled[index] if is_active else 0
+                        for index, is_active in enumerate(active)
+                    ]
+                else:
+                    next_tokens = []
+                    for index, is_active in enumerate(active):
+                        if not is_active:
+                            next_tokens.append(0)
+                            continue
+                        row = last_logits[index]
+                        if (
+                            not isinstance(row, list)
+                            or not row
+                            or any(
+                                not isinstance(value, (int, float))
+                                or isinstance(value, bool)
+                                or not _pymath.isfinite(value)
+                                for value in row
+                            )
+                        ):
+                            raise R(
+                                "nn.generate_tokens: logits содержат некорректные "
+                                "значения"
+                            )
+                        next_tokens.append(select_token(row))
                 result = transformer_decoder_step(
                     [model, next_tokens, cache, active]
                 )
                 cache = result["cache"]
-                next_rows = result["output"].to_list()
+                if gpu_sampling:
+                    next_rows = array_module.asarray(
+                        result["output"]._data, dtype=float
+                    )
+                    active_array = array_module.asarray(
+                        active, dtype=bool
+                    )[:, None]
+                    last_logits = array_module.where(
+                        active_array, next_rows, last_logits
+                    )
+                else:
+                    next_rows = result["output"].to_list()
                 for index, is_active in enumerate(active):
                     if not is_active:
                         continue
@@ -5012,7 +5162,7 @@ class ModuleRegistry:
                     generated[index].append(token_id)
                     if eos_token is not None and token_id == eos_token:
                         finished[index] = True
-                    else:
+                    elif not gpu_sampling:
                         last_logits[index] = next_rows[index]
 
             output = DictValue()

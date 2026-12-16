@@ -1065,10 +1065,11 @@ causal/key/query padding masks и RoPE. Cross-attention используется
 Это покрытие относится к full-sequence forward/backward и обучению.
 Авторегрессионные `nn.self_attention_step` и decoder-only
 `nn.transformer_block_step` также используют backend-массивы для attention и
-KV-cache. Python пока управляет шагами и разной длиной cache в batch,
-`nn.generate_tokens` выполняет выбор следующего токена через Python/CPU, а
-`nn.transformer_decoder_step` пока не принимает encoder-decoder
-`transformer_decoder_block`.
+KV-cache. Greedy, temperature, top-k и top-p выбор следующего токена в
+`nn.generate_tokens` вычисляется на выбранном backend; выбранные token IDs
+копируются в язык на каждом шаге, а циклом декодирования и разной длиной
+cache в batch пока управляет Python. `nn.transformer_decoder_step` пока не
+принимает encoder-decoder `transformer_decoder_block`.
 Скалярные результаты reduction/loss остаются 0-D массивами выбранного backend;
 вызов `item()` или явное преобразование к Python-числу считывает их и
 синхронизирует устройство.
