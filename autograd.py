@@ -1507,6 +1507,10 @@ class GradTensor(Tensor):
             self._data, NativeTensorBuffer
         ):
             input_matrix = self._data.reshape([rows, input_features])
+        elif get_backend() == "gpu":
+            input_matrix = get_numpy().asarray(
+                self._data, dtype=float
+            ).reshape((rows, input_features))
         else:
             input_values = _flatten(self.data)
             rows = len(input_values) // input_features
@@ -1533,6 +1537,18 @@ class GradTensor(Tensor):
             if fused_relu:
                 output_matrix = native.relu_inplace(output_matrix)
             output_data = output_matrix
+        elif get_backend() == "gpu":
+            weight_transposed = _transpose(weight._data)
+            output_matrix = _broadcast_binary(
+                _matmul(input_matrix, weight_transposed),
+                bias._data,
+                lambda value, offset: value + offset,
+            )
+            output_data = _array_to_data(
+                get_numpy().asarray(output_matrix, dtype=float).reshape(
+                    output_shape
+                )
+            )
         else:
             weight_transposed = _transpose(weight.data)
             output_matrix = _broadcast_binary(
@@ -1575,6 +1591,24 @@ class GradTensor(Tensor):
                 )
                 bias_gradient = native.reduce_sum_rows(
                     gradient_matrix, as_buffer=True
+                )
+            elif get_backend() == "gpu":
+                numpy = get_numpy()
+                gradient_matrix = numpy.asarray(
+                    gradient, dtype=float
+                ).reshape((rows, output_features))
+                weight_array = numpy.asarray(weight._data, dtype=float)
+                input_gradient = numpy.matmul(
+                    gradient_matrix, weight_array
+                ).reshape(input_shape)
+                weight_gradient = numpy.matmul(
+                    numpy.transpose(gradient_matrix), input_matrix
+                )
+                bias_gradient = numpy.sum(gradient_matrix, axis=0)
+                return (
+                    _array_to_data(input_gradient),
+                    _array_to_data(weight_gradient),
+                    _array_to_data(bias_gradient),
                 )
             else:
                 gradient_values = _flatten(gradient)
@@ -1752,18 +1786,34 @@ class GradTensor(Tensor):
         output_shape = shape[:axis] + shape[axis + 1:]
         outer_count = math.prod(shape[:axis]) if axis else 1
         inner_count = math.prod(shape[axis + 1:]) if axis + 1 < len(shape) else 1
-        flat = _flatten(self._data)
-        selected = []
-        for outer in range(outer_count):
-            start = (outer * shape[axis] + index) * inner_count
-            selected.extend(flat[start:start + inner_count])
         native = get_native()
-        if native is not None and isinstance(self._data, NativeTensorBuffer):
-            output_data = NativeTensorBuffer(selected, output_shape)
+        if get_backend() == "gpu":
+            output_data = _array_to_data(
+                get_numpy().take(self._data, index, axis=axis)
+            )
         else:
-            output_data = _from_flat(selected, output_shape)
+            flat = _flatten(self._data)
+            selected = []
+            for outer in range(outer_count):
+                start = (outer * shape[axis] + index) * inner_count
+                selected.extend(flat[start:start + inner_count])
+            if native is not None and isinstance(
+                self._data, NativeTensorBuffer
+            ):
+                output_data = NativeTensorBuffer(selected, output_shape)
+            else:
+                output_data = _from_flat(selected, output_shape)
 
         def backward(gradient):
+            if get_backend() == "gpu":
+                np = get_numpy()
+                full_gradient = np.zeros(shape, dtype=float)
+                target = [slice(None)] * len(shape)
+                target[axis] = index
+                full_gradient[tuple(target)] = np.asarray(
+                    gradient, dtype=float
+                )
+                return (_array_to_data(full_gradient),)
             gradient_flat = _flatten(gradient)
             full_gradient = [0.0] * math.prod(shape)
             for outer in range(outer_count):
@@ -1814,7 +1864,11 @@ class GradTensor(Tensor):
         output_shape = list(shape)
         output_shape[axis] = len(checked)
         native = get_native()
-        if native is not None and isinstance(self._data, NativeTensorBuffer):
+        if get_backend() == "gpu":
+            output_data = _array_to_data(
+                get_numpy().take(self._data, checked, axis=axis)
+            )
+        elif native is not None and isinstance(self._data, NativeTensorBuffer):
             output_data = native.index_select(
                 self._data, checked, axis=axis, as_buffer=True
             )
@@ -1830,6 +1884,19 @@ class GradTensor(Tensor):
             output_data = _from_flat(selected, output_shape)
 
         def backward(gradient):
+            if get_backend() == "gpu":
+                np = get_numpy()
+                gradient_array = np.asarray(gradient, dtype=float)
+                full_gradient = np.zeros(shape, dtype=float)
+                for index_position, index in enumerate(checked):
+                    target = [slice(None)] * len(shape)
+                    source = [slice(None)] * len(output_shape)
+                    target[axis] = index
+                    source[axis] = index_position
+                    full_gradient[tuple(target)] += gradient_array[
+                        tuple(source)
+                    ]
+                return (_array_to_data(full_gradient),)
             if native is not None and isinstance(
                 self._data, NativeTensorBuffer
             ):
@@ -1936,6 +2003,23 @@ class GradTensor(Tensor):
         prefix_count = math.prod(shape[:axis]) if axis else 1
         block_count = math.prod(shape[axis:]) if axis < rank else 1
         output_shape = shape[:axis] + [len(items)] + shape[axis:]
+        if get_backend() == "gpu":
+            np = get_numpy()
+            output_data = _array_to_data(np.stack(
+                [np.asarray(item._data, dtype=float) for item in items],
+                axis=axis,
+            ))
+
+            def gpu_backward(gradient):
+                values = np.asarray(gradient, dtype=float)
+                return tuple(
+                    _array_to_data(np.take(values, index, axis=axis))
+                    for index in range(len(items))
+                )
+
+            return items[0]._result_owned(
+                output_data, tuple(items), gpu_backward
+            )
         flattened = [_flatten(item._data) for item in items]
         output_values = []
         for prefix in range(prefix_count):

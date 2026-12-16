@@ -401,6 +401,42 @@ class MNISTTests(unittest.TestCase):
                     table.grad.tolist(),
                     [[0.0, 0.0], [2.0, 2.0], [1.0, 1.0]],
                 )
+
+                selected_source = GradTensor(
+                    [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+                    requires_grad=True,
+                )
+                selected_source.select(1, axis=1).sum_all().backward()
+                self.assertIsInstance(selected_source.grad, numpy.ndarray)
+                self.assertEqual(
+                    selected_source.grad.tolist(),
+                    [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+                )
+
+                gathered_source = GradTensor(
+                    [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]],
+                    requires_grad=True,
+                )
+                gathered = gathered_source.index_select([2, 0, 2])
+                self.assertIsInstance(gathered._data, numpy.ndarray)
+                (gathered.mul([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+                 .sum_all().backward())
+                self.assertIsInstance(gathered_source.grad, numpy.ndarray)
+                self.assertEqual(
+                    gathered_source.grad.tolist(),
+                    [[3.0, 4.0], [0.0, 0.0], [6.0, 8.0]],
+                )
+
+                left = GradTensor([1.0, 2.0], requires_grad=True)
+                right = GradTensor([3.0, 4.0], requires_grad=True)
+                stacked = GradTensor.stack([left, right], axis=0)
+                self.assertIsInstance(stacked._data, numpy.ndarray)
+                self.assertEqual(stacked.data.tolist(), [[1.0, 2.0], [3.0, 4.0]])
+                stacked.sum_all().backward()
+                self.assertIsInstance(left.grad, numpy.ndarray)
+                self.assertIsInstance(right.grad, numpy.ndarray)
+                self.assertEqual(left.grad.tolist(), [1.0, 1.0])
+                self.assertEqual(right.grad.tolist(), [1.0, 1.0])
             finally:
                 set_backend("python")
 
