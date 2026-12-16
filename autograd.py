@@ -8396,10 +8396,17 @@ class GradTensor(Tensor):
             bias_arrays = [
                 np.asarray(value.data, dtype=float) for value in biases
             ]
-            projected = [
-                x_array @ weight_arrays[index] + bias_arrays[index]
-                for index in range(3)
-            ]
+            gpu_backend = get_backend() == "gpu"
+            if gpu_backend:
+                qkv_weight = np.concatenate(weight_arrays[:3], axis=1)
+                qkv_bias = np.concatenate(bias_arrays[:3], axis=0)
+                qkv_projected = x_array @ qkv_weight + qkv_bias
+                projected = list(np.split(qkv_projected, 3, axis=-1))
+            else:
+                projected = [
+                    x_array @ weight_arrays[index] + bias_arrays[index]
+                    for index in range(3)
+                ]
             q, k, v = [
                 value.reshape(batch_count, sequence, heads, depth).transpose(
                     0, 2, 1, 3
@@ -8462,31 +8469,59 @@ class GradTensor(Tensor):
                 grad_context = grad_merged.reshape(
                     batch_count, sequence, heads, depth
                 ).transpose(0, 2, 1, 3)
-                grad_q = np.zeros_like(q)
-                grad_k = np.zeros_like(k)
-                grad_v = np.zeros_like(v)
-                for head in range(heads):
-                    probability = probabilities[:, head]
-                    grad_head = grad_context[:, head]
-                    value_head = v[:, head]
-                    query_head = q[:, head]
-                    key_head = k[:, head]
-                    grad_v[:, head] = probability.transpose(0, 2, 1) @ grad_head
-                    grad_probability = grad_head @ value_head.transpose(0, 2, 1)
-                    grad_score = probability * (
+                if gpu_backend:
+                    grad_v = (
+                        probabilities.transpose(0, 1, 3, 2) @ grad_context
+                    )
+                    grad_probability = (
+                        grad_context @ v.transpose(0, 1, 3, 2)
+                    )
+                    grad_score = probabilities * (
                         grad_probability
-                        - (grad_probability * probability).sum(
+                        - (grad_probability * probabilities).sum(
                             axis=-1, keepdims=True
                         )
                     )
                     if future_mask is not None:
                         grad_score = np.where(
-                            future_mask[None, :, :], 0.0, grad_score
+                            future_mask[None, None, :, :],
+                            0.0,
+                            grad_score,
                         )
-                    grad_q[:, head] = (grad_score @ key_head) * scale
-                    grad_k[:, head] = (
-                        grad_score.transpose(0, 2, 1) @ query_head
+                    grad_q = (grad_score @ k) * scale
+                    grad_k = (
+                        grad_score.transpose(0, 1, 3, 2) @ q
                     ) * scale
+                else:
+                    grad_q = np.zeros_like(q)
+                    grad_k = np.zeros_like(k)
+                    grad_v = np.zeros_like(v)
+                    for head in range(heads):
+                        probability = probabilities[:, head]
+                        grad_head = grad_context[:, head]
+                        value_head = v[:, head]
+                        query_head = q[:, head]
+                        key_head = k[:, head]
+                        grad_v[:, head] = (
+                            probability.transpose(0, 2, 1) @ grad_head
+                        )
+                        grad_probability = (
+                            grad_head @ value_head.transpose(0, 2, 1)
+                        )
+                        grad_score = probability * (
+                            grad_probability
+                            - (grad_probability * probability).sum(
+                                axis=-1, keepdims=True
+                            )
+                        )
+                        if future_mask is not None:
+                            grad_score = np.where(
+                                future_mask[None, :, :], 0.0, grad_score
+                            )
+                        grad_q[:, head] = (grad_score @ key_head) * scale
+                        grad_k[:, head] = (
+                            grad_score.transpose(0, 2, 1) @ query_head
+                        ) * scale
                 if rotary:
                     grad_q = rotate_array(grad_q, inverse=True)
                     grad_k = rotate_array(grad_k, inverse=True)
@@ -8496,15 +8531,38 @@ class GradTensor(Tensor):
                     )
                     for value in (grad_q, grad_k, grad_v)
                 ]
-                grad_input = np.zeros_like(x_array)
-                for index in range(3):
-                    grad_weights[index] = np.einsum(
-                        "bse,bsd->ed", x_array, grad_projected[index]
+                if gpu_backend:
+                    grad_projected_qkv = np.concatenate(
+                        grad_projected, axis=-1
                     )
-                    grad_biases[index] = grad_projected[index].sum(axis=(0, 1))
-                    grad_input += (
-                        grad_projected[index] @ weight_arrays[index].T
+                    input_rows = x_array.reshape(-1, features)
+                    projected_gradient_rows = grad_projected_qkv.reshape(
+                        -1, 3 * features
                     )
+                    qkv_weight_gradient = (
+                        input_rows.transpose(1, 0)
+                        @ projected_gradient_rows
+                    )
+                    grad_weights[:3] = list(
+                        np.split(qkv_weight_gradient, 3, axis=1)
+                    )
+                    qkv_bias_gradient = projected_gradient_rows.sum(axis=0)
+                    grad_biases[:3] = list(
+                        np.split(qkv_bias_gradient, 3, axis=0)
+                    )
+                    grad_input = grad_projected_qkv @ qkv_weight.T
+                else:
+                    grad_input = np.zeros_like(x_array)
+                    for index in range(3):
+                        grad_weights[index] = np.einsum(
+                            "bse,bsd->ed", x_array, grad_projected[index]
+                        )
+                        grad_biases[index] = grad_projected[index].sum(
+                            axis=(0, 1)
+                        )
+                        grad_input += (
+                            grad_projected[index] @ weight_arrays[index].T
+                        )
                 result = [
                     _array_to_data(grad_input[0] if squeeze_batch else grad_input)
                 ]
