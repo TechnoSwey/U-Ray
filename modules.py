@@ -6637,31 +6637,13 @@ class ModuleRegistry:
                     normalized = _forward_layer_list(
                         [layer["norm2"]], residual, training
                     )
-                    ff_layers = layer["ff_layers"]
-                    if (
-                        get_backend() == "gpu"
-                        and get_numpy() is not None
-                        and layer["dropout"] == 0.0
-                        and ff_layers
-                        and ff_layers[-1]["kind"] == "linear"
-                    ):
-                        feed_forward = _forward_layer_list(
-                            ff_layers[:-1], normalized, training
-                        )
-                        final_layer = ff_layers[-1]
-                        output = feed_forward.linear_add(
-                            final_layer["W"],
-                            final_layer["b"],
-                            residual,
-                        )
-                    else:
-                        feed_forward = _forward_layer_list(
-                            ff_layers, normalized, training
-                        )
-                        feed_forward = _apply_dropout(
-                            feed_forward, layer["dropout"], training
-                        )
-                        output = residual.add(feed_forward)
+                    feed_forward = _forward_layer_list(
+                        layer["ff_layers"], normalized, training
+                    )
+                    feed_forward = _apply_dropout(
+                        feed_forward, layer["dropout"], training
+                    )
+                    output = residual.add(feed_forward)
                 elif kind == "transformer_decoder_block":
                     if attention_context is None:
                         raise R(
