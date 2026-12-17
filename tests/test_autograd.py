@@ -59,6 +59,17 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(x.grad, [[0.625, 0.75], [1.625, 1.75]])
         self.assertEqual(bias.grad, [1.0, 1.5])
 
+    def test_parameter_count_reports_trainable_elements(self):
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["linear_layer"].fn([2, 3]),
+            self.nn.members["embedding_layer"].fn([5, 4]),
+        ]])
+
+        self.assertEqual(
+            self.nn.members["parameter_count"].fn([model]),
+            6 + 3 + (5 * 4),
+        )
+
     def test_global_gradient_norm_clipping_is_stable_on_backends(self):
         for backend in ("python", "native"):
             with self.subTest(backend=backend):
@@ -4647,6 +4658,59 @@ class AutogradTests(unittest.TestCase):
         ):
             for value_a, value_b in zip(row_a, row_b):
                 self.assertAlmostEqual(value_a, value_b, places=7)
+
+    def test_binary_adam_checkpoint_restores_model_state_and_metadata(self):
+        set_backend("python")
+        samples = [[0.2, 0.8], [0.9, -0.3]]
+        targets = [[0.0, 1.0], [1.0, 0.0]]
+
+        def make_model(seed):
+            self.nn.members["rand_seed"].fn([seed])
+            return self.nn.members["sequential"].fn([[
+                self.nn.members["linear_layer"].fn([2, 2]),
+            ]])
+
+        model = make_model(712)
+        optimizer_state = self.nn.members["adam_state_init"].fn([
+            model, "adamw", 0.01,
+        ])
+        options = DictValue()
+        options["adam_state"] = optimizer_state
+        self.nn.members["train_layers"].fn([
+            model, samples, targets, 1, 0.01, 2, "mse", "adamw",
+            False, None, options,
+        ])
+
+        metadata = DictValue()
+        metadata["next_shard"] = 7
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "adam.npz")
+            self.nn.members["adam_checkpoint_save_binary"].fn([
+                model, optimizer_state, path, metadata,
+            ])
+            restored_model = make_model(99)
+            restored = self.nn.members[
+                "adam_checkpoint_load_binary"
+            ].fn([restored_model, path])
+
+        restored_state = restored["optimizer_state"]
+        self.assertEqual(restored_state["step"], 1)
+        self.assertEqual(restored["metadata"]["next_shard"], 7)
+        self.assertEqual(
+            self.nn.members["forward_layers"].fn([
+                restored_model, samples[0],
+            ]).to_list(),
+            self.nn.members["forward_layers"].fn([
+                model, samples[0],
+            ]).to_list(),
+        )
+        resumed_options = DictValue()
+        resumed_options["adam_state"] = restored_state
+        self.nn.members["train_layers"].fn([
+            restored_model, samples, targets, 1, 0.01, 2, "mse", "adamw",
+            False, None, resumed_options,
+        ])
+        self.assertEqual(restored_state["step"], 2)
 
     def test_adam_checkpoint_resume_preserves_native_moments(self):
         set_backend("native")

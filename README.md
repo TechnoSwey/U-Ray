@@ -156,6 +156,11 @@ U-Ray всё ещё медленнее PyTorch: paired ratio около 1,99× �
 FP64. Подробные профили, точность и ограничения собраны в
 [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
+Отдельная ветка [`u-gpt-125m`](https://github.com/TechnoSwey/U-Ray/tree/u-gpt-125m)
+готовит эксперимент U-GPT примерно на 126 млн параметров. Модель и pipeline
+пока не обучались на корпусе; конфигурация, подготовка Russian-PD и запуск
+через Colab описаны в [`docs/U_GPT.md`](docs/U_GPT.md).
+
 ## От исходника до результата
 
 ```mermaid
@@ -202,6 +207,8 @@ print("accuracy:", metrics[1])
 | [`transformer_sequence.ur`](examples/transformer_sequence.ur) | Обучает Transformer-блок с multi-head causal self-attention |
 | [`gpt_training_pipeline.ur`](examples/gpt_training_pipeline.ur) | Полный учебный цикл: byte-BPE, train/validation windows, causal Transformer, AdamW, checkpoint и генерация |
 | [`gpt_streaming_training.ur`](examples/gpt_streaming_training.ur) | Потоково читает causal windows из UTF-8 файла, обучает Transformer с AdamW и оценивает validation |
+| [`u_gpt_125m.ur`](examples/u_gpt_125m.ur) | Экспериментальный causal decoder на ~126M параметров с FP16, gradient checkpointing и бинарным AdamW checkpoint |
+| [`U-GPT Colab notebook`](notebooks/U-GPT-125M-Colab.ipynb) | Подготовка Russian-PD и запуск/возобновление обучения в Google Colab |
 | [`progress.ur`](examples/progress.ur) | Показывает прогресс обучения и текущий loss после каждой эпохи |
 
 [Каталог примеров и команды запуска →](examples/README.md)
@@ -212,6 +219,7 @@ print("accuracy:", metrics[1])
 | --- | --- |
 | [Язык](docs/LANGUAGE.md) | Синтаксис, типы, операторы, функции и семантика |
 | [ML-модуль](docs/ML.md) | `math`, `linalg`, `nn`, оптимизаторы и рецепты обучения |
+| [U-GPT](docs/U_GPT.md) | Конфигурация 125M, Russian-PD, подготовка токенизатора, Colab и статус обучения |
 | [Прогресс](docs/PROGRESS.md) | Подтверждённое покрытие, T4-бенчмарки и следующие задачи |
 | [Архитектура](docs/ARCHITECTURE.md) | Устройство интерпретатора и точки расширения |
 | [Инструменты](docs/TOOLS.md) | VS Code, REPL, formatter и статическая проверка |

@@ -202,6 +202,15 @@ class ModuleRegistry:
     def _build_nn(self):
         LEAKY_SLOPE = 0.1
 
+        def _cupy_gpu_module():
+            if get_backend() != "gpu":
+                return None
+            array_module = get_numpy()
+            raw_module = getattr(array_module, "_module", array_module)
+            if getattr(raw_module, "__name__", None) == "cupy":
+                return array_module
+            return None
+
         def ensure_number(name, x):
             if not isinstance(x, (int, float)) or isinstance(x, bool):
                 raise R(f"nn.{name} ожидает число")
@@ -2244,6 +2253,21 @@ class ModuleRegistry:
                     _collect_parameters(child, result, seen)
             return result
 
+        def model_parameter_count(args):
+            if len(args) != 1:
+                raise R("nn.parameter_count ожидает модель")
+            model = args[0]
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+            ):
+                raise R("nn.parameter_count ожидает nn.sequential model")
+            return sum(
+                _pymath.prod(parameter.shape())
+                for parameter in _collect_parameters(model)
+            )
+
         def _adam_parameter_shapes(params):
             return [parameter.shape() for parameter in params]
 
@@ -2694,13 +2718,22 @@ class ModuleRegistry:
             _positive_int("embedding_layer vocabulary_size", vocabulary_size)
             _positive_int("embedding_layer embedding_dim", embedding_dim)
             limit = _pymath.sqrt(3.0 / embedding_dim)
-            weights = [
-                [
-                    (_pyrandom.random() * 2.0 - 1.0) * limit
-                    for _ in range(embedding_dim)
+            array_module = _cupy_gpu_module()
+            if array_module is not None:
+                dtype = array_module.asarray(0.0).dtype
+                weights = array_module.random.uniform(
+                    -limit,
+                    limit,
+                    size=(vocabulary_size, embedding_dim),
+                ).astype(dtype, copy=False)
+            else:
+                weights = [
+                    [
+                        (_pyrandom.random() * 2.0 - 1.0) * limit
+                        for _ in range(embedding_dim)
+                    ]
+                    for _ in range(vocabulary_size)
                 ]
-                for _ in range(vocabulary_size)
-            ]
             layer = DictValue()
             layer["kind"] = "embedding"
             layer["W"] = as_grad_tensor(weights, requires_grad=True)
@@ -8318,14 +8351,26 @@ class ModuleRegistry:
                 limit = _pymath.sqrt(6.0 / (in_dim + out_dim))
             else:
                 limit = _pymath.sqrt(6.0 / in_dim)
-            W_data = []
-            for _ in range(out_dim):
-                row = []
-                for _ in range(in_dim):
-                    row.append((_pyrandom.random() * 2.0 - 1.0) * limit)
-                W_data.append(row)
-            W = Tensor(W_data)
-            b = Tensor([0.0] * out_dim)
+            array_module = _cupy_gpu_module()
+            if array_module is not None:
+                dtype = array_module.asarray(0.0).dtype
+                W = Tensor(
+                    array_module.random.uniform(
+                        -limit,
+                        limit,
+                        size=(out_dim, in_dim),
+                    ).astype(dtype, copy=False)
+                )
+                b = Tensor(array_module.zeros(out_dim, dtype=dtype))
+            else:
+                W_data = []
+                for _ in range(out_dim):
+                    row = []
+                    for _ in range(in_dim):
+                        row.append((_pyrandom.random() * 2.0 - 1.0) * limit)
+                    W_data.append(row)
+                W = Tensor(W_data)
+                b = Tensor([0.0] * out_dim)
             d = DictValue()
             d["W"] = W
             d["b"] = b
@@ -10590,6 +10635,300 @@ class ModuleRegistry:
             result["optimizer_state"] = state
             return result
 
+        def adam_checkpoint_save_binary(args):
+            if len(args) not in (3, 4) or not isinstance(args[2], str):
+                raise R(
+                    "nn.adam_checkpoint_save_binary ожидает model, "
+                    "adam_state, path и необязательные metadata"
+                )
+            model, optimizer_state, path = args[:3]
+            metadata = args[3] if len(args) == 4 else DictValue()
+            if (
+                not isinstance(model, DictValue)
+                or "kind" not in model
+                or model["kind"] != "sequential"
+            ):
+                raise R(
+                    "nn.adam_checkpoint_save_binary ожидает nn.sequential model"
+                )
+            if not isinstance(metadata, DictValue):
+                raise R(
+                    "nn.adam_checkpoint_save_binary: metadata должен быть dict"
+                )
+            params = _collect_parameters(model)
+            _validate_adam_optimizer_state(
+                optimizer_state, params, "nn.adam_checkpoint_save_binary"
+            )
+            try:
+                import numpy as host_numpy
+            except ImportError as error:
+                raise R(
+                    "nn.adam_checkpoint_save_binary требует NumPy"
+                ) from error
+
+            def plain_metadata(value):
+                if isinstance(value, DictValue):
+                    return {
+                        key: plain_metadata(child)
+                        for key, child in value.items()
+                    }
+                if isinstance(value, (list, tuple)):
+                    return [plain_metadata(child) for child in value]
+                if value is None or isinstance(value, (str, int, float, bool)):
+                    return value
+                raise R(
+                    "nn.adam_checkpoint_save_binary: metadata поддерживает "
+                    "только dict, list, строки, числа, bool и null"
+                )
+
+            def host_array(value):
+                if isinstance(value, (Tensor, NativeTensorBuffer)):
+                    value = (
+                        value._data
+                        if isinstance(value, Tensor)
+                        else value.to_nested()
+                    )
+                if get_backend() == "gpu" and get_numpy() is not None:
+                    value = get_numpy().asnumpy(value)
+                result = host_numpy.asarray(value)
+                if not host_numpy.isfinite(result).all():
+                    raise R(
+                        "nn.adam_checkpoint_save_binary: массив содержит "
+                        "NaN или infinity"
+                    )
+                return result
+
+            arrays = {}
+            state_metadata = []
+            for index, parameter in enumerate(params):
+                arrays[f"parameter_{index}"] = host_array(parameter._data)
+                parameter_state = optimizer_state["states"][index]
+                saved_state = {"step": parameter_state["step"]}
+                for moment_name, array_name in (
+                    ("first", f"first_{index}"),
+                    ("second", f"second_{index}"),
+                ):
+                    if moment_name in parameter_state:
+                        arrays[array_name] = host_array(
+                            parameter_state[moment_name]
+                        )
+                        saved_state[moment_name] = True
+                    else:
+                        saved_state[moment_name] = False
+                state_metadata.append(saved_state)
+
+            payload = {
+                "format": "uray_adam_checkpoint_npz",
+                "version": 1,
+                "optimizer": {
+                    "kind": optimizer_state["kind"],
+                    "weight_decay": (
+                        optimizer_state["weight_decay"]
+                        if "weight_decay" in optimizer_state else 0.0
+                    ),
+                    "step": optimizer_state["step"],
+                    "parameter_shapes": _adam_parameter_shapes(params),
+                    "states": state_metadata,
+                },
+                "metadata": plain_metadata(metadata),
+            }
+            full_path = _resolve_path(path)
+            parent = os.path.dirname(full_path) or "."
+            temp_path = None
+            try:
+                descriptor, temp_path = tempfile.mkstemp(
+                    prefix=".uray-adam-", suffix=".npz", dir=parent
+                )
+                with os.fdopen(descriptor, "wb") as output:
+                    host_numpy.savez(
+                        output,
+                        __metadata__=host_numpy.asarray(
+                            json.dumps(
+                                payload,
+                                ensure_ascii=False,
+                                allow_nan=False,
+                                separators=(",", ":"),
+                            )
+                        ),
+                        **arrays,
+                    )
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temp_path, full_path)
+                temp_path = None
+            except (OSError, TypeError, ValueError) as error:
+                raise R(
+                    "nn.adam_checkpoint_save_binary: не удалось записать "
+                    f"checkpoint: {error}"
+                ) from error
+            finally:
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+            return full_path
+
+        def adam_checkpoint_load_binary(args):
+            if (
+                len(args) != 2
+                or not isinstance(args[0], DictValue)
+                or not isinstance(args[1], str)
+            ):
+                raise R(
+                    "nn.adam_checkpoint_load_binary ожидает model и path"
+                )
+            model, path = args
+            if "kind" not in model or model["kind"] != "sequential":
+                raise R(
+                    "nn.adam_checkpoint_load_binary ожидает nn.sequential model"
+                )
+            try:
+                import numpy as host_numpy
+            except ImportError as error:
+                raise R(
+                    "nn.adam_checkpoint_load_binary требует NumPy"
+                ) from error
+
+            def dict_value(value):
+                if isinstance(value, dict):
+                    result = DictValue()
+                    for key, child in value.items():
+                        result[key] = dict_value(child)
+                    return result
+                if isinstance(value, list):
+                    return [dict_value(child) for child in value]
+                return value
+
+            def backend_array(value, reference):
+                if get_backend() == "gpu" and get_numpy() is not None:
+                    dtype = getattr(reference, "dtype", float)
+                    return get_numpy().asarray(value, dtype=dtype)
+                return value.tolist()
+
+            full_path = _resolve_path(path)
+            try:
+                archive = host_numpy.load(full_path, allow_pickle=False)
+            except (OSError, ValueError) as error:
+                raise R(
+                    "nn.adam_checkpoint_load_binary: не удалось прочитать "
+                    f"checkpoint: {error}"
+                ) from error
+            with archive:
+                try:
+                    payload = json.loads(
+                        str(archive["__metadata__"].item())
+                    )
+                except (KeyError, TypeError, ValueError) as error:
+                    raise R(
+                        "nn.adam_checkpoint_load_binary: повреждены metadata"
+                    ) from error
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("format") != "uray_adam_checkpoint_npz"
+                    or payload.get("version") != 1
+                    or not isinstance(payload.get("optimizer"), dict)
+                    or not isinstance(payload.get("metadata"), dict)
+                ):
+                    raise R(
+                        "nn.adam_checkpoint_load_binary: неизвестный формат"
+                    )
+                optimizer_data = payload["optimizer"]
+                params = _collect_parameters(model)
+                shapes = _adam_parameter_shapes(params)
+                if (
+                    optimizer_data.get("parameter_shapes") != shapes
+                    or not isinstance(optimizer_data.get("states"), list)
+                    or len(optimizer_data["states"]) != len(params)
+                    or optimizer_data.get("kind") not in ("adam", "adamw")
+                ):
+                    raise R(
+                        "nn.adam_checkpoint_load_binary: checkpoint не "
+                        "совпадает с архитектурой модели"
+                    )
+                weight_decay = optimizer_data.get("weight_decay", 0.0)
+                global_step = optimizer_data.get("step")
+                if (
+                    not isinstance(weight_decay, (int, float))
+                    or isinstance(weight_decay, bool)
+                    or not _pymath.isfinite(weight_decay)
+                    or weight_decay < 0
+                    or (
+                        optimizer_data["kind"] == "adam"
+                        and weight_decay != 0.0
+                    )
+                    or not isinstance(global_step, int)
+                    or isinstance(global_step, bool)
+                    or global_step < 0
+                ):
+                    raise R(
+                        "nn.adam_checkpoint_load_binary: некорректный "
+                        "optimizer metadata"
+                    )
+                state = _new_adam_optimizer_state(
+                    params, optimizer_data["kind"], weight_decay
+                )
+                state["step"] = global_step
+                for index, (parameter, saved_state) in enumerate(zip(
+                    params, optimizer_data["states"]
+                )):
+                    parameter_array = archive[f"parameter_{index}"]
+                    if (
+                        list(parameter_array.shape) != shapes[index]
+                        or not host_numpy.isfinite(parameter_array).all()
+                    ):
+                        raise R(
+                            "nn.adam_checkpoint_load_binary: форма или "
+                            "значения параметра повреждены"
+                        )
+                    parameter._data = backend_array(
+                        parameter_array, parameter._data
+                    )
+                    if (
+                        not isinstance(saved_state, dict)
+                        or not isinstance(saved_state.get("step"), int)
+                        or isinstance(saved_state.get("step"), bool)
+                        or saved_state["step"] < 0
+                    ):
+                        raise R(
+                            "nn.adam_checkpoint_load_binary: некорректный "
+                            "step параметра"
+                        )
+                    target_state = state["states"][index]
+                    target_state["step"] = saved_state["step"]
+                    for moment_name in ("first", "second"):
+                        present = saved_state.get(moment_name)
+                        if not isinstance(present, bool):
+                            raise R(
+                                "nn.adam_checkpoint_load_binary: некорректные "
+                                "flags moments"
+                            )
+                        if present:
+                            moment = archive[f"{moment_name}_{index}"]
+                            if (
+                                list(moment.shape) != shapes[index]
+                                or not host_numpy.isfinite(moment).all()
+                            ):
+                                raise R(
+                                    "nn.adam_checkpoint_load_binary: форма "
+                                    "или значения moment повреждены"
+                                )
+                            target_state[moment_name] = backend_array(
+                                moment, parameter._data
+                            )
+                    if ("first" in target_state) != ("second" in target_state):
+                        raise R(
+                            "nn.adam_checkpoint_load_binary: first/second "
+                            "moments должны присутствовать вместе"
+                        )
+                _validate_adam_optimizer_state(
+                    state, params, "nn.adam_checkpoint_load_binary"
+                )
+            result = DictValue()
+            result["optimizer_state"] = state
+            result["metadata"] = dict_value(payload["metadata"])
+            return result
+
         def export_pytorch(args):
             if len(args) != 2:
                 raise R("nn.export_pytorch ожидает model и path")
@@ -12060,6 +12399,7 @@ class ModuleRegistry:
             "grad": Builtin("grad", grad_value),
             "item": Builtin("item", grad_item),
             "parameters": Builtin("parameters", grad_parameters),
+            "parameter_count": Builtin("parameter_count", model_parameter_count),
             "zero_grad": Builtin("zero_grad", grad_zero),
             "clip_grad_norm": Builtin("clip_grad_norm", grad_clip_norm),
             "adam_state_init": Builtin("adam_state_init", adam_optimizer_init),
@@ -12216,6 +12556,12 @@ class ModuleRegistry:
             ),
             "adam_checkpoint_load": Builtin(
                 "adam_checkpoint_load", adam_checkpoint_load
+            ),
+            "adam_checkpoint_save_binary": Builtin(
+                "adam_checkpoint_save_binary", adam_checkpoint_save_binary
+            ),
+            "adam_checkpoint_load_binary": Builtin(
+                "adam_checkpoint_load_binary", adam_checkpoint_load_binary
             ),
             "bpe_train": Builtin("bpe_train", bpe_train),
             "bpe_encode": Builtin("bpe_encode", bpe_encode),

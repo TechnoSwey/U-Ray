@@ -63,6 +63,78 @@ class OptionalGpuSmokeTests(unittest.TestCase):
         self.assertIsInstance(state["first"], self.cupy.ndarray)
         self.assertIsInstance(state["second"], self.cupy.ndarray)
 
+    def test_embedding_and_linear_initializers_create_cuda_arrays(self):
+        from modules import ModuleRegistry
+
+        self.assertEqual(set_backend("gpu"), "gpu")
+        set_gpu_float_dtype("float32")
+        nn = ModuleRegistry().get("nn")
+        nn.members["rand_seed"].fn([205])
+
+        embedding = nn.members["embedding_layer"].fn([256, 64])
+        linear = nn.members["linear_layer"].fn([64, 128])
+
+        self.assertIsInstance(embedding["W"]._data, self.cupy.ndarray)
+        self.assertIsInstance(linear["W"]._data, self.cupy.ndarray)
+        self.assertEqual(embedding["W"]._data.dtype, self.cupy.float32)
+        self.assertEqual(linear["W"]._data.dtype, self.cupy.float32)
+
+    def test_binary_adamw_checkpoint_round_trips_cuda_arrays(self):
+        from modules import ModuleRegistry
+
+        self.assertEqual(set_backend("gpu"), "gpu")
+        set_gpu_float_dtype("float32")
+        nn = ModuleRegistry().get("nn")
+
+        def make_model(seed):
+            nn.members["rand_seed"].fn([seed])
+            return nn.members["sequential"].fn([[
+                nn.members["linear_layer"].fn([2, 2]),
+            ]])
+
+        model = make_model(206)
+        state = nn.members["adam_state_init"].fn([model, "adamw", 0.01])
+        options = DictValue()
+        options["adam_state"] = state
+        options["mixed_precision"] = "float16"
+        nn.members["train_layers"].fn([
+            model,
+            [[0.2, -0.4], [0.7, 0.1]],
+            [[0.0, 1.0], [1.0, 0.0]],
+            1,
+            0.01,
+            2,
+            "mse",
+            "adamw",
+            False,
+            None,
+            options,
+        ])
+        metadata = DictValue()
+        metadata["next_shard"] = 3
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "adamw.npz")
+            nn.members["adam_checkpoint_save_binary"].fn([
+                model, state, path, metadata,
+            ])
+            restored_model = make_model(207)
+            restored = nn.members["adam_checkpoint_load_binary"].fn([
+                restored_model, path,
+            ])
+
+        restored_state = restored["optimizer_state"]
+        self.assertEqual(restored["metadata"]["next_shard"], 3)
+        self.assertIsInstance(
+            restored_model["layers"][0]["W"]._data,
+            self.cupy.ndarray,
+        )
+        self.assertIsInstance(
+            restored_state["states"][0]["first"],
+            self.cupy.ndarray,
+        )
+        self.assertEqual(restored_state["step"], state["step"])
+
     def test_adamw_weight_decay_uses_cuda_arrays(self):
         from autograd import GradTensor
 
