@@ -167,6 +167,20 @@ class _NumpyCudaTestAdapter:
                 )
 
             return run
+        if name == "uray_attention_softmax_scaled_backward":
+            def run(gradient, gradient_row, probabilities, features, scale):
+                grad_rows = gradient_row.reshape(-1, features)
+                probability_rows = probabilities.reshape(-1, features)
+                dot = self._numpy.sum(
+                    grad_rows * probability_rows,
+                    axis=1,
+                    keepdims=True,
+                )
+                return (
+                    probability_rows * (grad_rows - dot) * scale
+                ).reshape(gradient.shape)
+
+            return run
         if name == "uray_softmax_backward":
             def run(gradient, gradient_row, probabilities, features):
                 grad_rows = gradient_row.reshape(-1, features)

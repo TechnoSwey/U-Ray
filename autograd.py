@@ -24,6 +24,7 @@ _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_KERNELS = {}
+_GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -246,6 +247,28 @@ def _gpu_attention_softmax_kernel(array_module):
             "uray_attention_scaled_causal_softmax_forward",
         )
         _GPU_ATTENTION_SOFTMAX_KERNELS[array_module] = kernel
+    return kernel
+
+
+def _gpu_attention_softmax_backward_kernel(array_module):
+    kernel = _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS.get(array_module)
+    if kernel is None:
+        kernel = array_module.ElementwiseKernel(
+            "T gradient, raw T gradient_row, raw T probabilities, "
+            "int64 features, T scale",
+            "T grad_input",
+            """
+            long long row = i / features;
+            T dot = 0;
+            for (long long column = 0; column < features; ++column) {
+                long long index = row * features + column;
+                dot += gradient_row[index] * probabilities[index];
+            }
+            grad_input = probabilities[i] * (gradient - dot) * scale;
+            """,
+            "uray_attention_softmax_scaled_backward",
+        )
+        _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS[array_module] = kernel
     return kernel
 
 
@@ -8855,11 +8878,14 @@ class GradTensor(Tensor):
                         grad_context @ v.transpose(0, 1, 3, 2)
                     )
                     if attention_softmax_kernels is not None:
-                        grad_score = attention_softmax_kernels[1](
+                        grad_score = _gpu_attention_softmax_backward_kernel(
+                            np
+                        )(
                             grad_probability,
                             grad_probability,
                             probabilities,
                             np.int64(sequence),
+                            probabilities.dtype.type(scale),
                         )
                     else:
                         grad_score = probabilities * (
@@ -8877,7 +8903,7 @@ class GradTensor(Tensor):
                             0.0,
                             grad_score,
                         )
-                    grad_score *= scale
+                        grad_score *= scale
                     grad_q = grad_score @ k
                     grad_k = (
                         grad_score.transpose(0, 1, 3, 2) @ q
