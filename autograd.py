@@ -23,6 +23,7 @@ _GPU_LAYER_NORM_KERNELS = {}
 _GPU_CROSS_ENTROPY_KERNELS = {}
 _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
+_GPU_LINEAR_ADD_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS = {}
 
@@ -208,6 +209,22 @@ def _gpu_linear_kernels(array_module):
         kernels = (forward, backward)
         _GPU_LINEAR_KERNELS[array_module] = kernels
     return kernels
+
+
+def _gpu_linear_add_kernel(array_module):
+    kernel = _GPU_LINEAR_ADD_KERNELS.get(array_module)
+    if kernel is None:
+        kernel = array_module.ElementwiseKernel(
+            "T value, raw T bias, raw T addend, int64 features",
+            "T output",
+            """
+            long long feature = i % features;
+            output = value + bias[feature] + addend[i];
+            """,
+            "uray_linear_bias_add_forward",
+        )
+        _GPU_LINEAR_ADD_KERNELS[array_module] = kernel
+    return kernel
 
 
 def _gpu_attention_softmax_kernel(array_module):
@@ -1918,6 +1935,86 @@ class GradTensor(Tensor):
             )
 
         return self._result_owned(output_data, (self, weight, bias), backward)
+
+    def linear_add(self, weight, bias, addend):
+        """Apply a dense affine layer and add an equal-shaped residual."""
+        weight = as_grad_tensor(weight)
+        bias = as_grad_tensor(bias)
+        addend = as_grad_tensor(addend)
+        input_shape = self.shape()
+        weight_shape = weight.shape()
+        bias_shape = bias.shape()
+        output_shape = input_shape[:-1] + [weight_shape[0]] if weight_shape else []
+        if (
+            not input_shape
+            or len(weight_shape) != 2
+            or bias_shape != [weight_shape[0]]
+            or input_shape[-1] != weight_shape[1]
+            or addend.shape() != output_shape
+            or any(dimension <= 0 for dimension in input_shape)
+            or any(dimension <= 0 for dimension in weight_shape)
+        ):
+            raise RuntimeErrorUray(
+                "linear_add ожидает input [..., in], weight [out, in], "
+                "bias [out] и addend [..., out] совместимых форм"
+            )
+
+        numpy = get_numpy()
+        if (
+            get_backend() != "gpu"
+            or numpy is None
+            or not hasattr(numpy, "ElementwiseKernel")
+        ):
+            return self.linear(weight, bias).add(addend)
+
+        input_features = weight_shape[1]
+        output_features = weight_shape[0]
+        rows = math.prod(input_shape[:-1]) if len(input_shape) > 1 else 1
+        input_matrix = numpy.asarray(self._data, dtype=float).reshape(
+            (rows, input_features)
+        )
+        weight_array = numpy.asarray(weight._data, dtype=float)
+        bias_array = numpy.asarray(bias._data, dtype=float)
+        addend_matrix = numpy.ascontiguousarray(
+            numpy.asarray(addend._data, dtype=float).reshape(
+                (rows, output_features)
+            )
+        )
+        affine = _matmul(input_matrix, _transpose(weight_array))
+        output_matrix = _gpu_linear_add_kernel(numpy)(
+            affine,
+            bias_array,
+            addend_matrix,
+            numpy.int64(output_features),
+        )
+        output_data = _array_to_data(
+            numpy.asarray(output_matrix, dtype=float).reshape(output_shape)
+        )
+
+        def backward(gradient):
+            gradient_matrix = numpy.asarray(
+                gradient, dtype=float
+            ).reshape((rows, output_features))
+            input_gradient = numpy.matmul(
+                gradient_matrix, weight_array
+            ).reshape(input_shape)
+            weight_gradient = numpy.matmul(
+                numpy.transpose(gradient_matrix), input_matrix
+            )
+            bias_gradient = numpy.sum(gradient_matrix, axis=0)
+            addend_gradient = gradient_matrix.reshape(output_shape)
+            return (
+                _array_to_data(input_gradient),
+                _array_to_data(weight_gradient),
+                _array_to_data(bias_gradient),
+                _array_to_data(addend_gradient),
+            )
+
+        return self._result_owned(
+            output_data,
+            (self, weight, bias, addend),
+            backward,
+        )
 
     def transpose(self):
         data = _transpose(self.data)
