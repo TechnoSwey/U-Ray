@@ -759,7 +759,8 @@ loaded = nn.load_layers("model.json")
 ```
 
 `nn.train_layers` поддерживает loss `"cce"`, `"bce"` (логиты) и `"mse"`,
-оптимизаторы `"adam"` и `"sgd"`. `show_progress` по умолчанию включён. Для
+а также `"token_cce"` для next-token обучения. Доступны оптимизаторы
+`"adam"`, `"adamw"` и `"sgd"`. `show_progress` по умолчанию включён. Для
 изображений укажи `input_shape`, например `[1, 28, 28]`; шкала обновляется по
 мини-батчам. Встроенный `native` backend выполняет матричные умножения,
 multi-head attention, Conv2D, ReLU и max-pooling в прямом и обратном проходах
@@ -777,7 +778,9 @@ scheduler и восстановление лучших
 Adam используй `nn.adam_state_init(model)`, опцию `"adam_state"` в
 `nn.train_layers`, а затем `nn.adam_checkpoint_save(model, state, path)` и
 `nn.adam_checkpoint_load(path)`. Загрузчик возвращает словарь `model` и
-`optimizer_state`; он проверяет формы параметров и моментов.
+`optimizer_state`; он сохраняет и проверяет тип оптимизатора, глобальный и
+параметрические шаги, формы параметров и оба момента. Старые Adam-checkpoint
+без поля `weight_decay` продолжают загружаться.
 
 `nn.train_layers` принимает в `options` `"accumulation_steps"` и
 `"max_grad_norm"`. Например, накопление четырёх microbatch перед одним шагом
@@ -801,6 +804,45 @@ nn.adam_checkpoint_save(model, adam_state, "training-checkpoint.json")
 доступен `nn.clip_grad_norm(parameters, max_norm)`: он масштабирует весь набор
 градиентов по общей L2-норме и возвращает норму до clipping.
 
+Для decoupled weight decay используй AdamW. По умолчанию `weight_decay` равен
+`0.01`; его можно задать явно в `options`. Состояние AdamW сохраняет тип и
+коэффициент decay в том же полном checkpoint, поэтому при resume коэффициент
+восстанавливается из `optimizer_state`, если не передать его заново:
+
+```uray
+adamw_state = nn.adam_state_init(model, "adamw", 0.01)
+adamw_options = {
+    "adam_state": adamw_state,
+    "weight_decay": 0.01,
+    "accumulation_steps": 4,
+    "max_grad_norm": 1.0
+}
+history = nn.train_layers(
+    model, X, Y, 10, 0.001, 8, "token_cce", "adamw", false,
+    [sequence_length], adamw_options, sequence_lengths
+)
+nn.adam_checkpoint_save(model, adamw_state, "gpt-checkpoint.json")
+```
+
+AdamW decays parameters independently of the gradient moments. В текущем API
+коэффициент применяется ко всем обучаемым параметрам; отдельные группы
+параметров без decay пока не настраиваются.
+
+Для экономии памяти активаций добавь `"gradient_checkpointing": true` в
+`options`. В backward U-Ray повторно вычисляет forward всей модели и затем
+строит градиенты; это увеличивает вычисления, зато не держит полный forward graph
+до backward. Сейчас функция работает для моделей без cross-attention/context,
+BatchNorm и ненулевого Dropout; эти ограничения проверяются до обучения.
+
+Для CUDA mixed precision передай `"mixed_precision": "float16"` или
+`"bfloat16"` в `options`. GEMM forward/backward использует выбранный 16-bit
+формат, а результаты, master weights, gradients и Adam state остаются FP32.
+FP16 применяет loss scaling (по умолчанию 128; задаётся через `"loss_scale"`),
+затем unscale-ит gradients до clipping и Adam. BF16 scaling по умолчанию равен
+1; он требует GPU compute capability 8.0+, поэтому T4 поддерживает FP16, но не
+BF16. Создай модель и Adam state после выбора `--gpu-dtype=float32`; trainer
+отклоняет mixed precision, если master weights или моменты уже имеют другой dtype.
+
 Для текстового pipeline есть dependency-free byte-level BPE:
 `nn.bpe_train(corpus, vocab_size, min_frequency?, special_tokens?)`,
 `nn.bpe_encode(tokenizer, text)`, `nn.bpe_decode(tokenizer, ids)`,
@@ -808,15 +850,24 @@ nn.adam_checkpoint_save(model, adam_state, "training-checkpoint.json")
 соответствуют UTF-8 bytes; merge IDs добавляются детерминированно по частоте
 (при равенстве выбирается лексикографически меньшая пара). Пользовательские
 special tokens, например `["<bos>", "<eos>"]`, остаются атомарными, получают
-собственные ID после merge-словаря и round-trip-ятся через save/load. Unicode
-normalization и streaming tokenization пока не входят в этот API.
+собственные ID после merge-словаря и round-trip-ятся через save/load. Повторное
+обучение на одном corpus детерминировано; tokenizer проверяет структуру
+merge-таблицы до encode/decode. Unicode normalization и streaming tokenization
+пока не входят в этот API.
+`nn.load_text(path)` читает UTF-8 corpus. `nn.causal_lm_dataset(token_ids,
+context_length, validation_ratio?, stride?)` сначала делит token stream на
+непересекающиеся train/validation части, затем строит causal windows; окна не
+переносят target через границу split.
 `nn.causal_lm_batch(token_sequences, vocab_size, pad_token_id?)` готовит
 shifted input/target token IDs и длины последовательностей. Их можно передать в
 `nn.train_layers(..., "token_cce", ..., sequence_lengths)`: loss считает только
 валидные next-token позиции, без one-hot матриц; этот режим предназначен для
 decoder-only causal LM и пока не совмещается с cross-attention masks.
-Минимальный пример всех четырёх возможностей:
-`examples/llm_training_primitives.ur`.
+`nn.evaluate_layers(..., "token_cce", ..., sequence_lengths)` оценивает loss и
+token accuracy только по валидным позициям.
+Минимальный пример primitives — `examples/llm_training_primitives.ur`;
+полный учебный цикл с train/validation, AdamW, checkpoint и generation —
+`examples/gpt_training_pipeline.ur`.
 
 Сохранение модели включает параметры BatchNorm, running statistics, Dropout и
 вложенные residual-ветви; при загрузке восстановленные слои готовы к оценке

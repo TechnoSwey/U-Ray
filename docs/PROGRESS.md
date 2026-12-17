@@ -76,14 +76,31 @@ python3 benchmarks/benchmark_gpt_torch.py \
 correctness до интерпретации времени. CUDA-бенчмарки не запускаются как
 performance gate в общей CPU CI.
 
-## Следующие задачи
+## Очередь возможностей
 
-1. Разобрать оставшиеся доли forward/backward и Adam по отдельности; текущая
-   фазовая оценка указывает на Adam как примерно пятую часть train step.
-2. Измерять каждый новый kernel на T4 до включения в `main`.
-3. Улучшать результаты на нескольких профилях, не только на одном крошечном
-   GPT-style workload.
+Скоростной ориентир `U-Ray / PyTorch ≤ 1,00` отложен. Текущий приоритет —
+добавить и проверить возможности обучения из списка пользователя; новые
+скоростные эксперименты не являются критерием этой работы.
 
-Рассматривался эксперимент с in-place Adam через `ElementwiseKernel(out=...)`,
-но CuPy `ElementwiseKernel` не принимает аргумент `out`; этот путь остановлен и
-не входит в код или benchmark results.
+| Возможность | Приоритет | Состояние |
+| --- | --- | --- |
+| Проверенный BPE tokenizer | Критический | byte-level BPE; round-trip Unicode, deterministic merges и проверка повреждённой merge-таблицы тестируются |
+| Gradient clipping | Высокий | Есть global L2 clipping и backend-тесты |
+| Gradient accumulation | Высокий | Есть усреднение microbatch и обработка неполного окна |
+| Полное сохранение состояния Adam | Критический | Checkpoint модели, моментов и resume проверяются для Python/native; AdamW сохраняет также тип и weight decay |
+| AdamW | Высокий | Добавлен decoupled decay в `nn.train_layers`, checkpoint и resume; Python/native тесты |
+| CUDA Transformer Forward | Критический | GPU forward для self/cross-attention; T4 smoke пройден на основной ветке |
+| CUDA Transformer Backward | Критический | GPU backward; T4 benchmark сверял logits и градиенты с PyTorch |
+| Mixed Precision BF16/FP16 | Высокий | Добавлен CUDA matmul autocast с FP32 master weights/Adam state и loss scaling для FP16; T4 execution ещё нужно проверить |
+| Gradient Checkpointing | Средний | Добавлен recompute whole-model в backward; тест сравнивает обновления с обычным обучением; текущие ограничения документированы |
+| GPT Training Pipeline | Критический | Добавлен учебный end-to-end pipeline с corpus, BPE, splits, validation, AdamW checkpoint и generation |
+
+Проверка GPU AdamW добавлена как optional T4 smoke; её ещё нужно запустить на
+реальном CUDA-устройстве. Ранее исследовавшийся вариант Adam через
+`ElementwiseKernel(out=...)` остановлен:
+CuPy `ElementwiseKernel` не принимает аргумент `out`; он не входит в код.
+
+Проверка feature branch: `py_compile`, `git diff --check` и fast suite прошли;
+303 Python-теста (1 пропуск), 104 CLI-теста. CUDA smoke пропущен, потому что
+в этом окружении нет CuPy/GPU. Полный `run_tests.sh` не завершался: он дошёл до
+`ml_multiclass.ur` с 2 000 эпохами и был остановлен после успешного fast suite.

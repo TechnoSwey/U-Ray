@@ -200,6 +200,7 @@ print("accuracy:", metrics[1])
 | [`tabular_classification.ur`](examples/tabular_classification.ur) | Загружает CSV и обучает классификатор с train/test оценкой |
 | [`residual_regularization.ur`](examples/residual_regularization.ur) | Показывает BatchNorm, Dropout и обучаемую residual-ветвь |
 | [`transformer_sequence.ur`](examples/transformer_sequence.ur) | Обучает Transformer-блок с multi-head causal self-attention |
+| [`gpt_training_pipeline.ur`](examples/gpt_training_pipeline.ur) | Полный учебный цикл: byte-BPE, train/validation windows, causal Transformer, AdamW, checkpoint и генерация |
 | [`progress.ur`](examples/progress.ur) | Показывает прогресс обучения и текущий loss после каждой эпохи |
 
 [Каталог примеров и команды запуска →](examples/README.md)

@@ -693,6 +693,27 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+gpt_pipeline_tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/uray-gpt-pipeline.XXXXXX")"
+cp "$URAY_DIR/examples/gpt_training_pipeline.ur" "$gpt_pipeline_tmpdir/"
+cp "$URAY_DIR/examples/tiny_gpt_corpus.txt" "$gpt_pipeline_tmpdir/"
+gpt_pipeline_output="$(
+    cd "$gpt_pipeline_tmpdir" &&
+        "$URAY_DIR/uray" "$gpt_pipeline_tmpdir/gpt_training_pipeline.ur" 2>&1
+)"
+gpt_pipeline_status=$?
+rm -rf "$gpt_pipeline_tmpdir"
+if [[ $gpt_pipeline_status -eq 0 ]] && \
+    [[ "$gpt_pipeline_output" == *"Validation loss:"* ]] && \
+    [[ "$gpt_pipeline_output" == *"Best checkpoint optimizer: adamw"* ]] && \
+    [[ "$gpt_pipeline_output" == *"Generated token IDs:"* ]]; then
+    echo "PASS cli_gpt_training_pipeline"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_gpt_training_pipeline"
+    echo "$gpt_pipeline_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

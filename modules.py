@@ -25,6 +25,7 @@ from autograd import (
     _flatten as _autograd_flatten,
     _from_flat as _autograd_unflatten,
     _matrix_inverse_logdet,
+    mixed_precision_context,
 )
 from mnist import MNISTView, load_mnist_directory
 from datasets import download_mnist_directory, load_csv_dataset
@@ -2231,9 +2232,12 @@ class ModuleRegistry:
         def _adam_parameter_shapes(params):
             return [parameter.shape() for parameter in params]
 
-        def _new_adam_optimizer_state(params):
+        def _new_adam_optimizer_state(
+            params, kind="adam", weight_decay=0.0
+        ):
             state = DictValue()
-            state["kind"] = "adam"
+            state["kind"] = kind
+            state["weight_decay"] = float(weight_decay)
             state["step"] = 0
             state["parameter_shapes"] = _adam_parameter_shapes(params)
             state["states"] = []
@@ -2243,11 +2247,18 @@ class ModuleRegistry:
                 state["states"].append(parameter_state)
             return state
 
-        def _validate_adam_optimizer_state(state, params, caller):
+        def _validate_adam_optimizer_state(
+            state, params, caller, expected_kind=None,
+            expected_weight_decay=None,
+        ):
             if (
                 not isinstance(state, DictValue)
                 or "kind" not in state
-                or state["kind"] != "adam"
+                or state["kind"] not in ("adam", "adamw")
+                or (
+                    expected_kind is not None
+                    and state["kind"] != expected_kind
+                )
                 or "states" not in state
                 or not isinstance(state["states"], list)
                 or len(state["states"]) != len(params)
@@ -2257,6 +2268,22 @@ class ModuleRegistry:
                 raise R(
                     f"{caller}: optimizer state не соответствует параметрам модели"
                 )
+            weight_decay = (
+                state["weight_decay"] if "weight_decay" in state
+                else 0.0
+            )
+            if (
+                not isinstance(weight_decay, (int, float))
+                or isinstance(weight_decay, bool)
+                or not _pymath.isfinite(weight_decay)
+                or weight_decay < 0.0
+                or (state["kind"] == "adam" and weight_decay != 0.0)
+                or (
+                    expected_weight_decay is not None
+                    and weight_decay != expected_weight_decay
+                )
+            ):
+                raise R(f"{caller}: некорректный optimizer weight_decay")
             if (
                 "step" not in state
                 or not isinstance(state["step"], int)
@@ -2290,12 +2317,32 @@ class ModuleRegistry:
                         )
 
         def adam_optimizer_init(args):
-            if len(args) != 1:
-                raise R("nn.adam_state_init ожидает модель или параметры")
+            if len(args) < 1 or len(args) > 3:
+                raise R(
+                    "nn.adam_state_init ожидает модель или параметры, "
+                    "optimizer? и weight_decay?"
+                )
             params = _collect_parameters(args[0])
             if not params:
                 raise R("nn.adam_state_init: обучаемые параметры не найдены")
-            return _new_adam_optimizer_state(params)
+            kind = args[1] if len(args) > 1 else "adam"
+            if kind not in ("adam", "adamw"):
+                raise R("nn.adam_state_init: optimizer должен быть adam или adamw")
+            default_weight_decay = 0.01 if kind == "adamw" else 0.0
+            weight_decay = (
+                args[2] if len(args) > 2 else default_weight_decay
+            )
+            if (
+                not isinstance(weight_decay, (int, float))
+                or isinstance(weight_decay, bool)
+                or not _pymath.isfinite(weight_decay)
+                or weight_decay < 0.0
+                or (kind == "adam" and weight_decay != 0.0)
+            ):
+                raise R("nn.adam_state_init: некорректный weight_decay")
+            return _new_adam_optimizer_state(
+                params, kind, weight_decay
+            )
 
         def grad_clip_norm(args):
             if len(args) != 2:
@@ -7023,6 +7070,84 @@ class ModuleRegistry:
                 )
             return [data[index] for index in indices]
 
+        def _validate_checkpointable(value):
+            if isinstance(value, DictValue):
+                kind = value["kind"] if "kind" in value else None
+                if kind == "batch_norm":
+                    raise R(
+                        "gradient_checkpointing сейчас не поддерживает "
+                        "BatchNorm в training mode"
+                    )
+                if kind == "dropout" and value["rate"] > 0.0:
+                    raise R(
+                        "gradient_checkpointing требует dropout rate 0, "
+                        "чтобы повторный forward был детерминированным"
+                    )
+                if (
+                    kind in ("transformer_block", "transformer_decoder_block")
+                    and "dropout" in value
+                    and value["dropout"] > 0.0
+                ):
+                    raise R(
+                        "gradient_checkpointing требует dropout 0 в "
+                        "Transformer blocks"
+                    )
+                for _, child in value.items():
+                    _validate_checkpointable(child)
+            elif isinstance(value, (list, tuple)):
+                for child in value:
+                    _validate_checkpointable(child)
+
+        def _copy_checkpoint_data(data):
+            if isinstance(data, NativeTensorBuffer):
+                return NativeTensorBuffer.from_nested(
+                    data.to_nested(), data.shape
+                )
+            if hasattr(data, "copy"):
+                return data.copy()
+            return copy.deepcopy(data)
+
+        def _checkpointed_forward_layers(model, source, sequence_lengths):
+            parameters = _collect_parameters(model)
+            def forward(current_source):
+                if sequence_lengths is None:
+                    return forward_layers([model, current_source, True])
+                return forward_layers([
+                    model, current_source, True, sequence_lengths,
+                ])
+
+            output = forward(source)
+
+            def backward(gradient):
+                recompute_source = GradTensor._from_owned(
+                    _copy_checkpoint_data(source._data),
+                    requires_grad=True,
+                )
+                recomputed = forward(recompute_source)
+                previous_gradients = [parameter.grad for parameter in parameters]
+                for parameter in parameters:
+                    parameter.zero_grad()
+                try:
+                    recomputed.backward(gradient)
+                    parameter_gradients = [
+                        parameter.grad for parameter in parameters
+                    ]
+                finally:
+                    for parameter, previous in zip(
+                        parameters, previous_gradients
+                    ):
+                        parameter.grad = previous
+                return (
+                    recompute_source.grad,
+                    *parameter_gradients,
+                )
+
+            return source._result_owned(
+                output._data,
+                (source, *parameters),
+                backward,
+            )
+
         def _prepare_graph_input(batch, input_shape, owned=False):
             value = (
                 GradTensor._from_owned(batch)
@@ -7098,8 +7223,10 @@ class ModuleRegistry:
                 raise R(
                     "nn.train_layers: loss должен быть cce, bce, mse или token_cce"
                 )
-            if optimizer not in ("adam", "sgd"):
-                raise R("nn.train_layers: optimizer должен быть adam или sgd")
+            if optimizer not in ("adam", "adamw", "sgd"):
+                raise R(
+                    "nn.train_layers: optimizer должен быть adam, adamw или sgd"
+                )
             if not isinstance(show_progress, bool):
                 raise R("nn.train_layers: show_progress должен быть bool")
             try:
@@ -7182,6 +7309,10 @@ class ModuleRegistry:
             accumulation_steps = 1
             max_grad_norm = None
             optimizer_state = None
+            weight_decay = None
+            gradient_checkpointing = False
+            mixed_precision = None
+            loss_scale = None
             monitor_options = DictValue()
             if training_options is not None:
                 if not isinstance(training_options, DictValue):
@@ -7193,8 +7324,62 @@ class ModuleRegistry:
                         max_grad_norm = option_value
                     elif option_name == "adam_state":
                         optimizer_state = option_value
+                    elif option_name == "weight_decay":
+                        weight_decay = option_value
+                    elif option_name == "gradient_checkpointing":
+                        gradient_checkpointing = option_value
+                    elif option_name == "mixed_precision":
+                        mixed_precision = option_value
+                    elif option_name == "loss_scale":
+                        loss_scale = option_value
                     else:
                         monitor_options[option_name] = option_value
+            if mixed_precision is not None:
+                if mixed_precision not in ("float16", "bfloat16"):
+                    raise R(
+                        "nn.train_layers: mixed_precision должен быть "
+                        "'float16' или 'bfloat16'"
+                    )
+                if get_backend() != "gpu" or get_numpy() is None:
+                    raise R(
+                        "nn.train_layers: mixed_precision доступен только "
+                        "с CUDA backend"
+                    )
+                if loss_scale is None:
+                    loss_scale = 128.0 if mixed_precision == "float16" else 1.0
+                if (
+                    not isinstance(loss_scale, (int, float))
+                    or isinstance(loss_scale, bool)
+                    or not _pymath.isfinite(loss_scale)
+                    or loss_scale <= 0.0
+                ):
+                    raise R(
+                        "nn.train_layers: loss_scale должен быть конечным > 0"
+                    )
+                with mixed_precision_context(mixed_precision):
+                    pass
+            elif loss_scale is not None:
+                raise R(
+                    "nn.train_layers: loss_scale требует mixed_precision"
+                )
+            else:
+                loss_scale = 1.0
+            if not isinstance(gradient_checkpointing, bool):
+                raise R(
+                    "nn.train_layers: gradient_checkpointing должен быть bool"
+                )
+            if gradient_checkpointing:
+                if (
+                    attention_contexts is not None
+                    or key_padding_masks is not None
+                    or query_padding_masks is not None
+                    or _has_cross_attention(model)
+                ):
+                    raise R(
+                        "gradient_checkpointing пока поддерживает только "
+                        "модели без cross-attention masks/context"
+                    )
+                _validate_checkpointable(model)
             if (
                 not isinstance(accumulation_steps, int)
                 or isinstance(accumulation_steps, bool)
@@ -7225,17 +7410,88 @@ class ModuleRegistry:
             params = _collect_parameters(model)
             if not params:
                 raise R("nn.train_layers: в модели нет обучаемых параметров")
-            if optimizer_state is not None and optimizer != "adam":
+            if optimizer_state is not None and optimizer not in ("adam", "adamw"):
                 raise R(
                     "nn.train_layers: adam_state можно использовать только "
-                    "с optimizer='adam'"
+                    "с optimizer='adam' или 'adamw'"
                 )
             if optimizer == "adam":
+                if weight_decay is None:
+                    weight_decay = 0.0
+                if (
+                    not isinstance(weight_decay, (int, float))
+                    or isinstance(weight_decay, bool)
+                    or not _pymath.isfinite(weight_decay)
+                    or weight_decay != 0.0
+                ):
+                    raise R(
+                        "nn.train_layers: weight_decay доступен только "
+                        "для optimizer='adamw'"
+                    )
                 if optimizer_state is None:
-                    optimizer_state = _new_adam_optimizer_state(params)
+                    optimizer_state = _new_adam_optimizer_state(
+                        params, "adam", 0.0
+                    )
                 else:
                     _validate_adam_optimizer_state(
-                        optimizer_state, params, "nn.train_layers"
+                        optimizer_state, params, "nn.train_layers",
+                        "adam", 0.0,
+                    )
+            elif optimizer == "adamw":
+                if weight_decay is None:
+                    weight_decay = (
+                        optimizer_state["weight_decay"]
+                        if isinstance(optimizer_state, DictValue)
+                        and "weight_decay" in optimizer_state
+                        else 0.01
+                    )
+                if (
+                    not isinstance(weight_decay, (int, float))
+                    or isinstance(weight_decay, bool)
+                    or not _pymath.isfinite(weight_decay)
+                    or weight_decay < 0.0
+                ):
+                    raise R(
+                        "nn.train_layers: weight_decay должен быть "
+                        "конечным числом >= 0"
+                    )
+                if optimizer_state is None:
+                    optimizer_state = _new_adam_optimizer_state(
+                        params, "adamw", weight_decay
+                    )
+                else:
+                    _validate_adam_optimizer_state(
+                        optimizer_state, params, "nn.train_layers",
+                        "adamw", weight_decay,
+                    )
+            elif weight_decay is not None:
+                raise R(
+                    "nn.train_layers: weight_decay доступен только "
+                    "для optimizer='adamw'"
+                )
+            if mixed_precision is not None:
+                fp32_dtype = get_numpy().float32
+                if any(
+                    getattr(parameter._data, "dtype", None) != fp32_dtype
+                    for parameter in params
+                ):
+                    raise R(
+                        "nn.train_layers: mixed_precision требует "
+                        "FP32 master weights; задайте --gpu-dtype=float32 "
+                        "до создания модели"
+                    )
+                if optimizer in ("adam", "adamw") and any(
+                    getattr(moment, "dtype", None) != fp32_dtype
+                    for parameter_state in optimizer_state["states"]
+                    for moment in (
+                        parameter_state["first"],
+                        parameter_state["second"],
+                    )
+                ):
+                    raise R(
+                        "nn.train_layers: mixed_precision требует FP32 "
+                        "Adam moments; создайте optimizer state после "
+                        "установки --gpu-dtype=float32"
                     )
             monitor = None
             if len(monitor_options):
@@ -7290,54 +7546,70 @@ class ModuleRegistry:
                         None if loss_name == "token_cce"
                         else _autograd_batch_tensor(Y, y_batch)
                     )
-                    if attention_contexts is not None:
-                        context_value = _prepare_graph_input(
-                            context_batch, None,
-                            isinstance(attention_contexts, MNISTView),
-                        )
-                        logits = forward_layers([
-                            model, x_value, True, context_value,
-                            batch_key_mask, batch_query_mask,
-                        ])
-                        if batch_query_mask is None:
+                    with mixed_precision_context(mixed_precision):
+                        if attention_contexts is not None:
+                            context_value = _prepare_graph_input(
+                                context_batch, None,
+                                isinstance(attention_contexts, MNISTView),
+                            )
+                            logits = forward_layers([
+                                model, x_value, True, context_value,
+                                batch_key_mask, batch_query_mask,
+                            ])
+                            if batch_query_mask is None:
+                                loss_value = _autograd_loss(
+                                    logits, y_value, loss_name
+                                )
+                                batch_units = len(indices)
+                            else:
+                                loss_value, batch_units = _masked_attention_loss(
+                                    logits, y_value, batch_query_mask, loss_name
+                                )
+                        elif batch_lengths is None:
+                            logits = (
+                                _checkpointed_forward_layers(
+                                    model, x_value, None
+                                )
+                                if gradient_checkpointing
+                                else forward_layers([model, x_value, True])
+                            )
                             loss_value = _autograd_loss(
                                 logits, y_value, loss_name
                             )
                             batch_units = len(indices)
                         else:
-                            loss_value, batch_units = _masked_attention_loss(
-                                logits, y_value, batch_query_mask, loss_name
-                            )
-                    elif batch_lengths is None:
-                        logits = forward_layers([model, x_value, True])
-                        loss_value = _autograd_loss(
-                            logits, y_value, loss_name
-                        )
-                        batch_units = len(indices)
-                    else:
-                        logits = forward_layers(
-                            [model, x_value, True, batch_lengths]
-                        )
-                        if loss_name == "token_cce":
-                            loss_value, batch_units = (
-                                _masked_token_cross_entropy(
-                                    logits, y_batch, batch_lengths
+                            logits = (
+                                _checkpointed_forward_layers(
+                                    model, x_value, batch_lengths
+                                )
+                                if gradient_checkpointing
+                                else forward_layers(
+                                    [model, x_value, True, batch_lengths]
                                 )
                             )
-                        else:
-                            loss_value = _masked_sequence_loss(
-                                logits, y_value, batch_lengths, loss_name
+                            if loss_name == "token_cce":
+                                loss_value, batch_units = (
+                                    _masked_token_cross_entropy(
+                                        logits, y_batch, batch_lengths
+                                    )
+                                )
+                            else:
+                                loss_value = _masked_sequence_loss(
+                                    logits, y_value, batch_lengths, loss_name
+                                )
+                                batch_units = sum(batch_lengths)
+                        if batch_units <= 0:
+                            raise R(
+                                "nn.train_layers: batch должен содержать "
+                                "хотя бы одну обучающую единицу"
                             )
-                            batch_units = sum(batch_lengths)
-                    if batch_units <= 0:
-                        raise R(
-                            "nn.train_layers: batch должен содержать хотя бы "
-                            "одну обучающую единицу"
+                        loss_multiplier = loss_scale * (
+                            batch_units if accumulation_steps > 1 else 1
                         )
-                    if accumulation_steps > 1:
-                        loss_value.scalar_mul(batch_units).backward()
-                    else:
-                        loss_value.backward()
+                        if loss_multiplier != 1.0:
+                            loss_value.scalar_mul(loss_multiplier).backward()
+                        else:
+                            loss_value.backward()
                     pending_batches += 1
                     pending_units += batch_units
                     update_now = (
@@ -7345,8 +7617,12 @@ class ModuleRegistry:
                         or batch_index + 1 == batches_per_epoch
                     )
                     if update_now:
-                        if accumulation_steps > 1:
-                            scale = 1.0 / pending_units
+                        gradient_scale = (
+                            1.0 / pending_units
+                            if accumulation_steps > 1 else 1.0
+                        ) / loss_scale
+                        if gradient_scale != 1.0:
+                            scale = gradient_scale
 
                             def scale_gradient(value):
                                 if hasattr(value, "shape") and get_numpy() is not None:
@@ -7369,11 +7645,15 @@ class ModuleRegistry:
                                     param.grad = scaled_gradient
                         if max_grad_norm is not None:
                             grad_clip_norm([params, max_grad_norm])
-                        if optimizer == "adam":
+                        if optimizer in ("adam", "adamw"):
                             for param_index, param in enumerate(params):
                                 param.apply_adam(
                                     float(learning_rate),
                                     optimizer_state["states"][param_index],
+                                    weight_decay=(
+                                        weight_decay
+                                        if optimizer == "adamw" else 0.0
+                                    ),
                                 )
                             optimizer_state["step"] += 1
                         else:
@@ -7430,6 +7710,11 @@ class ModuleRegistry:
                     raise R("nn.evaluate_layers: X и Y должны иметь одинаковую длину > 0")
             except TypeError as error:
                 raise R("nn.evaluate_layers: X и Y должны иметь длину") from error
+            if loss_name not in ("cce", "bce", "mse", "token_cce"):
+                raise R(
+                    "nn.evaluate_layers: loss должен быть cce, bce, mse "
+                    "или token_cce"
+                )
             if attention_contexts is not None:
                 if len(attention_contexts) != sample_count:
                     raise R(
@@ -7463,6 +7748,14 @@ class ModuleRegistry:
                 raise R(
                     "nn.evaluate_layers: sequence_lengths должен содержать "
                     "одно положительное целое на каждый пример"
+                )
+            if loss_name == "token_cce" and (
+                sequence_lengths is None or attention_contexts is not None
+                or key_padding_masks is not None or query_padding_masks is not None
+            ):
+                raise R(
+                    "nn.evaluate_layers: token_cce требует sequence_lengths "
+                    "и пока не совмещается с cross-attention masks"
                 )
             total_loss = 0.0
             correct = 0
@@ -7504,8 +7797,15 @@ class ModuleRegistry:
                     logits = forward_layers(
                         [model, graph_input, False, batch_lengths]
                     )
-                target = _autograd_batch_tensor(Y, y_batch)
-                if batch_query_mask is not None:
+                target = (
+                    None if loss_name == "token_cce"
+                    else _autograd_batch_tensor(Y, y_batch)
+                )
+                if loss_name == "token_cce":
+                    batch_loss, batch_units = _masked_token_cross_entropy(
+                        logits, y_batch, batch_lengths
+                    )
+                elif batch_query_mask is not None:
                     batch_loss, batch_units = _masked_attention_loss(
                         logits, target, batch_query_mask, loss_name
                     )
@@ -7561,7 +7861,9 @@ class ModuleRegistry:
                                 continue
                             row = output[sample_index][time_index]
                             label = y_batch[sample_index][time_index]
-                            if len(row) == 1:
+                            if loss_name == "token_cce":
+                                correct += int(row.index(max(row)) == label)
+                            elif len(row) == 1:
                                 target_value = (
                                     label[0] if isinstance(label, list) else label
                                 )
@@ -8529,6 +8831,15 @@ class ModuleRegistry:
                 return path
             return os.path.join(values.URAY_BASE_DIR, path)
 
+        def load_text(args):
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise R("nn.load_text ожидает путь к UTF-8 тексту")
+            try:
+                with open(_resolve_path(args[0]), "r", encoding="utf-8") as source:
+                    return source.read()
+            except (OSError, UnicodeDecodeError) as error:
+                raise R(f"nn.load_text: не удалось прочитать текст: {error}")
+
         def save(args):
             if len(args) != 2: raise R("nn.save ожидает model и path")
             model, path = args
@@ -8945,6 +9256,94 @@ class ModuleRegistry:
             result["target_ids"] = targets
             result["sequence_lengths"] = lengths
             result["pad_token_id"] = pad_token_id
+            return result
+
+        def causal_lm_dataset(args):
+            if len(args) < 2 or len(args) > 4:
+                raise R(
+                    "nn.causal_lm_dataset ожидает token_ids, context_length, "
+                    "validation_ratio? и stride?"
+                )
+            token_ids, context_length = args[:2]
+            validation_ratio = args[2] if len(args) > 2 else 0.1
+            stride = args[3] if len(args) > 3 else context_length
+            if isinstance(token_ids, Tensor):
+                token_ids = token_ids.to_list()
+            if (
+                not isinstance(token_ids, list)
+                or any(
+                    not isinstance(token_id, int)
+                    or isinstance(token_id, bool)
+                    or token_id < 0
+                    for token_id in token_ids
+                )
+            ):
+                raise R("nn.causal_lm_dataset: token_ids должен быть списком ID >= 0")
+            if (
+                not isinstance(context_length, int)
+                or isinstance(context_length, bool)
+                or context_length <= 0
+            ):
+                raise R(
+                    "nn.causal_lm_dataset: context_length должен быть целым > 0"
+                )
+            if (
+                not isinstance(validation_ratio, (int, float))
+                or isinstance(validation_ratio, bool)
+                or not _pymath.isfinite(validation_ratio)
+                or not 0.0 <= validation_ratio < 1.0
+            ):
+                raise R(
+                    "nn.causal_lm_dataset: validation_ratio должен быть "
+                    "в диапазоне [0, 1)"
+                )
+            if (
+                not isinstance(stride, int)
+                or isinstance(stride, bool)
+                or stride <= 0
+                or stride > context_length
+            ):
+                raise R(
+                    "nn.causal_lm_dataset: stride должен быть в диапазоне "
+                    "1..context_length"
+                )
+            if validation_ratio == 0.0:
+                split_index = len(token_ids)
+            else:
+                split_index = int(len(token_ids) * (1.0 - validation_ratio))
+                if split_index < 2 or len(token_ids) - split_index < 2:
+                    raise R(
+                        "nn.causal_lm_dataset: token_ids мало для непустых "
+                        "train и validation splits"
+                    )
+
+            def make_windows(segment):
+                windows = []
+                start = 0
+                while start + 1 < len(segment):
+                    end = min(start + context_length + 1, len(segment))
+                    windows.append(segment[start:end])
+                    if end == len(segment):
+                        break
+                    start += stride
+                return windows
+
+            train_sequences = make_windows(token_ids[:split_index])
+            validation_sequences = (
+                make_windows(token_ids[split_index:])
+                if validation_ratio > 0.0 else []
+            )
+            if not train_sequences or (
+                validation_ratio > 0.0 and not validation_sequences
+            ):
+                raise R(
+                    "nn.causal_lm_dataset: недостаточно token IDs для окон "
+                    "заданной длины и split"
+                )
+            result = DictValue()
+            result["train"] = train_sequences
+            result["validation"] = validation_sequences
+            result["split_index"] = split_index
             return result
 
         def save_layers(args):
@@ -9807,7 +10206,12 @@ class ModuleRegistry:
                     "version": 1,
                     "model": model_data,
                     "optimizer": {
-                        "kind": "adam",
+                        "kind": optimizer_state["kind"],
+                        "weight_decay": (
+                            optimizer_state["weight_decay"]
+                            if "weight_decay" in optimizer_state
+                            else 0.0
+                        ),
                         "step": optimizer_state["step"],
                         "parameter_shapes": optimizer_state["parameter_shapes"],
                         "states": state_data,
@@ -9862,10 +10266,23 @@ class ModuleRegistry:
             ):
                 raise R("nn.adam_checkpoint_load: неизвестный формат checkpoint")
             optimizer_data = payload["optimizer"]
+            optimizer_kind = optimizer_data.get("kind", "adam")
+            optimizer_weight_decay = optimizer_data.get(
+                "weight_decay",
+                0.01 if optimizer_kind == "adamw" else 0.0,
+            )
             if (
-                optimizer_data.get("kind") != "adam"
+                optimizer_kind not in ("adam", "adamw")
                 or not isinstance(optimizer_data.get("states"), list)
                 or not isinstance(optimizer_data.get("parameter_shapes"), list)
+                or not isinstance(optimizer_weight_decay, (int, float))
+                or isinstance(optimizer_weight_decay, bool)
+                or not _pymath.isfinite(optimizer_weight_decay)
+                or optimizer_weight_decay < 0.0
+                or (
+                    optimizer_kind == "adam"
+                    and optimizer_weight_decay != 0.0
+                )
             ):
                 raise R("nn.adam_checkpoint_load: поврежден Adam state")
             parent = os.path.dirname(full_path) or "."
@@ -9895,7 +10312,9 @@ class ModuleRegistry:
                     except OSError:
                         pass
             params = _collect_parameters(model)
-            state = _new_adam_optimizer_state(params)
+            state = _new_adam_optimizer_state(
+                params, optimizer_kind, optimizer_weight_decay
+            )
             if (
                 optimizer_data.get("parameter_shapes")
                 != _adam_parameter_shapes(params)
@@ -11588,6 +12007,9 @@ class ModuleRegistry:
             "bpe_save": Builtin("bpe_save", bpe_save),
             "bpe_load": Builtin("bpe_load", bpe_load),
             "causal_lm_batch": Builtin("causal_lm_batch", causal_lm_batch),
+            "causal_lm_dataset": Builtin(
+                "causal_lm_dataset", causal_lm_dataset
+            ),
             "relu": Builtin("relu", relu),
             "leaky_relu": Builtin("leaky_relu", leaky_relu),
             "sigmoid": Builtin("sigmoid", sigmoid),
@@ -11624,6 +12046,7 @@ class ModuleRegistry:
             "load_mnist": Builtin("load_mnist", load_mnist),
             "download_mnist": Builtin("download_mnist", download_mnist),
             "load_csv": Builtin("load_csv", load_csv),
+            "load_text": Builtin("load_text", load_text),
             "split": Builtin("split", split_dataset),
             "dataloader": Builtin("dataloader", dataloader),
             "export_pytorch": Builtin("export_pytorch", export_pytorch),

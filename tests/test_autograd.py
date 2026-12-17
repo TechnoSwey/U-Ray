@@ -4671,6 +4671,74 @@ class AutogradTests(unittest.TestCase):
             )
         )
 
+    def test_adamw_decouples_weight_decay_and_checkpoint_resume(self):
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                set_backend(backend)
+                parameter = GradTensor([1.0, -2.0], requires_grad=True)
+                parameter.mul([0.5, -0.25]).sum_all().backward()
+                parameter.apply_adam(
+                    0.1, {}, weight_decay=0.2,
+                )
+                self.assertAlmostEqual(parameter.to_list()[0], 0.88, places=7)
+                self.assertAlmostEqual(parameter.to_list()[1], -1.86, places=7)
+
+        set_backend("python")
+        samples = [[0.2, 0.8], [0.9, -0.3], [-0.7, 0.4]]
+        targets = [[0.0, 1.0], [1.0, 0.0], [0.2, -0.1]]
+        self.nn.members["rand_seed"].fn([193])
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["linear_layer"].fn([2, 2]),
+        ]])
+        state = self.nn.members["adam_state_init"].fn([
+            model, "adamw", 0.05,
+        ])
+        options = DictValue()
+        options["adam_state"] = state
+        options["weight_decay"] = 0.05
+        self.nn.members["train_layers"].fn([
+            model, samples, targets, 1, 0.01, 3, "mse", "adamw", False,
+            None, options,
+        ])
+        self.assertEqual(state["kind"], "adamw")
+        self.assertEqual(state["step"], 1)
+        self.assertEqual(state["weight_decay"], 0.05)
+
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = str(Path(directory) / "adamw.json")
+            self.nn.members["adam_checkpoint_save"].fn([
+                model, state, checkpoint,
+            ])
+            restored = self.nn.members["adam_checkpoint_load"].fn([
+                checkpoint,
+            ])
+        restored_model = restored["model"]
+        restored_state = restored["optimizer_state"]
+        self.assertEqual(restored_state["kind"], "adamw")
+        self.assertEqual(restored_state["weight_decay"], 0.05)
+
+        original_options = DictValue()
+        original_options["adam_state"] = state
+        restored_options = DictValue()
+        restored_options["adam_state"] = restored_state
+        self.nn.members["train_layers"].fn([
+            model, samples, targets, 1, 0.01, 3, "mse", "adamw", False,
+            None, original_options,
+        ])
+        self.nn.members["train_layers"].fn([
+            restored_model, samples, targets, 1, 0.01, 3, "mse", "adamw",
+            False, None, restored_options,
+        ])
+        self.assertEqual(state["step"], 2)
+        self.assertEqual(restored_state["step"], 2)
+        for layer_name in ("W", "b"):
+            original = model["layers"][0][layer_name].to_list()
+            reloaded = restored_model["layers"][0][layer_name].to_list()
+            for value_a, value_b in zip(
+                _flatten_nested(original), _flatten_nested(reloaded)
+            ):
+                self.assertAlmostEqual(value_a, value_b, places=7)
+
     def test_layer_norm_gradient_matches_finite_difference(self):
         values = [[0.2, -0.3, 0.7], [1.1, 0.4, -0.2]]
         probe = [[0.3, -0.5, 0.8], [-0.1, 0.6, 0.2]]
@@ -5861,6 +5929,208 @@ class AutogradTests(unittest.TestCase):
         self.assertEqual(restored["special_tokens"], ["<bos>", "<eos>"])
         with self.assertRaises(RuntimeErrorUray):
             self.nn.members["bpe_decode"].fn([tokenizer, [255]])
+
+    def test_byte_bpe_training_is_deterministic_and_validates_merges(self):
+        corpus = ["abababab", "abab", "baab", "héllo"]
+        first = self.nn.members["bpe_train"].fn([corpus, 270, 1])
+        second = self.nn.members["bpe_train"].fn([corpus, 270, 1])
+        self.assertEqual(first["merges"], second["merges"])
+        text = "abab — héllo"
+        self.assertEqual(
+            self.nn.members["bpe_encode"].fn([first, text]),
+            self.nn.members["bpe_encode"].fn([second, text]),
+        )
+        first["merges"][0] = [first["vocab_size"], 0]
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["bpe_encode"].fn([first, text])
+
+    def test_causal_lm_dataset_splits_before_windowing_and_evaluates_tokens(self):
+        dataset = self.nn.members["causal_lm_dataset"].fn([
+            list(range(12)), 4, 0.25, 4,
+        ])
+        self.assertEqual(dataset["split_index"], 9)
+        self.assertEqual(dataset["train"], [
+            [0, 1, 2, 3, 4],
+            [4, 5, 6, 7, 8],
+        ])
+        self.assertEqual(dataset["validation"], [[9, 10, 11]])
+        train_batch = self.nn.members["causal_lm_batch"].fn([
+            dataset["train"], 12,
+        ])
+        validation_batch = self.nn.members["causal_lm_batch"].fn([
+            dataset["validation"], 12,
+        ])
+        self.nn.members["rand_seed"].fn([275])
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["embedding_layer"].fn([12, 4]),
+            self.nn.members["positional_encoding_layer"].fn([4, 4]),
+            self.nn.members["transformer_block"].fn([
+                4, 2, 8, 0.0, True, True,
+            ]),
+            self.nn.members["linear_layer"].fn([4, 12]),
+        ]])
+        metrics = self.nn.members["evaluate_layers"].fn([
+            model,
+            validation_batch["input_ids"],
+            validation_batch["target_ids"],
+            "token_cce",
+            None,
+            validation_batch["sequence_lengths"],
+        ])
+        self.assertEqual(len(metrics), 2)
+        self.assertTrue(math.isfinite(metrics[0]))
+        self.assertGreaterEqual(metrics[1], 0.0)
+        self.assertLessEqual(metrics[1], 1.0)
+        with self.assertRaises(RuntimeErrorUray):
+            self.nn.members["causal_lm_dataset"].fn([
+                [1, 2, 3], 4, 0.2,
+            ])
+
+    def test_load_text_reads_utf8_without_changing_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "corpus.txt"
+            path.write_text("Привет, GPT!\nsecond line\n", encoding="utf-8")
+            self.assertEqual(
+                self.nn.members["load_text"].fn([str(path)]),
+                "Привет, GPT!\nsecond line\n",
+            )
+
+    def test_gradient_checkpointing_matches_standard_training(self):
+        def train(checkpointing, backend):
+            set_backend(backend)
+            self.nn.members["rand_seed"].fn([991])
+            model = self.nn.members["sequential"].fn([[
+                self.nn.members["linear_layer"].fn([2, 3]),
+                self.nn.members["activation_layer"].fn(["tanh"]),
+                self.nn.members["linear_layer"].fn([3, 1]),
+            ]])
+            options = DictValue()
+            options["gradient_checkpointing"] = checkpointing
+            self.nn.members["train_layers"].fn([
+                model,
+                [[0.2, 0.8], [-0.1, 0.4], [0.7, -0.3]],
+                [[0.5], [-0.2], [0.9]],
+                1,
+                0.01,
+                3,
+                "mse",
+                "adam",
+                False,
+                None,
+                options,
+            ])
+            return [
+                copy.deepcopy(parameter.data)
+                for parameter in self.nn.members["parameters"].fn([model])
+            ]
+
+        for backend in ("python", "native"):
+            with self.subTest(backend=backend):
+                standard = train(False, backend)
+                checkpointed = train(True, backend)
+                for expected, actual in zip(standard, checkpointed):
+                    expected_values = _flatten_nested(expected)
+                    actual_values = _flatten_nested(actual)
+                    self.assertEqual(len(expected_values), len(actual_values))
+                    for expected_value, actual_value in zip(
+                        expected_values, actual_values
+                    ):
+                        self.assertAlmostEqual(
+                            expected_value, actual_value, places=12
+                        )
+
+    def test_transformer_gradient_checkpointing_matches_standard_training(self):
+        def train(checkpointing):
+            set_backend("python")
+            self.nn.members["rand_seed"].fn([992])
+            model = self.nn.members["sequential"].fn([[
+                self.nn.members["transformer_block"].fn([
+                    4, 2, 8, 0.0, True, True,
+                ]),
+                self.nn.members["linear_layer"].fn([4, 4]),
+            ]])
+            options = DictValue()
+            options["gradient_checkpointing"] = checkpointing
+            self.nn.members["train_layers"].fn([
+                model,
+                [
+                    [[0.1, 0.2, 0.3, 0.4], [0.4, 0.3, 0.2, 0.1]],
+                    [[-0.2, 0.1, 0.6, 0.3], [0.3, 0.2, -0.1, 0.4]],
+                    [[0.5, -0.3, 0.2, 0.1], [0.2, 0.1, 0.0, -0.2]],
+                ],
+                [
+                    [[0.0, 0.1, 0.2, 0.3], [0.3, 0.2, 0.1, 0.0]],
+                    [[0.1, -0.2, 0.3, 0.4], [0.2, 0.1, -0.1, 0.3]],
+                    [[0.2, 0.1, 0.0, -0.1], [0.0, 0.0, 0.0, 0.0]],
+                ],
+                1,
+                0.005,
+                3,
+                "mse",
+                "adam",
+                False,
+                None,
+                options,
+                [2, 2, 1],
+            ])
+            return [
+                copy.deepcopy(parameter.data)
+                for parameter in self.nn.members["parameters"].fn([model])
+            ]
+
+        standard = train(False)
+        checkpointed = train(True)
+        for expected, actual in zip(standard, checkpointed):
+            for expected_value, actual_value in zip(
+                _flatten_nested(expected), _flatten_nested(actual)
+            ):
+                self.assertAlmostEqual(
+                    expected_value, actual_value, places=12
+                )
+
+        set_backend("python")
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["linear_layer"].fn([2, 2]),
+            self.nn.members["dropout_layer"].fn([0.2]),
+        ]])
+        options = DictValue()
+        options["gradient_checkpointing"] = True
+        with self.assertRaisesRegex(RuntimeErrorUray, "dropout rate 0"):
+            self.nn.members["train_layers"].fn([
+                model,
+                [[0.1, 0.2]],
+                [[0.0, 1.0]],
+                1,
+                0.01,
+                1,
+                "mse",
+                "adam",
+                False,
+                None,
+                options,
+            ])
+
+    def test_mixed_precision_requires_cuda_backend(self):
+        set_backend("python")
+        model = self.nn.members["sequential"].fn([[
+            self.nn.members["linear_layer"].fn([2, 1]),
+        ]])
+        options = DictValue()
+        options["mixed_precision"] = "float16"
+        with self.assertRaisesRegex(RuntimeErrorUray, "CUDA backend"):
+            self.nn.members["train_layers"].fn([
+                model,
+                [[0.1, 0.2]],
+                [[0.3]],
+                1,
+                0.01,
+                1,
+                "mse",
+                "adam",
+                False,
+                None,
+                options,
+            ])
 
     def test_causal_lm_batch_shifts_tokens_and_token_cce_masks_padding(self):
         batch = self.nn.members["causal_lm_batch"].fn([

@@ -1,0 +1,43 @@
+The small model reads text one token at a time. It learns that language is made
+from patterns, and that every next token depends on the tokens before it.
+
+A careful training loop keeps a separate validation set. The model sees the
+training windows, while validation windows measure whether it can predict text
+that was held back.
+
+Tokenizers turn readable text into stable token IDs. A byte-level tokenizer can
+represent every UTF-8 character, and a learned merge table makes common pieces
+take fewer tokens.
+
+The optimizer updates model parameters after each batch. Gradient accumulation
+combines several small batches, clipping limits unusually large gradients, and
+AdamW applies decoupled weight decay.
+
+Checkpoints save both the model and optimizer moments. A later run can continue
+from the saved step instead of starting training again.
+
+The decoder uses causal attention: a position can use the tokens to its left,
+but never tokens that come later. During generation the model predicts one
+token, appends it to the prompt, and repeats.
+
+The small model reads text one token at a time. It learns that language is made
+from patterns, and that every next token depends on the tokens before it.
+
+A careful training loop keeps a separate validation set. The model sees the
+training windows, while validation windows measure whether it can predict text
+that was held back.
+
+Tokenizers turn readable text into stable token IDs. A byte-level tokenizer can
+represent every UTF-8 character, and a learned merge table makes common pieces
+take fewer tokens.
+
+The optimizer updates model parameters after each batch. Gradient accumulation
+combines several small batches, clipping limits unusually large gradients, and
+AdamW applies decoupled weight decay.
+
+Checkpoints save both the model and optimizer moments. A later run can continue
+from the saved step instead of starting training again.
+
+The decoder uses causal attention: a position can use the tokens to its left,
+but never tokens that come later. During generation the model predicts one
+token, appends it to the prompt, and repeats.

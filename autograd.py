@@ -8,6 +8,7 @@ than a trainer that knows one particular architecture.
 
 import math
 import operator
+from contextlib import contextmanager
 
 from errors import RuntimeErrorUray
 from tensor import (
@@ -25,6 +26,61 @@ _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS = {}
+_MIXED_PRECISION_NAME = None
+_MIXED_PRECISION_DTYPE = None
+
+
+def set_mixed_precision_dtype(name):
+    """Set the GPU matmul autocast dtype and return the previous dtype name."""
+    global _MIXED_PRECISION_NAME, _MIXED_PRECISION_DTYPE
+    previous = _MIXED_PRECISION_NAME
+    if name is None:
+        _MIXED_PRECISION_NAME = None
+        _MIXED_PRECISION_DTYPE = None
+        return previous
+    if name not in ("float16", "bfloat16"):
+        raise RuntimeErrorUray(
+            "mixed precision dtype должен быть float16, bfloat16 или None"
+        )
+    array_module = get_numpy()
+    if get_backend() != "gpu" or array_module is None:
+        raise RuntimeErrorUray("mixed precision доступен только на GPU")
+    try:
+        dtype = (
+            array_module.float16
+            if name == "float16"
+            else array_module.dtype("bfloat16")
+        )
+        if name == "bfloat16":
+            capability = getattr(
+                array_module.cuda.Device(), "compute_capability", ""
+            )
+            capability_digits = str(capability).replace(".", "")
+            if capability_digits and int(capability_digits) < 80:
+                raise RuntimeErrorUray(
+                    "BF16 требует GPU с compute capability 8.0 или выше"
+                )
+    except RuntimeErrorUray:
+        raise
+    except Exception as error:
+        raise RuntimeErrorUray(
+            f"GPU не поддерживает mixed precision {name}"
+        ) from error
+    _MIXED_PRECISION_NAME = name
+    _MIXED_PRECISION_DTYPE = dtype
+    return previous
+
+
+@contextmanager
+def mixed_precision_context(name):
+    previous = _MIXED_PRECISION_NAME
+    if name is not None:
+        set_mixed_precision_dtype(name)
+    try:
+        yield
+    finally:
+        if name is not None:
+            set_mixed_precision_dtype(previous)
 
 
 def _gpu_adam_kernel(array_module):
@@ -718,9 +774,22 @@ def _matmul(left, right):
     np = get_numpy()
     if np is not None:
         try:
-            result = np.matmul(
-                np.asarray(left, dtype=float), np.asarray(right, dtype=float)
-            )
+            left_array = np.asarray(left, dtype=float)
+            right_array = np.asarray(right, dtype=float)
+            if (
+                get_backend() == "gpu"
+                and _MIXED_PRECISION_DTYPE is not None
+            ):
+                left_array = left_array.astype(
+                    _MIXED_PRECISION_DTYPE, copy=False
+                )
+                right_array = right_array.astype(
+                    _MIXED_PRECISION_DTYPE, copy=False
+                )
+                result = np.matmul(left_array, right_array)
+                result = np.asarray(result, dtype=np.float32)
+            else:
+                result = np.matmul(left_array, right_array)
             return _array_to_data(result)
         except (TypeError, ValueError) as error:
             raise RuntimeErrorUray(f"matmul: {error}") from error
@@ -9860,10 +9929,20 @@ class GradTensor(Tensor):
         return self
 
     def apply_adam(
-        self, learning_rate, state, beta1=0.9, beta2=0.999, epsilon=1e-8
+        self, learning_rate, state, beta1=0.9, beta2=0.999, epsilon=1e-8,
+        weight_decay=0.0,
     ):
         if not self.requires_grad:
             raise RuntimeErrorUray("Adam ожидает параметр с requires_grad=true")
+        if (
+            not isinstance(weight_decay, (int, float))
+            or isinstance(weight_decay, bool)
+            or not math.isfinite(weight_decay)
+            or weight_decay < 0.0
+        ):
+            raise RuntimeErrorUray(
+                "AdamW weight_decay должен быть конечным числом >= 0"
+            )
         if self._grad is None:
             return self
         native = get_native()
@@ -9891,7 +9970,7 @@ class GradTensor(Tensor):
             if hasattr(np, "ElementwiseKernel"):
                 step = state["step"]
                 dtype = value.dtype.type
-                self._data, state["first"], state["second"] = (
+                updated_value, state["first"], state["second"] = (
                     _gpu_adam_kernel(np)(
                         value,
                         gradient,
@@ -9905,6 +9984,12 @@ class GradTensor(Tensor):
                         dtype(epsilon),
                     )
                 )
+                if weight_decay:
+                    updated_value = (
+                        updated_value
+                        - dtype(learning_rate * weight_decay) * value
+                    )
+                self._data = updated_value
                 return self
             first = beta1 * first_previous + (1.0 - beta1) * gradient
             second = beta2 * second_previous + (1.0 - beta2) * gradient * gradient
@@ -9913,7 +9998,7 @@ class GradTensor(Tensor):
             corrected_second = second / (1.0 - beta2 ** step)
             self._data = value - learning_rate * corrected_first / (
                 np.sqrt(corrected_second) + epsilon
-            )
+            ) - learning_rate * weight_decay * value
             state["first"] = first
             state["second"] = second
             return self
@@ -9925,6 +10010,9 @@ class GradTensor(Tensor):
                 shape = self.shape()
                 state["first"] = NativeTensorBuffer.zeros(shape)
                 state["second"] = NativeTensorBuffer.zeros(shape)
+            original_value = (
+                _scale_data(self._data, 1.0) if weight_decay else None
+            )
             (
                 self._data,
                 state["first"],
@@ -9940,6 +10028,11 @@ class GradTensor(Tensor):
                 epsilon,
                 state["step"],
             )
+            if weight_decay:
+                self._data = _add_data(
+                    self._data,
+                    _scale_data(original_value, -learning_rate * weight_decay),
+                )
             return self
         state["step"] = (
             state["step"] if "step" in state else 0
@@ -9963,7 +10056,7 @@ class GradTensor(Tensor):
                         corrected2 = nm2 / (1.0 - beta2 ** step)
                         nv = v - learning_rate * corrected1 / (
                             math.sqrt(corrected2) + epsilon
-                        )
+                        ) - learning_rate * weight_decay * v
                     updated.append(nv)
                     next1.append(nm1)
                     next2.append(nm2)
@@ -9974,7 +10067,7 @@ class GradTensor(Tensor):
             corrected2 = m2 / (1.0 - beta2 ** step)
             updated = value - learning_rate * corrected1 / (
                 math.sqrt(corrected2) + epsilon
-            )
+            ) - learning_rate * weight_decay * value
             return updated, m1, m2
 
         self._data, state["first"], state["second"] = update_tree(
