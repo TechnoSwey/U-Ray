@@ -8864,7 +8864,14 @@ class GradTensor(Tensor):
                 )
                 grad_weights = [None] * 4
                 grad_biases = [None] * 4
-                grad_weights[3] = np.einsum("bse,bsd->ed", merged, grad)
+                if gpu_backend:
+                    merged_rows = merged.reshape((-1, features))
+                    gradient_rows = grad.reshape((-1, features))
+                    grad_weights[3] = merged_rows.T @ gradient_rows
+                else:
+                    grad_weights[3] = np.einsum(
+                        "bse,bsd->ed", merged, grad
+                    )
                 grad_biases[3] = grad.sum(axis=(0, 1))
                 grad_merged = grad @ weight_arrays[3].T
                 grad_context = grad_merged.reshape(
