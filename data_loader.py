@@ -320,3 +320,134 @@ class DataLoader:
             f"<DataLoader samples={len(self.X)} batch_size={self.batch_size} "
             f"shuffle={self.shuffle}>"
         )
+
+
+class StreamingCausalLMDataset:
+    """Re-open a UTF-8 corpus and yield causal token windows lazily."""
+
+    __slots__ = (
+        "path", "encode_text", "context_length", "stride",
+        "validation_ratio", "split", "bos_token", "eos_token",
+        "line_count", "split_index", "vocab_size",
+    )
+    _uray_iterable = True
+
+    def __init__(
+        self, path, encode_text, context_length, stride, validation_ratio,
+        split, bos_token, eos_token, vocab_size,
+    ):
+        if not isinstance(path, str) or not path:
+            raise ValueError("path должен быть непустой строкой")
+        if not callable(encode_text):
+            raise ValueError("encode_text должен быть функцией")
+        if (
+            not isinstance(context_length, int)
+            or isinstance(context_length, bool)
+            or context_length <= 0
+        ):
+            raise ValueError("context_length должен быть целым числом > 0")
+        if (
+            not isinstance(stride, int)
+            or isinstance(stride, bool)
+            or stride <= 0
+            or stride > context_length
+        ):
+            raise ValueError("stride должен быть в диапазоне 1..context_length")
+        if (
+            not isinstance(validation_ratio, (int, float))
+            or isinstance(validation_ratio, bool)
+            or not math.isfinite(validation_ratio)
+            or not 0.0 <= validation_ratio < 1.0
+        ):
+            raise ValueError("validation_ratio должен быть в диапазоне [0, 1)")
+        if split not in ("train", "validation"):
+            raise ValueError("split должен быть 'train' или 'validation'")
+        if (
+            not isinstance(vocab_size, int)
+            or isinstance(vocab_size, bool)
+            or vocab_size <= 0
+        ):
+            raise ValueError("vocab_size должен быть целым числом > 0")
+        self.path = path
+        self.encode_text = encode_text
+        self.context_length = context_length
+        self.stride = stride
+        self.validation_ratio = float(validation_ratio)
+        self.split = split
+        self.bos_token = bos_token
+        self.eos_token = eos_token
+        self.vocab_size = vocab_size
+        try:
+            with open(path, "r", encoding="utf-8") as source:
+                self.line_count = sum(1 for _ in source)
+        except (OSError, UnicodeDecodeError) as error:
+            raise ValueError(f"не удалось прочитать UTF-8 corpus: {error}") from error
+        if self.line_count <= 0:
+            raise ValueError("corpus пуст")
+        if self.validation_ratio:
+            self.split_index = int(
+                self.line_count * (1.0 - self.validation_ratio)
+            )
+            if self.split_index <= 0 or self.split_index >= self.line_count:
+                raise ValueError(
+                    "corpus должен содержать train и validation строки"
+                )
+        else:
+            self.split_index = self.line_count
+            if split == "validation":
+                raise ValueError(
+                    "validation split требует validation_ratio > 0"
+                )
+
+    def __iter__(self):
+        token_buffer = []
+        first_line = True
+
+        def emit_tokens(tokens):
+            for token_id in tokens:
+                if (
+                    not isinstance(token_id, int)
+                    or isinstance(token_id, bool)
+                    or token_id < 0
+                    or token_id >= self.vocab_size
+                ):
+                    raise ValueError(
+                        f"token ID {token_id!r} вне vocabulary"
+                    )
+                token_buffer.append(token_id)
+                while len(token_buffer) >= self.context_length + 1:
+                    yield token_buffer[:self.context_length + 1]
+                    del token_buffer[:self.stride]
+
+        try:
+            with open(self.path, "r", encoding="utf-8") as source:
+                for line_index, line in enumerate(source):
+                    belongs_to_split = (
+                        line_index < self.split_index
+                        if self.split == "train"
+                        else line_index >= self.split_index
+                    )
+                    if not belongs_to_split:
+                        continue
+                    if first_line:
+                        first_line = False
+                        if self.bos_token is not None:
+                            yield from emit_tokens(
+                                self.encode_text(self.bos_token)
+                            )
+                    yield from emit_tokens(self.encode_text(line))
+        except (OSError, UnicodeDecodeError) as error:
+            raise ValueError(f"ошибка чтения UTF-8 corpus: {error}") from error
+
+        if first_line:
+            raise ValueError(f"corpus split {self.split!r} пуст")
+        if self.eos_token is not None:
+            yield from emit_tokens(self.encode_text(self.eos_token))
+        if len(token_buffer) > 1:
+            yield list(token_buffer)
+
+    def __repr__(self):
+        return (
+            f"<StreamingCausalLMDataset split={self.split} "
+            f"lines={self.line_count} context={self.context_length}>"
+        )

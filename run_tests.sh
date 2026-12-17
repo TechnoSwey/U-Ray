@@ -714,6 +714,26 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+gpt_streaming_tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/uray-gpt-streaming.XXXXXX")"
+cp "$URAY_DIR/examples/gpt_streaming_training.ur" "$gpt_streaming_tmpdir/"
+cp "$URAY_DIR/examples/tiny_gpt_corpus.txt" "$gpt_streaming_tmpdir/"
+gpt_streaming_output="$(
+    cd "$gpt_streaming_tmpdir" &&
+        "$URAY_DIR/uray" "$gpt_streaming_tmpdir/gpt_streaming_training.ur" 2>&1
+)"
+gpt_streaming_status=$?
+rm -rf "$gpt_streaming_tmpdir"
+if [[ $gpt_streaming_status -eq 0 ]] && \
+    [[ "$gpt_streaming_output" == *"Streaming validation loss:"* ]] && \
+    [[ "$gpt_streaming_output" == *"Streaming optimizer step:"* ]]; then
+    echo "PASS cli_gpt_streaming_training"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL cli_gpt_streaming_training"
+    echo "$gpt_streaming_output"
+    FAIL=$((FAIL + 1))
+fi
+
 rbm_output="$(
     "$URAY_DIR/uray" "$URAY_DIR/examples/rbm_meanfield.ur" 2>&1
 )"

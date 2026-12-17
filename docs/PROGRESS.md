@@ -94,6 +94,7 @@ performance gate в общей CPU CI.
 | Mixed Precision BF16/FP16 | Высокий | Добавлен CUDA matmul autocast с FP32 master weights/Adam state и loss scaling для FP16; T4 execution ещё нужно проверить |
 | Gradient Checkpointing | Средний | Добавлен recompute whole-model в backward; тест сравнивает обновления с обычным обучением; текущие ограничения документированы |
 | GPT Training Pipeline | Критический | Добавлен учебный end-to-end pipeline с corpus, BPE, splits, validation, AdamW checkpoint и generation |
+| Streaming Dataset | — | Добавлен построчный UTF-8 causal loader с train/validation split, пакетной тренировкой и stream evaluation |
 
 Проверка GPU AdamW добавлена как optional T4 smoke; её ещё нужно запустить на
 реальном CUDA-устройстве. Ранее исследовавшийся вариант Adam через
@@ -101,6 +102,6 @@ performance gate в общей CPU CI.
 CuPy `ElementwiseKernel` не принимает аргумент `out`; он не входит в код.
 
 Проверка feature branch: `py_compile`, `git diff --check` и fast suite прошли;
-303 Python-теста (1 пропуск), 104 CLI-теста. CUDA smoke пропущен, потому что
+304 Python-теста (1 пропуск), 105 CLI-тестов. CUDA smoke пропущен, потому что
 в этом окружении нет CuPy/GPU. Полный `run_tests.sh` не завершался: он дошёл до
 `ml_multiclass.ur` с 2 000 эпохами и был остановлен после успешного fast suite.

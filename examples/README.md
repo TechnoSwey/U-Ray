@@ -62,6 +62,7 @@
 | [`transformer_generate_beam.ur`](transformer_generate_beam.ur) | Beam search с EOS, length penalty и копированием KV-cache ветвей | `./uray examples/transformer_generate_beam.ur` |
 | [`llm_training_primitives.ur`](llm_training_primitives.ur) | Byte-level BPE, gradient accumulation/clipping и возобновляемый Adam checkpoint | `./uray examples/llm_training_primitives.ur` |
 | [`gpt_training_pipeline.ur`](gpt_training_pipeline.ur) | Читает текст, делит токены без утечки между train/validation, обучает causal Transformer с AdamW, оценивает, сохраняет checkpoint и генерирует токены | `./uray examples/gpt_training_pipeline.ur` |
+| [`gpt_streaming_training.ur`](gpt_streaming_training.ur) | Потоково читает текстовые строки и формирует causal batches; обучает и оценивает Transformer без материализации всех окон | `./uray examples/gpt_streaming_training.ur` |
 | [`encoder_decoder_variable_decode.ur`](encoder_decoder_variable_decode.ur) | Пауза/продолжение строк batch без сдвига self-cache или позиции | `./uray examples/encoder_decoder_variable_decode.ur` |
 | [`rbm_meanfield.ur`](rbm_meanfield.ur) | Обновляет Bernoulli RBM mean-field CD-1 шагами без RNG/зависимостей | `./uray examples/rbm_meanfield.ur` |
 | [`rbm_train.ur`](rbm_train.ur) | Обучает Bernoulli RBM stochastic CD-1 с seeded Gibbs sampling | `./uray examples/rbm_train.ur` |

@@ -5995,6 +5995,90 @@ class AutogradTests(unittest.TestCase):
                 "Привет, GPT!\nsecond line\n",
             )
 
+    def test_streaming_causal_lm_dataset_trains_and_evaluates_in_chunks(self):
+        set_backend("python")
+        corpus_lines = [
+            "alpha one\n",
+            "beta two\n",
+            "gamma three\n",
+            "delta four\n",
+            "epsilon five\n",
+            "zeta six\n",
+            "eta seven\n",
+            "theta eight\n",
+        ]
+        corpus = "".join(corpus_lines)
+        tokenizer = self.nn.members["bpe_train"].fn([
+            [corpus], 280, 1, ["<bos>", "<eos>"],
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "corpus.txt"
+            path.write_text(corpus, encoding="utf-8")
+            train_data = self.nn.members["streaming_causal_lm_dataset"].fn([
+                str(path), tokenizer, 32, 0.25, "train", 32,
+            ])
+            validation_data = self.nn.members[
+                "streaming_causal_lm_dataset"
+            ].fn([
+                str(path), tokenizer, 32, 0.25, "validation", 32,
+            ])
+            self.assertEqual(train_data.line_count, 8)
+            self.assertEqual(train_data.split_index, 6)
+            self.assertFalse(hasattr(train_data, "windows"))
+            train_windows = list(train_data)
+            validation_windows = list(validation_data)
+            self.assertTrue(train_windows)
+            self.assertTrue(validation_windows)
+            self.assertTrue(
+                all(2 <= len(window) <= 33 for window in train_windows)
+            )
+            decoded_train = self.nn.members["bpe_decode"].fn([
+                tokenizer,
+                [token for window in train_windows for token in window],
+            ])
+            decoded_validation = self.nn.members["bpe_decode"].fn([
+                tokenizer,
+                [token for window in validation_windows for token in window],
+            ])
+            self.assertNotIn("theta eight", decoded_train)
+            self.assertIn("theta eight", decoded_validation)
+
+            self.nn.members["rand_seed"].fn([993])
+            model = self.nn.members["sequential"].fn([[
+                self.nn.members["embedding_layer"].fn([
+                    tokenizer["vocab_size"], 4,
+                ]),
+                self.nn.members["positional_encoding_layer"].fn([32, 4]),
+                self.nn.members["transformer_block"].fn([
+                    4, 2, 8, 0.0, True, True,
+                ]),
+                self.nn.members["linear_layer"].fn([
+                    4, tokenizer["vocab_size"],
+                ]),
+            ]])
+            optimizer_state = self.nn.members["adam_state_init"].fn([
+                model, "adamw", 0.01,
+            ])
+            options = DictValue()
+            options["adam_state"] = optimizer_state
+            options["weight_decay"] = 0.01
+            options["accumulation_steps"] = 2
+            options["gradient_checkpointing"] = True
+            history = self.nn.members[
+                "train_streaming_causal_lm"
+            ].fn([
+                model, train_data, 1, 0.003, 2, "adamw", False, options,
+            ])
+            self.assertEqual(len(history), 1)
+            self.assertTrue(math.isfinite(history[0]))
+            self.assertGreater(optimizer_state["step"], 0)
+            metrics = self.nn.members[
+                "evaluate_streaming_causal_lm"
+            ].fn([model, validation_data, 2])
+            self.assertTrue(math.isfinite(metrics[0]))
+            self.assertGreaterEqual(metrics[1], 0.0)
+            self.assertLessEqual(metrics[1], 1.0)
+
     def test_gradient_checkpointing_matches_standard_training(self):
         def train(checkpointing, backend):
             set_backend(backend)

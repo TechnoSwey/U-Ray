@@ -11,7 +11,11 @@ from collections import Counter
 import values
 from errors import RuntimeErrorUray as R
 from values import DictValue, Builtin, Module, Function
-from data_loader import DataLoader, TransformedView
+from data_loader import (
+    DataLoader,
+    StreamingCausalLMDataset,
+    TransformedView,
+)
 from tensor import (
     NativeTensorBuffer,
     Tensor,
@@ -9346,6 +9350,210 @@ class ModuleRegistry:
             result["split_index"] = split_index
             return result
 
+        def streaming_causal_lm_dataset(args):
+            if len(args) < 3 or len(args) > 6:
+                raise R(
+                    "nn.streaming_causal_lm_dataset ожидает path, tokenizer, "
+                    "context_length и validation_ratio?, split?, stride?"
+                )
+            path, tokenizer, context_length = args[:3]
+            if not isinstance(path, str):
+                raise R("nn.streaming_causal_lm_dataset: path должен быть строкой")
+            validation_ratio = args[3] if len(args) > 3 else 0.0
+            split = args[4] if len(args) > 4 else "train"
+            stride = args[5] if len(args) > 5 else context_length
+            _validate_bpe(tokenizer, "nn.streaming_causal_lm_dataset")
+            special_tokens = (
+                tokenizer["special_tokens"]
+                if "special_tokens" in tokenizer else []
+            )
+
+            def encode_text(text):
+                return bpe_encode([tokenizer, text])
+
+            try:
+                return StreamingCausalLMDataset(
+                    _resolve_path(path),
+                    encode_text,
+                    context_length,
+                    stride,
+                    validation_ratio,
+                    split,
+                    "<bos>" if "<bos>" in special_tokens else None,
+                    "<eos>" if "<eos>" in special_tokens else None,
+                    tokenizer["vocab_size"],
+                )
+            except (OSError, UnicodeDecodeError, ValueError) as error:
+                raise R(
+                    f"nn.streaming_causal_lm_dataset: {error}"
+                ) from error
+
+        def _streaming_causal_lm_groups(dataset, group_size):
+            group = []
+            try:
+                for token_sequence in dataset:
+                    group.append(token_sequence)
+                    if len(group) >= group_size:
+                        yield group
+                        group = []
+            except ValueError as error:
+                raise R(
+                    f"streaming causal dataset: {error}"
+                ) from error
+            if group:
+                yield group
+
+        def train_streaming_causal_lm(args):
+            if len(args) < 5 or len(args) > 8:
+                raise R(
+                    "nn.train_streaming_causal_lm ожидает model, dataset, "
+                    "epochs, learning_rate, batch_size, optimizer?, "
+                    "show_progress?, options?"
+                )
+            model, dataset, epochs, learning_rate, batch_size = args[:5]
+            optimizer = args[5] if len(args) > 5 else "adamw"
+            show_progress = args[6] if len(args) > 6 else False
+            options = args[7] if len(args) > 7 else None
+            if not isinstance(dataset, StreamingCausalLMDataset):
+                raise R(
+                    "nn.train_streaming_causal_lm ожидает "
+                    "StreamingCausalLMDataset"
+                )
+            if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs <= 0:
+                raise R("nn.train_streaming_causal_lm: epochs должен быть > 0")
+            if (
+                not isinstance(batch_size, int)
+                or isinstance(batch_size, bool)
+                or batch_size <= 0
+            ):
+                raise R(
+                    "nn.train_streaming_causal_lm: batch_size должен быть > 0"
+                )
+            if not isinstance(show_progress, bool):
+                raise R(
+                    "nn.train_streaming_causal_lm: show_progress должен быть bool"
+                )
+            if options is not None and not isinstance(options, DictValue):
+                raise R("nn.train_streaming_causal_lm: options должен быть словарём")
+            accumulation_steps = (
+                options["accumulation_steps"]
+                if options is not None and "accumulation_steps" in options
+                else 1
+            )
+            if (
+                not isinstance(accumulation_steps, int)
+                or isinstance(accumulation_steps, bool)
+                or accumulation_steps <= 0
+            ):
+                raise R(
+                    "nn.train_streaming_causal_lm: accumulation_steps должен "
+                    "быть положительным целым"
+                )
+            if optimizer in ("adam", "adamw"):
+                if options is None:
+                    options = DictValue()
+                if "adam_state" not in options:
+                    weight_decay = (
+                        options["weight_decay"]
+                        if "weight_decay" in options
+                        else (0.01 if optimizer == "adamw" else 0.0)
+                    )
+                    options["adam_state"] = adam_optimizer_init([
+                        model, optimizer, weight_decay,
+                    ])
+            group_size = batch_size * accumulation_steps
+            history = []
+            for _ in range(epochs):
+                total_loss = 0.0
+                total_tokens = 0
+                for token_group in _streaming_causal_lm_groups(
+                    dataset, group_size
+                ):
+                    batch = causal_lm_batch([
+                        token_group, dataset.vocab_size,
+                    ])
+                    group_history = train_layers([
+                        model,
+                        batch["input_ids"],
+                        batch["target_ids"],
+                        1,
+                        learning_rate,
+                        batch_size,
+                        "token_cce",
+                        optimizer,
+                        False,
+                        None,
+                        options,
+                        batch["sequence_lengths"],
+                    ])
+                    token_count = sum(batch["sequence_lengths"])
+                    total_loss += group_history[0] * token_count
+                    total_tokens += token_count
+                if total_tokens <= 0:
+                    raise R(
+                        "nn.train_streaming_causal_lm: stream не содержит "
+                        "достаточно token IDs для causal windows"
+                    )
+                epoch_loss = total_loss / total_tokens
+                history.append(epoch_loss)
+                if show_progress:
+                    print(
+                        f"epoch {len(history)}/{epochs}: "
+                        f"loss={epoch_loss:.6f}, tokens={total_tokens}"
+                    )
+            return history
+
+        def evaluate_streaming_causal_lm(args):
+            if len(args) != 3:
+                raise R(
+                    "nn.evaluate_streaming_causal_lm ожидает model, dataset "
+                    "и batch_size"
+                )
+            model, dataset, batch_size = args
+            if not isinstance(dataset, StreamingCausalLMDataset):
+                raise R(
+                    "nn.evaluate_streaming_causal_lm ожидает "
+                    "StreamingCausalLMDataset"
+                )
+            if (
+                not isinstance(batch_size, int)
+                or isinstance(batch_size, bool)
+                or batch_size <= 0
+            ):
+                raise R(
+                    "nn.evaluate_streaming_causal_lm: batch_size должен быть > 0"
+                )
+            total_loss = 0.0
+            total_accuracy = 0.0
+            total_tokens = 0
+            for token_group in _streaming_causal_lm_groups(
+                dataset, batch_size
+            ):
+                batch = causal_lm_batch([
+                    token_group, dataset.vocab_size,
+                ])
+                metrics = evaluate_layers([
+                    model,
+                    batch["input_ids"],
+                    batch["target_ids"],
+                    "token_cce",
+                    None,
+                    batch["sequence_lengths"],
+                ])
+                token_count = sum(batch["sequence_lengths"])
+                total_loss += metrics[0] * token_count
+                total_accuracy += metrics[1] * token_count
+                total_tokens += token_count
+            if total_tokens <= 0:
+                raise R(
+                    "nn.evaluate_streaming_causal_lm: stream не содержит "
+                    "достаточно token IDs для causal windows"
+                )
+            return [
+                total_loss / total_tokens,
+                total_accuracy / total_tokens,
+            ]
+
         def save_layers(args):
             if len(args) != 2:
                 raise R("nn.save_layers ожидает sequential-модель и path")
@@ -12009,6 +12217,17 @@ class ModuleRegistry:
             "causal_lm_batch": Builtin("causal_lm_batch", causal_lm_batch),
             "causal_lm_dataset": Builtin(
                 "causal_lm_dataset", causal_lm_dataset
+            ),
+            "streaming_causal_lm_dataset": Builtin(
+                "streaming_causal_lm_dataset",
+                streaming_causal_lm_dataset,
+            ),
+            "train_streaming_causal_lm": Builtin(
+                "train_streaming_causal_lm", train_streaming_causal_lm
+            ),
+            "evaluate_streaming_causal_lm": Builtin(
+                "evaluate_streaming_causal_lm",
+                evaluate_streaming_causal_lm,
             ),
             "relu": Builtin("relu", relu),
             "leaky_relu": Builtin("leaky_relu", leaky_relu),

@@ -869,6 +869,21 @@ token accuracy только по валидным позициям.
 полный учебный цикл с train/validation, AdamW, checkpoint и generation —
 `examples/gpt_training_pipeline.ur`.
 
+Для больших UTF-8 corpora `nn.streaming_causal_lm_dataset(path, tokenizer,
+context_length, validation_ratio?, split?, stride?)` повторно читает файл
+построчно и выдаёт окна по мере необходимости; train/validation делятся по
+границе строк до построения окон. `nn.train_streaming_causal_lm(model, dataset,
+epochs, learning_rate, batch_size, optimizer?, show_progress?, options?)`
+группирует ограниченное число окон в каждом шаге, включая `accumulation_steps`,
+и сохраняет Adam/AdamW moments в переданном `options`. Для validation используй
+`nn.evaluate_streaming_causal_lm(model, dataset, batch_size)`.
+
+Окна и полная последовательность token IDs не сохраняются в памяти; в памяти
+остаются только текущая строка, окно, текущая группа microbatches и модель.
+Токенизатор должен быть обучен заранее: текущий `nn.bpe_train` принимает corpus
+в памяти, так что сам этап обучения BPE пока не является потоковым. Пример:
+`examples/gpt_streaming_training.ur`.
+
 Сохранение модели включает параметры BatchNorm, running statistics, Dropout и
 вложенные residual-ветви; при загрузке восстановленные слои готовы к оценке
 или дальнейшему обучению.
