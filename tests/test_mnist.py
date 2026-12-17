@@ -207,6 +207,43 @@ class _NumpyCudaTestAdapter:
             return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
+    def RawKernel(self, code, name, options=()):
+        if name == "uray_attention_row_softmax_forward":
+            def run(grid, block, args):
+                scores, probabilities, sequence, scale, causal = args
+                score_rows = scores.reshape(-1, sequence)
+                probability_rows = probabilities.reshape(-1, sequence)
+                for row_index, score_row in enumerate(score_rows):
+                    allowed = (
+                        row_index % sequence + 1 if causal else sequence
+                    )
+                    scaled = score_row[:allowed] * scale
+                    shifted = scaled - self._numpy.max(scaled)
+                    exponentials = self._numpy.exp(shifted)
+                    probability_rows[row_index].fill(0.0)
+                    probability_rows[row_index, :allowed] = (
+                        exponentials / exponentials.sum()
+                    )
+
+            return run
+        if name == "uray_attention_row_softmax_backward":
+            def run(grid, block, args):
+                gradient, probabilities, grad_scores, sequence, scale = args
+                gradient_rows = gradient.reshape(-1, sequence)
+                probability_rows = probabilities.reshape(-1, sequence)
+                output_rows = grad_scores.reshape(-1, sequence)
+                dots = self._numpy.sum(
+                    gradient_rows * probability_rows,
+                    axis=1,
+                    keepdims=True,
+                )
+                output_rows[:] = (
+                    probability_rows * (gradient_rows - dots) * scale
+                )
+
+            return run
+        raise AssertionError(f"unknown test RawKernel {name}")
+
     def __getattr__(self, name):
         return getattr(self._numpy, name)
 
@@ -1121,6 +1158,85 @@ class MNISTTests(unittest.TestCase):
                     expected_value,
                     rtol=1e-11,
                     atol=1e-11,
+                )
+        finally:
+            set_backend("python")
+
+    def test_gpu_attention_long_sequence_backward_scale_matches_python(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("NumPy is optional for the CPU-only test adapter")
+
+        from autograd import GradTensor
+
+        sequence = 257
+        values = [
+            [(index % 11 - 5) / 10.0, (index % 7 - 3) / 8.0]
+            for index in range(sequence)
+        ]
+        probe = [
+            [(index % 5 - 2) / 7.0, (index % 9 - 4) / 9.0]
+            for index in range(sequence)
+        ]
+        weight_values = (
+            numpy.asarray(
+                [
+                    [[0.9, 0.1], [-0.2, 0.8]],
+                    [[0.7, -0.1], [0.2, 0.6]],
+                    [[0.5, 0.3], [-0.4, 0.9]],
+                    [[0.8, -0.2], [0.1, 0.7]],
+                ],
+                dtype=float,
+            )
+        )
+        bias_values = numpy.zeros((4, 2), dtype=float)
+        adapter = _NumpyCudaTestAdapter(numpy)
+
+        def run(backend):
+            if backend == "gpu":
+                with patch(
+                    "tensor.importlib.import_module",
+                    return_value=adapter,
+                ):
+                    self.assertEqual(set_backend("gpu"), "gpu")
+            else:
+                set_backend(backend)
+            source = GradTensor(values, requires_grad=True)
+            weights = [
+                GradTensor(value.tolist(), requires_grad=True)
+                for value in weight_values
+            ]
+            biases = [
+                GradTensor(value.tolist(), requires_grad=True)
+                for value in bias_values
+            ]
+            output = source.multihead_attention(
+                weights,
+                biases,
+                heads=1,
+                causal=False,
+            ).mul(probe)
+            output.sum_all().backward()
+            return tuple(
+                numpy.asarray(value)
+                for value in (
+                    output._data,
+                    source.grad,
+                    *(weight.grad for weight in weights),
+                    *(bias.grad for bias in biases),
+                )
+            )
+
+        try:
+            expected = run("python")
+            actual = run("gpu")
+            for actual_value, expected_value in zip(actual, expected):
+                numpy.testing.assert_allclose(
+                    actual_value,
+                    expected_value,
+                    rtol=1e-10,
+                    atol=1e-10,
                 )
         finally:
             set_backend("python")

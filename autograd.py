@@ -25,6 +25,7 @@ _GPU_SOFTMAX_KERNELS = {}
 _GPU_LINEAR_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_KERNELS = {}
 _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS = {}
+_GPU_ATTENTION_ROW_KERNELS = {}
 
 
 def _gpu_adam_kernel(array_module):
@@ -270,6 +271,88 @@ def _gpu_attention_softmax_backward_kernel(array_module):
         )
         _GPU_ATTENTION_SOFTMAX_BACKWARD_KERNELS[array_module] = kernel
     return kernel
+
+
+def _gpu_attention_row_kernels(array_module, dtype):
+    if not hasattr(array_module, "RawKernel"):
+        return None
+    key = (array_module, dtype.str)
+    kernels = _GPU_ATTENTION_ROW_KERNELS.get(key)
+    if kernels is None:
+        scalar_type = "float" if dtype.itemsize == 4 else "double"
+        exp_function = "expf" if dtype.itemsize == 4 else "exp"
+        forward_source = f"""
+        #include <math.h>
+        extern "C" __global__ void uray_attention_row_softmax_forward(
+            const {scalar_type}* scores,
+            {scalar_type}* probabilities,
+            long long sequence,
+            {scalar_type} scale,
+            long long causal
+        ) {{
+            long long row = (long long)blockIdx.x;
+            long long query_position = row % sequence;
+            long long offset = row * sequence;
+            {scalar_type} maximum = -1e30;
+            for (long long column = 0; column < sequence; ++column) {{
+                if (!causal || column <= query_position) {{
+                    {scalar_type} value =
+                        scores[offset + column] * scale;
+                    if (value > maximum) maximum = value;
+                }}
+            }}
+            {scalar_type} total = 0;
+            for (long long column = 0; column < sequence; ++column) {{
+                if (!causal || column <= query_position) {{
+                    total += {exp_function}(
+                        scores[offset + column] * scale - maximum
+                    );
+                }}
+            }}
+            for (long long column = 0; column < sequence; ++column) {{
+                if (!causal || column <= query_position) {{
+                    probabilities[offset + column] =
+                        {exp_function}(
+                            scores[offset + column] * scale - maximum
+                        ) / total;
+                }} else {{
+                    probabilities[offset + column] = 0;
+                }}
+            }}
+        }}
+        """
+        backward_source = f"""
+        extern "C" __global__ void uray_attention_row_softmax_backward(
+            const {scalar_type}* gradient,
+            const {scalar_type}* probabilities,
+            {scalar_type}* grad_scores,
+            long long sequence,
+            {scalar_type} scale
+        ) {{
+            long long row = (long long)blockIdx.x;
+            long long offset = row * sequence;
+            {scalar_type} dot = 0;
+            for (long long column = 0; column < sequence; ++column) {{
+                dot += gradient[offset + column]
+                    * probabilities[offset + column];
+            }}
+            for (long long column = 0; column < sequence; ++column) {{
+                long long index = offset + column;
+                grad_scores[index] = probabilities[index]
+                    * (gradient[index] - dot) * scale;
+            }}
+        }}
+        """
+        kernels = (
+            array_module.RawKernel(
+                forward_source, "uray_attention_row_softmax_forward"
+            ),
+            array_module.RawKernel(
+                backward_source, "uray_attention_row_softmax_backward"
+            ),
+        )
+        _GPU_ATTENTION_ROW_KERNELS[key] = kernels
+    return kernels
 
 
 def _shape(value):
@@ -8813,14 +8896,39 @@ class GradTensor(Tensor):
                 and hasattr(np, "ElementwiseKernel")
                 else None
             )
+            attention_row_kernels = (
+                _gpu_attention_row_kernels(np, q.dtype)
+                if gpu_backend
+                and sequence <= 32
+                and hasattr(np, "RawKernel")
+                else None
+            )
             attention_score_softmax_kernel = (
                 _gpu_attention_softmax_kernel(np)
                 if gpu_backend
+                and attention_row_kernels is None
                 and sequence <= 32
                 and hasattr(np, "ElementwiseKernel")
                 else None
             )
-            if attention_score_softmax_kernel is not None:
+            if attention_row_kernels is not None:
+                scores = q @ k.transpose(0, 1, 3, 2)
+                if not scores.flags.c_contiguous:
+                    scores = np.ascontiguousarray(scores)
+                probabilities = np.empty_like(scores)
+                rows = scores.size // sequence
+                attention_row_kernels[0](
+                    (rows,),
+                    (1,),
+                    (
+                        scores,
+                        probabilities,
+                        np.int64(sequence),
+                        scores.dtype.type(scale),
+                        np.int64(causal),
+                    ),
+                )
+            elif attention_score_softmax_kernel is not None:
                 scores = q @ k.transpose(0, 1, 3, 2)
                 if not scores.flags.c_contiguous:
                     scores = np.ascontiguousarray(scores)
@@ -8877,7 +8985,21 @@ class GradTensor(Tensor):
                     grad_probability = (
                         grad_context @ v.transpose(0, 1, 3, 2)
                     )
-                    if attention_softmax_kernels is not None:
+                    if attention_row_kernels is not None:
+                        grad_score = np.empty_like(grad_probability)
+                        rows = grad_probability.size // sequence
+                        attention_row_kernels[1](
+                            (rows,),
+                            (1,),
+                            (
+                                grad_probability,
+                                probabilities,
+                                grad_score,
+                                np.int64(sequence),
+                                probabilities.dtype.type(scale),
+                            ),
+                        )
+                    elif attention_softmax_kernels is not None:
                         grad_score = _gpu_attention_softmax_backward_kernel(
                             np
                         )(
@@ -8903,6 +9025,7 @@ class GradTensor(Tensor):
                             0.0,
                             grad_score,
                         )
+                    if attention_softmax_kernels is None:
                         grad_score *= scale
                     grad_q = grad_score @ k
                     grad_k = (
