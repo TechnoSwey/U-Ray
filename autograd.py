@@ -282,7 +282,6 @@ def _gpu_attention_row_kernels(array_module, dtype):
         scalar_type = "float" if dtype.itemsize == 4 else "double"
         exp_function = "expf" if dtype.itemsize == 4 else "exp"
         forward_source = f"""
-        #include <math.h>
         extern "C" __global__ void uray_attention_row_softmax_forward(
             const {scalar_type}* scores,
             {scalar_type}* probabilities,
