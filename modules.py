@@ -35,6 +35,17 @@ from mnist import MNISTView, load_mnist_directory
 from datasets import download_mnist_directory, load_csv_dataset
 
 
+def _adam_moments_match_dtype(optimizer_state, expected_dtype):
+    """Check initialized Adam moments; a fresh state has no moments yet."""
+    return all(
+        getattr(parameter_state[moment_name], "dtype", None)
+        == expected_dtype
+        for parameter_state in optimizer_state["states"]
+        for moment_name in ("first", "second")
+        if moment_name in parameter_state
+    )
+
+
 class ModuleRegistry:
     def __init__(self):
         self.modules = self._build()
@@ -7484,12 +7495,9 @@ class ModuleRegistry:
                         "FP32 master weights; задайте --gpu-dtype=float32 "
                         "до создания модели"
                     )
-                if optimizer in ("adam", "adamw") and any(
-                    getattr(moment, "dtype", None) != fp32_dtype
-                    for parameter_state in optimizer_state["states"]
-                    for moment in (
-                        parameter_state["first"],
-                        parameter_state["second"],
+                if optimizer in ("adam", "adamw") and not (
+                    _adam_moments_match_dtype(
+                        optimizer_state, fp32_dtype
                     )
                 ):
                     raise R(

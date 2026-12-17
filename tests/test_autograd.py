@@ -9,7 +9,7 @@ from pathlib import Path
 
 from autograd import GradTensor
 from errors import RuntimeErrorUray
-from modules import ModuleRegistry
+from modules import ModuleRegistry, _adam_moments_match_dtype
 from mnist import MNISTView, _MNISTStorage
 from tensor import NativeTensorBuffer, get_native, get_numpy, set_backend
 from values import DictValue
@@ -4533,6 +4533,31 @@ class AutogradTests(unittest.TestCase):
         ])
         self.assertEqual(len(metrics), 2)
         self.assertEqual(model["layers"][0]["running_mean"], running_mean)
+
+    def test_fresh_adam_state_allows_lazy_mixed_precision_moments(self):
+        class Moment:
+            def __init__(self, dtype):
+                self.dtype = dtype
+
+        parameter_state = DictValue()
+        parameter_state["step"] = 0
+        optimizer_state = DictValue()
+        optimizer_state["states"] = [parameter_state]
+
+        self.assertTrue(
+            _adam_moments_match_dtype(optimizer_state, "float32")
+        )
+
+        parameter_state["first"] = Moment("float32")
+        parameter_state["second"] = Moment("float32")
+        self.assertTrue(
+            _adam_moments_match_dtype(optimizer_state, "float32")
+        )
+
+        parameter_state["second"] = Moment("float64")
+        self.assertFalse(
+            _adam_moments_match_dtype(optimizer_state, "float32")
+        )
 
     def test_accumulated_training_matches_large_batch_and_adam_checkpoint_resumes(self):
         set_backend("python")
