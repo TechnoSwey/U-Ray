@@ -91,19 +91,21 @@ performance gate в общей CPU CI.
 | AdamW | Высокий | Добавлен decoupled decay в `nn.train_layers`, checkpoint и resume; Python/native тесты |
 | CUDA Transformer Forward | Критический | GPU forward для self/cross-attention; T4 smoke пройден на основной ветке |
 | CUDA Transformer Backward | Критический | GPU backward; T4 benchmark сверял logits и градиенты с PyTorch |
-| Mixed Precision BF16/FP16 | Высокий | Добавлен CUDA matmul autocast с FP32 master weights/Adam state и loss scaling для FP16; T4 smoke нашёл ошибку ленивого Adam state, исправлена; повторный запуск нужен |
+| Mixed Precision BF16/FP16 | Высокий | Добавлен CUDA matmul autocast с FP32 master weights/Adam state и loss scaling для FP16; FP16 smoke прошёл на T4, BF16 пропущен из-за compute capability |
 | Gradient Checkpointing | Средний | Добавлен recompute whole-model в backward; тест сравнивает обновления с обычным обучением; текущие ограничения документированы |
 | GPT Training Pipeline | Критический | Добавлен учебный end-to-end pipeline с corpus, BPE, splits, validation, AdamW checkpoint и generation |
 | Streaming Dataset | — | Добавлен построчный UTF-8 causal loader с train/validation split, пакетной тренировкой и stream evaluation |
 
-Проверка GPU AdamW добавлена как optional T4 smoke. Colab T4 запустил FP16
-проверку и нашёл KeyError до первого Adam update: fresh optimizer state ещё не
-содержит moments. Проверка теперь пропускает отсутствующие ленивые moments;
-повторный T4 запуск нужен. Ранее исследовавшийся вариант Adam через
+Проверки AdamW, FP16 mixed precision и CUDA Transformer прошли в Colab на
+Tesla T4; BF16-тест ожидаемо пропущен, так как T4 не поддерживает compute
+capability 8.0+. FP16-smoke ранее обнаружил KeyError для свежего Adam state;
+валидация теперь пропускает ещё не созданные ленивые moments, и smoke прошёл.
+Ранее исследовавшийся вариант Adam через
 `ElementwiseKernel(out=...)` остановлен:
 CuPy `ElementwiseKernel` не принимает аргумент `out`; он не входит в код.
 
-Проверка feature branch: `py_compile`, `git diff --check` и fast suite прошли;
-305 Python-тестов (1 пропуск), 105 CLI-тестов. Локальный CUDA smoke пропущен,
-потому что в этом окружении нет CuPy/GPU. Полный `run_tests.sh` не завершался: он дошёл до
-`ml_multiclass.ur` с 2 000 эпохами и был остановлен после успешного fast suite.
+Проверка feature branch: fast suite прошёл (311 Python-тестов, 1 пропуск;
+105 CLI-тестов). Отдельный GPU smoke прошёл (6 тестов, 1 ожидаемый BF16
+пропуск). GPT benchmark на T4, batch=2/sequence=64/embed=128/FFN=512/vocab=2048:
+U-Ray/PyTorch=1,578x для float32 и 1,154x для float64; logits и градиенты
+сошлись в пределах tolerance. Цель скорости ≤1,00 остаётся отложенной.
