@@ -8877,10 +8877,11 @@ class GradTensor(Tensor):
                             0.0,
                             grad_score,
                         )
-                    grad_q = (grad_score @ k) * scale
+                    grad_score *= scale
+                    grad_q = grad_score @ k
                     grad_k = (
                         grad_score.transpose(0, 1, 3, 2) @ q
-                    ) * scale
+                    )
                 else:
                     grad_q = np.zeros_like(q)
                     grad_k = np.zeros_like(k)
