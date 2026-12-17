@@ -207,43 +207,6 @@ class _NumpyCudaTestAdapter:
             return run
         raise AssertionError(f"unknown test ElementwiseKernel {name}")
 
-    def RawKernel(self, code, name, options=()):
-        if name == "uray_attention_row_softmax_forward":
-            def run(grid, block, args):
-                scores, probabilities, sequence, scale, causal = args
-                score_rows = scores.reshape(-1, sequence)
-                probability_rows = probabilities.reshape(-1, sequence)
-                for row_index, score_row in enumerate(score_rows):
-                    allowed = (
-                        row_index % sequence + 1 if causal else sequence
-                    )
-                    scaled = score_row[:allowed] * scale
-                    shifted = scaled - self._numpy.max(scaled)
-                    exponentials = self._numpy.exp(shifted)
-                    probability_rows[row_index].fill(0.0)
-                    probability_rows[row_index, :allowed] = (
-                        exponentials / exponentials.sum()
-                    )
-
-            return run
-        if name == "uray_attention_row_softmax_backward":
-            def run(grid, block, args):
-                gradient, probabilities, grad_scores, sequence, scale = args
-                gradient_rows = gradient.reshape(-1, sequence)
-                probability_rows = probabilities.reshape(-1, sequence)
-                output_rows = grad_scores.reshape(-1, sequence)
-                dots = self._numpy.sum(
-                    gradient_rows * probability_rows,
-                    axis=1,
-                    keepdims=True,
-                )
-                output_rows[:] = (
-                    probability_rows * (gradient_rows - dots) * scale
-                )
-
-            return run
-        raise AssertionError(f"unknown test RawKernel {name}")
-
     def __getattr__(self, name):
         return getattr(self._numpy, name)
 
